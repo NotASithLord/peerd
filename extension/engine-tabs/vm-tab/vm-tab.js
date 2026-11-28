@@ -1579,7 +1579,9 @@ browser.runtime.onMessage.addListener(/** @type {any} */ ((/** @type {any} */ ms
             if (r.exitCode !== 0) {
               sendResponse({ ok: false, error: `writeFile cp failed (exit ${r.exitCode}): ${r.stderr || r.stdout}` });
             } else {
+              await vm?.settled?.().catch(() => {});
               await vm?.sync?.({ timeout: 5000 }).catch(() => {});
+              await vm?.settled?.().catch(() => {});
               sendResponse({ ok: true });
             }
           } catch (e) {
@@ -1594,8 +1596,18 @@ browser.runtime.onMessage.addListener(/** @type {any} */ ((/** @type {any} */ ms
         }
 
         case 'vm/reset': {
-          // Flush persistent disk and reload the page. Disk state persists in IDB.
-          try { await vm?.sync?.({ timeout: 3000 }); } catch { /* best effort */ }
+          // Flush guest page cache and IndexedDB overlay before reloading.
+          // Out-of-band `sync` avoids colliding with interactive shell input,
+          // and awaiting `settled()` before and after `vm.sync()` prevents an
+          // overlapping background flush from resolving `vm.sync()` early.
+          try {
+            if (vm && shellExit === null && typeof vm.exec === 'function') {
+              await vm.exec('/bin/sh', ['-c', 'sync'], { timeout: 3000 });
+            }
+          } catch { /* best effort */ }
+          try { await vm?.settled?.(); } catch { /* best effort */ }
+          try { await vm?.sync?.({ timeout: 5000 }); } catch { /* best effort */ }
+          try { await vm?.settled?.(); } catch { /* best effort */ }
           try { await vm?.stop?.(); } catch { /* best effort */ }
           sendResponse({ ok: true });
           setTimeout(() => location.reload(), 50);
