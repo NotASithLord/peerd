@@ -24,4 +24,12 @@ describe('vm-tab unkernel contract', () => {
     expect(src).toContain("KW_AUTO_APT: '0'");
     expect(src).toContain('PEERD_PYTAGS=\'"aarch64"');
   });
+
+  test('flushes guest sync and settles IDB writes before vm/reset reloads', () => {
+    const resetBlock = src.slice(src.indexOf("case 'vm/reset':"), src.indexOf('location.reload()') + 30);
+    expect(resetBlock).toContain("vm.exec('/bin/sh', ['-c', 'sync']");
+    expect(resetBlock).toContain('vm?.settled?.()');
+    expect(resetBlock).toContain('vm?.sync?.(');
+    expect(resetBlock).toContain('vm?.stop?.()');
+  });
 });
