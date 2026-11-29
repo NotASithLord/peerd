@@ -10,6 +10,24 @@ and storage formats may move until the surface stabilizes.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-28
+
+### Changed
+
+- Replaced CheerpX completely with `pithings/unkernel` (`v0.2.0-261127-3b71fa5`, Linux 7.3.4+ on WebAssembly with single-CPU JSPI) for the browser-native WebVM runtime.
+- Streamed the Debian rootfs (`debian.erofs`) from `https://updates.peerd.ai/unkernel/v0.2.0-261127-3b71fa5/debian.erofs` with TOFU head-hash pinning and persistent per-VM ext4 overlays in IndexedDB (`kwdisk:<overlay>-v1`).
+- Unblocked WebVM on Firefox 154+ (single-CPU JSPI requires no `SharedArrayBuffer` or cross-origin isolation) and removed the obsolete Firefox WebVM refusal gate.
+- Removed `wss://disks.webvm.io` from extension manifest CSP `connect-src` while keeping direct guest networking disabled in `createKernel` so all VM egress remains audited through `peerd-egress` (`peerd-fetch`, `curl`, `wget`, `git`, `npm`, `pip`, `gem`).
+
+### Fixed
+
+- Hardened `vm/reset` and `vm/write-file` in `vm-tab.js` to run an out-of-band guest `sync` and settle IndexedDB writes before and after `vm.sync()` so rapid reloads after interactive terminal writes preserve dirty ext4 pages.
+- Updated `vm-tab` shell environment (`KW_AUTO_APT=0`, `unalias apt apt-get`, `aarch64` Python wheel tags) and CDP fault-injection harnesses for the unkernel module path.
+
+### Validation and scope
+
+- Verified across the full CI matrix: Bun functional suite (`9838/9838`), Chrome in-browser suite (`1350/1350`), Firefox/Gecko suite (`1342/1342`), `webvm-terminal-live`, `vm-explicit-boot-refusal`, live macOS Prowser (`158.0.8127.8800`) native-bundled unkernel E2E, and store artifact verification (`peerd-store-chrome.zip` and `peerd-store-firefox.xpi` exclude all P2P/dweb code, `debugger`, remote module imports, and contributor code).
+
 ## [0.10.1] - 2026-11-27
 
 ### Added
