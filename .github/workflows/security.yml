@@ -44,12 +44,13 @@ jobs:
       !(github.event_name == 'workflow_dispatch' &&
         (inputs.security_read_only ||
           startsWith(github.ref, 'refs/tags/security-validation-pr-')))
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_X64_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
       security-events: write   # upload the SARIF result to the Security tab
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -78,7 +79,7 @@ jobs:
 
   osv:
     name: OSV scan (resolved dependency tree)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       # read only: this job runs a third-party scanner over the repo tree and
       # never uploads SARIF (no --format=sarif, no upload-sarif step), so granting
@@ -87,6 +88,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -107,11 +109,18 @@ jobs:
       - name: Enforce scoped OSV exception expiry and dependency graph
         run: node packaging/check-osv-exception.mjs
       - name: Run checksum-pinned OSV-Scanner v2.3.8
-        env:
-          OSV_SCANNER_SHA256: bc98e15319ed0d515e3f9235287ba53cdc5535d576d24fd573978ecfe9ab92dc
-          OSV_SCANNER_URL: https://github.com/google/osv-scanner/releases/download/v2.3.8/osv-scanner_linux_amd64
         run: |
           set -euo pipefail
+          case "$(uname -m)" in
+            aarch64|arm64)
+              OSV_SCANNER_URL="https://github.com/google/osv-scanner/releases/download/v2.3.8/osv-scanner_linux_arm64"
+              OSV_SCANNER_SHA256="8158b18edd2d03b1a30d905ca91b032bc62262167be8f206c27114f08823e27c"
+              ;;
+            *)
+              OSV_SCANNER_URL="https://github.com/google/osv-scanner/releases/download/v2.3.8/osv-scanner_linux_amd64"
+              OSV_SCANNER_SHA256="bc98e15319ed0d515e3f9235287ba53cdc5535d576d24fd573978ecfe9ab92dc"
+              ;;
+          esac
           curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
             "$OSV_SCANNER_URL" --output "$RUNNER_TEMP/osv-scanner"
           printf '%s  %s\n' "$OSV_SCANNER_SHA256" "$RUNNER_TEMP/osv-scanner" \
@@ -124,11 +133,12 @@ jobs:
   dependency-review:
     name: Dependency review (PR diff)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -152,9 +162,10 @@ jobs:
 
   invariants:
     name: peerd security invariants
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit

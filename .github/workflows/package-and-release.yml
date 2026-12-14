@@ -82,9 +82,10 @@ jobs:
     # Keep this job's display name stable — it predates the packaging matrix
     # and may be referenced by branch-protection required checks.
     name: bun test
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -135,12 +136,13 @@ jobs:
 
   checks:
     name: lint + boundary + drift
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     # addons-linter currently depends on an image parser with a known infinite
     # loop. This bounds a crafted PR asset until upstream publishes a fix.
     timeout-minutes: 15
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -226,9 +228,10 @@ jobs:
   inbrowser:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: in-browser tests (headless Chrome)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -259,10 +262,11 @@ jobs:
   firefox-runtime:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Firefox Store smoke + Gecko suite
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -326,10 +330,11 @@ jobs:
   twopeer:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: dweb two-peer (headless WebRTC)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -452,9 +457,10 @@ jobs:
   # in-browser suite (no dweb live path) both miss. Pure Bun, no Chrome.
   netproc:
     name: dweb netproc (multi-process nodes)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -472,9 +478,10 @@ jobs:
   e2e:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: e2e (side panel)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -603,6 +610,7 @@ jobs:
       PEERD_BROWSER_WINDOW_EVIDENCE: '1'
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -796,9 +804,10 @@ jobs:
   packaged-pages:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: packaged page boot
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_MACOS_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -829,6 +838,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -883,7 +893,7 @@ jobs:
 
   package:
     name: package ${{ matrix.channel }}/${{ matrix.browser }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     needs: [test, checks]
     strategy:
       fail-fast: false
@@ -892,6 +902,7 @@ jobs:
         browser: [chrome, firefox]
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -949,7 +960,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') &&
       (github.event_name != 'workflow_dispatch' ||
         (inputs.security_release_sha != '' && inputs.security_release_sha == github.sha))
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     # Bound the same image-validation exposure on the trusted signing path.
     timeout-minutes: 30
     # A tag is not releasable merely because it compiles. Require the exact
@@ -971,6 +982,7 @@ jobs:
       attestations: write
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -1160,13 +1172,14 @@ jobs:
   notify-prowser:
     name: Notify peerd-ai/prowser release hook
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     environment: release-notify
     permissions:
       contents: read
     steps:
       - name: Harden runner (audit egress)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
@@ -1202,7 +1215,7 @@ jobs:
   notify-site:
     name: Notify peerd-site release hook
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     # why a separate unprotected environment: GitHub requests approval per job,
     # even when two jobs use the same protected environment. This keeps the
@@ -1215,6 +1228,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner (audit egress)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit

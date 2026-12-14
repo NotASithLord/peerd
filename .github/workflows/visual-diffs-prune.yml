@@ -25,12 +25,13 @@ jobs:
     # Fork PRs never had montages published (that step needs a write token the
     # fork's GITHUB_TOKEN does not carry), so there is nothing to prune.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions:
       contents: write        # delete this PR's dir from the visual-diffs branch
     steps:
       - name: Harden runner (audit egress and source writes)
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
