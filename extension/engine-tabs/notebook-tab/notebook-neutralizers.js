@@ -56,8 +56,8 @@ export function applyRealmSeal(global, options = {}) {
     /** @param {string} channel */
     constructor(channel) {
       super(environment === 'Notebook'
-        ? `${channel} is disabled in the peerd Notebook. Use peerd.egress.fetch(url) for audited network access.`
-        : `${channel} is disabled in the peerd ${environment}. Use the environment's audited fetch interface.`);
+        ? `${channel} is disabled in the Peerd Notebook. Use peerd.egress.fetch(url) for audited network access.`
+        : `${channel} is disabled in the Peerd ${environment}. Use the environment's audited fetch interface.`);
       this.name = `${environment.replace(/[^a-z0-9]/gi, '') || 'Worker'}EgressBlockedError`;
       /** @type {string} */
       this.channel = channel;

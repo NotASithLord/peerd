@@ -52,13 +52,22 @@ const expectSettledFailure = async (selector, message, render) => {
   /** @type {any[]} */
   const sent = [];
   const failure = Object.assign(new Error('lost effect receipt'), { outcomeKnown: false });
-  const harness = mount(async (value) => { sent.push(value); throw failure; }, render);
+  const harness = mount(async (value) => {
+    if (value?.type === 'models/options') return { ok: true, options: [] };
+    sent.push(value);
+    throw failure;
+  }, render);
   try {
+    await flush();
+    harness.events.length = 0;
     /** @type {HTMLButtonElement} */ (harness.root.querySelector(selector)).click();
     await flush();
     expect(sent).toEqual([message]);
     expect(harness.events).toEqual(['send', 'reconcile', 'notice']);
     expect(harness.root.querySelectorAll('.notice').length).toBe(1);
+    const dismiss = harness.root.querySelector('.notice button.icon.notice-dismiss');
+    expect(dismiss?.getAttribute('aria-label')).toBe('Dismiss notice');
+    expect(dismiss?.querySelector('svg use')?.getAttribute('href')).toBe('#ic-x');
   } finally { harness.unmount(); }
 };
 
@@ -131,7 +140,8 @@ describe('sidepanel fire-and-forget effect failures', () => {
 
   it('settles both rendered goal Stop surfaces once without replay', async () => {
     const state = /** @type {any} */ ({
-      vault: { locked: true },
+      hydrated: true,
+      vault: { initialized: true, locked: false },
       session: { sessionId: 'goal-stop', messages: [], permission: { mode: 'act' } },
       providers: { hasKey: false },
       settings: { voiceOnboardingDismissed: true, voiceEnabled: false },
@@ -163,7 +173,8 @@ describe('sidepanel fire-and-forget effect failures', () => {
 
   it('settles the voice-onboarding dismissal once without replay', async () => {
     const state = /** @type {any} */ ({
-      vault: { locked: true },
+      hydrated: true,
+      vault: { initialized: true, locked: false },
       session: { sessionId: 'voice-dismiss', messages: [], permission: { mode: 'act' } },
       providers: { hasKey: true, current: 'anthropic' },
       composer: { provider: 'anthropic', model: 'claude', canSend: true, reason: null },

@@ -65,7 +65,8 @@ describe('kernel production runtime', () => {
     expect(demand).toContain('liveProduction?.executableLive?.invalidateDwebPublications?.()');
     expect(demand).toContain('if (isPrivateOrLocalHost(target.hostname))');
     expect(demand).toContain('Git network request is blocked by the private-network policy');
-    expect(kernel.match(/demandPlane\?\.invalidateDwebPublications\?\.\(\)/g)).toHaveLength(2);
+    // Dweb publications invalidate when dweb is disabled; vault lock keeps the peer mesh up.
+    expect(kernel.match(/demandPlane\?\.invalidateDwebPublications\?\.\(\)/g)).toHaveLength(1);
     expect(PACKAGED_LAZY_MODULE_ENTRIES).toContain('background/kernel-demand-plane.js');
   });
 
@@ -284,5 +285,198 @@ describe('kernel production runtime', () => {
     await expect(createKernelProductionRuntime({
       ...base(async () => ({})), dwebEnabled: true,
     })).rejects.toThrow('kernel-production-runtime-config-invalid');
+  });
+
+  test('authenticated dweb/peer-policy reads loaded settings without waiting for kernelReady or loading the controller runtime', async () => {
+    const { createKernelDemandPlane } = await import('../../extension/background/kernel-demand-plane.js');
+    const prevClients = (globalThis as any).clients;
+    (globalThis as any).clients = { matchAll: async () => [] };
+    try {
+    const neverKernelReady = new Promise(() => {});
+    const offscreenSender = { url: 'chrome-extension://test/offscreen/offscreen.html#abc' };
+    let productionLoads = 0;
+    const plane = createKernelDemandPlane({
+      createProductionRuntime: async () => {
+        productionLoads += 1;
+        throw new Error('controller-runtime-must-not-load-for-peer-policy');
+      },
+      controllerGateway: { withRun: async (fn: () => any) => fn() },
+      browser: {
+        runtime: { sendMessage: async () => ({ ok: true }), getContexts: async () => [] },
+        storage: { session: { get: async () => ({}), set: async () => {} } },
+        tabs: { query: async () => [] },
+        scripting: { executeScript: async () => [] },
+      },
+      idb: { get: async () => null, put: async () => {}, del: async () => {}, transact: async () => null },
+      kv: {
+        get: async (key: string) => key === 'dweb.userPeerPolicy'
+          ? { v: 1, revision: 3, blocked: ['did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'] }
+          : null,
+        set: async () => {},
+        list: async () => [],
+      },
+      sessionCache: { sessionGet: async () => null, sessionSet: async () => {} },
+      vault: { isLocked: () => true, getSecret: async () => null },
+      auditLog: { append: async () => {} },
+      settingsStore: {
+        get: () => ({ dwebEnabled: true, dwebDiscoveryEnabled: true, ollamaHost: 'http://127.0.0.1:11434' }),
+        stored: () => ({ dwebEnabled: true }),
+      },
+      uiPorts: { broadcast: () => {} },
+      denylist: { ready: async () => ({ ok: true }), blocks: () => false },
+      firefox: false,
+      dwebEnabled: true,
+      getFirefoxLifetime: () => null,
+      featureHost: {
+        ensureOffscreen: async () => {},
+        runtime: {
+          runWithLease: async () => { throw new Error('controller-lease-must-not-run-for-peer-policy'); },
+          retireActiveHost: async () => {},
+          retireHostEpoch: async () => {},
+        },
+      },
+      offscreenUrl: 'chrome-extension://test/offscreen/offscreen.html',
+      appTabUrl: 'chrome-extension://test/engine-tabs/app-tab/index.html',
+      notebookTabUrl: 'chrome-extension://test/engine-tabs/notebook-tab/index.html',
+      vmTabUrl: 'chrome-extension://test/engine-tabs/vm-tab/index.html',
+      podTabUrl: 'chrome-extension://test/engine-tabs/pod-tab/index.html',
+      optionsUrl: 'chrome-extension://test/options/options.html',
+      isAppSender: () => false,
+      isHomeSender: () => false,
+      isNotebookSender: () => false,
+      isOffscreenSender: (sender: any) => sender === offscreenSender,
+      isTrustedSender: () => true,
+      isOptionsSender: () => false,
+      isVoiceSender: () => false,
+      ready: Promise.resolve(),
+      vaultReady: Promise.resolve({ resumed: false }),
+      kernelReady: neverKernelReady,
+      providerProjection: { bumpRevision: () => {} },
+      closePanel: async () => {},
+      pushState: async () => {},
+      postChatNote: () => {},
+      confirmation: { confirm: async () => ({ ok: false }), declineSession: () => {} },
+      isLockedError: () => false,
+      settingsDefaults: {},
+      knownProviderNames: [],
+      normalizeVariant: () => 'base',
+      normalizeEngine: () => 'auto',
+      onSettingsChanging: () => {},
+      onSettingsChanged: async () => {},
+      captureUnlockAuthority: () => () => false,
+      sessions: { get: async () => null },
+      contextSnapshots: {},
+      scriptRuns: {},
+      resolvePermission: () => ({ mode: 'act', confirmActions: false }),
+      runtimeId: 'test',
+      channel: 'preview',
+      kernelIdentity: { buildId: 'b', bootId: 'boot-1', kernelEpoch: 'epoch-1', schema: 1 },
+      fetchFn: globalThis.fetch,
+      ensureDwebFeature: async () => {},
+      getDwebLive: () => null,
+      canWrite: () => {},
+      ensureBrowserNetworkGuard: async () => ({ ok: true }),
+      armBrowserChildQuarantine: async () => {},
+      acquireBrowserNetworkGuardLease: async () => ({ ok: true }),
+      releaseBrowserNetworkGuardLease: async () => {},
+      updateBrowserNetworkGuardOrigin: async () => ({ ok: true }),
+      networkCustody: () => ({ sync: async () => {}, state: () => ({ supported: true }) }),
+      bindNetwork: () => {},
+      updateBrowserSourceProjection: async () => true,
+      consumeBrowserChildPolicyNotice: () => null,
+      waitForBrowserChildPolicyNotice: async () => null,
+      hasPendingBrowserChildPolicy: () => false,
+      reserveBrowserChildPolicyAction: () => null,
+      consumeBrowserChildPolicyAction: () => null,
+      waitForBrowserChildPolicyAction: async () => null,
+      releaseBrowserChildPolicyAction: () => {},
+      childGuard: () => ({ ready: () => true }),
+      VaultLockedError: Error,
+    });
+
+    const denied = await plane.routes['dweb/peer-policy']({}, { url: 'chrome-extension://test/home/home.html' });
+    expect(denied.ok).toBe(false);
+
+    const reply = await Promise.race([
+      plane.routes['dweb/peer-policy']({}, offscreenSender),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('peer-policy-circular-wait')), 200)),
+    ]);
+    expect(reply).toEqual({
+      ok: true,
+      policy: { v: 1, revision: 3, blocked: ['did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'] },
+      discoveryEnabled: true,
+    });
+    expect(productionLoads).toBe(0);
+    } finally {
+      if (prevClients === undefined) delete (globalThis as any).clients;
+      else (globalThis as any).clients = prevClients;
+    }
+  });
+
+  test('production runtime wires dweb ensureSettingsReady to settingsReady/vaultReady instead of kernelReady', async () => {
+    const neverKernelReady = new Promise(() => {});
+    let dwebOwnerConfig: any;
+    const result = await createKernelProductionRuntime({
+      ...base(async (assembly) => {
+        dwebOwnerConfig = await assembly.createDwebOwner({
+          engine: {
+            appRegistry: { list: async () => [], get: async () => null },
+            appClient: { create: async () => ({ id: 'app-1' }), withWriteLock: async (_id: string, fn: () => any) => fn() },
+            appTabTracker: { dwebGenerationSnapshot: async () => ({}) },
+            appQuiescence: { runUnlocked: async (_id: string, fn: () => any) => fn() },
+            repositories: {},
+            withDwebPublication: async (fn: any) => fn(() => true),
+            withDwebReseedPublication: async (fn: any) => fn(() => true),
+            withAppLifecycle: async (_id: string, fn: () => any) => fn(),
+            dwebPublicationGeneration: () => 1,
+            artifactEngine: { decodeAppSeedHandoff: async () => ({}) },
+          },
+          relays: relayHandlers({ revokeDwebPeer: async () => {} }),
+          transferLive: {
+            normalizeImportedSettings: (p: any) => p,
+            onSettingsChanging: () => {},
+            onSettingsChanged: async () => {},
+            memory: { exportAll: async () => ({}), importAll: async () => ({}) },
+          },
+        });
+        return {
+          relays: relayHandlers(),
+          dwebRoutes: dwebOwnerConfig.routes,
+          close: () => {},
+        };
+      }),
+      dwebEnabled: true,
+      ensureDwebFeature: async () => {},
+      getDwebLive: async () => ({ withIdentityMutation: async (fn: () => any) => fn() }),
+      ready: neverKernelReady,
+      settingsReady: Promise.resolve({ resumed: false }),
+      vaultReady: Promise.resolve({ resumed: false }),
+      settingsStore: { get: () => ({ dwebEnabled: true, dwebDiscoveryEnabled: true }), stored: () => ({ dwebEnabled: true }) },
+      vault: { isLocked: () => true },
+      kv: { get: async () => null, set: async () => {} },
+      idb: { get: async () => null },
+      browser: { runtime: { sendMessage: async () => ({ ok: true }) } },
+      isOffscreenSender: () => true,
+      auditLog: { append: async () => {} },
+      sessionCache: { sessionGet: async () => null },
+      pushState: async () => {},
+      featureHost: {
+        ensureOffscreen: async () => {},
+        runtime: {
+          runWithLease: async (_scope: string, op: () => any) => op(),
+          retireActiveHost: async () => {},
+          snapshot: () => ({ leases: {} }),
+        },
+      },
+    });
+    const policy = await Promise.race([
+      result.dwebRoutes['dweb/peer-policy']({}, {}),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('dweb-route-waited-on-kernelReady')), 200)),
+    ]);
+    expect(policy).toEqual({
+      ok: true,
+      policy: { v: 1, revision: 0, blocked: [] },
+      discoveryEnabled: true,
+    });
   });
 });

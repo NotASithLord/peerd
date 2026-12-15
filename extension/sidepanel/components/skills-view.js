@@ -136,7 +136,7 @@ export const SkillsView = {
           }),
         ]),
 
-        m('button', {
+        m('button.primary', {
           style: 'margin-top:8px;',
           disabled: ui.busy,
           onclick: () => SkillsView.install(vnode),
@@ -175,7 +175,7 @@ export const SkillsView = {
                     }),
                     'on',
                   ]),
-                  m('button', {
+                  m('button.icon', {
                     'aria-label': `Remove ${s.name}`,
                     title: 'Remove',
                     style: 'color:var(--err,#e57373);',

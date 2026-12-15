@@ -502,7 +502,7 @@ describe('options.transfer — portable identity restore', () => {
 
 for (const [code, guidance] of [
   ['identity-export-network-off', 'Turn it on in Settings > Decentralized web, then try again.'],
-  ['identity-export-failed', 'retry after reopening peerd.'],
+  ['identity-export-failed', 'retry after reopening Peerd.'],
 ]) {
   describe(`options backup failure: ${code}`, () => {
     it('keeps the passphrase and uses the correct existing error surface', async () => {

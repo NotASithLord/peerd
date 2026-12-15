@@ -1,0 +1,567 @@
+/* Use the content width. The browser and Home can each supply a rail. */
+.disc-home.disc-view {
+  container-type: inline-size;
+  gap: 20px;
+  color: var(--fg);
+}
+.disc-home.disc-view:not(.disc-page, .disc-start-view) { max-width: 1120px; }
+.disc-view.disc-details { max-width: 1088px; }
+.disc-browse-head, .disc-filters, .disc-footer, .disc-list-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.disc-browse-head h1.type-page-title, .disc-details .disc-app-title {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  font-weight: 650;
+}
+.disc-browse-head h1 { margin-inline-end: auto; }
+.disc-browse-head .disc-search-field { flex: 0 1 320px; min-width: 0; }
+.disc-browse-head .disc-search, .disc-browse-head .disc-btn { min-height: 38px; border-radius: 8px; }
+.disc-browse-head .disc-btn { font-size: 13px; font-weight: 600; }
+.disc-filters .disc-pill:not([aria-pressed="true"]) { color: var(--fg); }
+.disc-layout { display: flex; gap: 2px; margin-inline-start: auto; padding: 3px; border-radius: 8px; background: var(--bg-elev); }
+.disc-layout button, .disc-table th button, .disc-table .disc-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+}
+.disc-layout button { width: 36px; height: 28px; border-radius: 6px; }
+.disc-layout button[aria-pressed="true"] { background: var(--bg); outline: 1px solid var(--border); }
+.disc-layout button:focus-visible, .disc-table button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.disc-section > h2, .disc-versions h3, .disc-changes h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -.015em;
+}
+.disc-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 6px;
+}
+.disc-grid .disc-card.disc-tile, .disc-grid .disc-contact {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+}
+.disc-picture {
+  display: grid;
+  place-items: center;
+  background: var(--bg-elev);
+  border-radius: 12px;
+  height: 164px;
+}
+.disc-picture > .app-picture { width: 100%; height: 100%; border-radius: inherit; }
+.disc-grid .disc-tile-id { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; }
+.disc-tile-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.disc-grid h3 { margin: 0; min-width: 0; font: inherit; }
+.disc-grid .type-heading { font-size: 14px; font-weight: 600; }
+.disc-grid article:has(.disc-tile-open):hover .disc-tile-open { text-decoration: underline; }
+.disc-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.disc-section-head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+.disc-home button.linklike.disc-see-all {
+  min-height: 26px; padding: 0; border: 0; background: transparent; box-shadow: none;
+  font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none;
+}
+.disc-home button.linklike.disc-see-all:hover { text-decoration: underline; }
+/* why: the chat's own .empty-state rules (sidepanel/styles.css) load on this
+   page too and set a narrow block. */
+.disc-home .disc-empty.empty-state { display: flex; width: auto; padding: 12vh 10px; }
+.disc-home .disc-empty h2 { font: 700 20px/1.2 var(--font-title); letter-spacing: -.04em; }
+.disc-home .disc-empty p { margin: 0 0 10px; }
+.disc-home .disc-empty button.primary {
+  min-height: var(--control-height); padding: 0 14px; border: 0; border-radius: var(--radius-control);
+  background: var(--action); color: var(--on-action); font: 600 14px/20px var(--font-ui);
+}
+.disc-grid .disc-contact-name button, .disc-grid .disc-contact-name span, .disc-grid .disc-tile-desc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.disc-grid .disc-tile-desc, .disc-muted, .disc-version-count, .disc-byline { color: var(--fg-muted); }
+.disc-footer { justify-content: space-between; gap: 6px; margin-top: auto; font-size: 13px; }
+.disc-footer > span:empty { display: none; }
+.disc-footer .disc-actions, .disc-table .disc-actions { flex-wrap: wrap; margin: 0 0 0 auto; }
+.disc-footer .disc-tile-action, .disc-table .disc-tile-action {
+  justify-content: center;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.disc-actions .library-open { background: var(--bg-elev); border-color: transparent; color: var(--fg); }
+.disc-actions button:hover, .disc-layout button:hover, .disc-table .disc-expand:hover { outline: 1px solid var(--fg-muted); }
+.disc-sharing { font-variant-numeric: tabular-nums; }
+.disc-sharing strong { font-weight: 600; }
+
+/* Keep every column reachable when the rail leaves little space. */
+.disc-table-wrap { min-width: 0; overflow-x: auto; }
+.disc-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 510px;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.disc-table th, .disc-table td { height: 60px; padding: 6px 12px; border-bottom: 1px solid var(--border); text-align: start; }
+.disc-table th { height: 36px; font-weight: 600; }
+.disc-table th button { min-height: 28px; text-align: start; }
+.disc-table th[aria-sort="ascending"] svg, .disc-expand[aria-expanded="true"] svg { transform: rotate(180deg); }
+.disc-table th:last-child, .disc-table td:last-child { text-align: end; }
+.disc-table .disc-actions { justify-content: flex-end; }
+.disc-table small { display: block; font-size: 12px; }
+.disc-table p { margin: 2px 0 0; }
+.disc-table .disc-sharing { font-size: 15px; }
+.disc-list { min-width: 680px; }
+.disc-list th:first-child { width: 42%; }
+.disc-list th:nth-child(2), .disc-list th:nth-child(3) { width: 13.5%; }
+.disc-list th:nth-child(4) { width: 9%; }
+.disc-list th:last-child { width: 110px; }
+.disc-list-app { display: flex; gap: 12px; align-items: center; }
+.disc-list-app > div { min-width: 0; }
+.disc-list-name { gap: 4px 10px; }
+.disc-list-name .disc-tile-open::after { content: none; }
+.disc-list-name .disc-tile-open:hover, .disc-table th button:hover { text-decoration: underline; }
+.disc-table .disc-expand { background: var(--bg-elev); border-radius: 6px; padding: 0 8px; min-height: 24px; font-size: 12px; }
+.disc-child .disc-list-app { padding-inline-start: 52px; }
+
+.disc-details .disc-app-title { font-size: 30px; }
+.disc-byline { font-size: 16px; overflow-wrap: anywhere; }
+/* why inline: the base button rule is a flex row with a gap, which splits a name from its words. */
+.disc-byline button.linklike { display: inline; height: auto; min-height: 0; font-size: inherit; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+.disc-detail-content { display: grid; grid-template-columns: minmax(0, 1fr) 332px; gap: 24px 32px; align-items: start; }
+.disc-detail-content > .disc-picture { height: 300px; }
+.disc-side { grid-column: 2; grid-row: 1 / span 3; display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+/* An app without a picture: one column, no picture pane. */
+.disc-detail-content--text { grid-template-columns: minmax(0, 1fr); }
+.disc-detail-content--text > .disc-side { grid-column: 1; grid-row: auto; max-width: 520px; }
+.disc-offer { display: flex; flex-direction: column; gap: 14px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; }
+.disc-offer p, .disc-changes p { margin: 0; }
+.disc-offer .disc-panel { padding: 0; border: none; background: transparent; }
+.disc-offer .disc-sharing strong { font-size: 20px; }
+.disc-offer .disc-panel-cta { gap: 14px; }
+.disc-offer .disc-panel-actions { flex-direction: column; align-items: stretch; }
+.disc-offer .disc-primary { min-height: 46px; justify-content: center; border-radius: 8px; }
+.disc-offer .disc-footnote { font-size: 13px; color: var(--fg-muted); }
+.disc-offer .disc-steps { flex-direction: row; justify-content: space-between; gap: 4px; }
+.disc-offer .disc-step { gap: 5px; padding: 0; align-items: center; }
+.disc-offer .disc-step-mark { width: 20px; height: 20px; }
+.disc-offer .disc-step-text { padding: 0; }
+.disc-offer .disc-step-title { font-size: 12px; }
+.disc-offer .disc-step-sub { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.disc-installed svg { margin-inline-end: 6px; vertical-align: middle; }
+.disc-side .disc-safety-icon { background: none; width: 18px; height: 20px; color: var(--fg-muted); }
+.disc-side .disc-safety-text { padding: 0; font-size: 14px; }
+.disc-versions .disc-table { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.disc-versions tr:last-child td { border: none; }
+.disc-versions tr[aria-current] { background: var(--bg-elev); }
+.disc-versions th:nth-child(2) { width: 34%; }
+.disc-versions th:last-child { width: 84px; }
+.disc-changes p { max-width: 62ch; line-height: 1.55; overflow-wrap: anywhere; }
+
+@container (max-width: 950px) {
+  .disc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .disc-list th:first-child { width: 32%; }
+  .disc-list th:nth-child(2), .disc-list th:nth-child(3) { width: 15%; }
+  .disc-table th, .disc-table td { padding: 6px; }
+  .disc-child .disc-list-app { padding-inline-start: 24px; }
+  .disc-detail-content { grid-template-columns: minmax(0, 1fr) 294px; column-gap: 20px; }
+  .disc-versions, .disc-changes { grid-column: 1 / -1; }
+  .disc-side { grid-row: 1; }
+  .disc-detail-content--text { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 740px) {
+  .disc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .disc-browse-head .disc-search-field { flex: 1 1 200px; }
+  .disc-list-app { gap: 8px; }
+  .disc-detail-content { display: flex; flex-direction: column; align-items: stretch; }
+  .disc-detail-content > .disc-picture { height: 168px; }
+  .disc-offer .disc-steps { flex-wrap: wrap; }
+}
+@container (max-width: 490px) {
+  .disc-grid { grid-template-columns: minmax(0, 1fr); }
+  .disc-browse-head .disc-search-field { flex-basis: 100%; }
+  .disc-picture { height: 120px; }
+}
+
+:root[data-shell="browser"] .disc-home.disc-view {
+  flex: none; color: var(--text);
+  font: 400 14px/20px var(--font-ui); letter-spacing: -.015em;
+}
+:root[data-shell="browser"] .disc-home.disc-view:not(.disc-page, .disc-start-view),
+:root[data-shell="browser"] .disc-view.disc-details { max-width: 1376px; }
+:root[data-shell="browser"] .disc-home h1.type-page-title { font: 700 32px/38px var(--font-title); letter-spacing: -.045em; }
+:root[data-shell="browser"] .disc-browse-head h1.type-page-title { margin-inline-end: auto; }
+:root[data-shell="browser"] .disc-section-head h2,
+:root[data-shell="browser"] .disc-details .disc-section h3 {
+  font: 700 20px/26px var(--font-title); letter-spacing: -.035em;
+}
+:root[data-shell="browser"] .disc-home :is(button, input) { letter-spacing: inherit; }
+:root[data-shell="browser"] .disc-home button.disc-tile-open:focus-visible::after { outline: none; }
+/* why the heights here and below: the base button rule in /shared/coop.css
+   sets 38px, and these controls have their own size. */
+:root[data-shell="browser"] .disc-home button.disc-tile-open { height: auto; white-space: normal; }
+:root[data-shell="browser"] .disc-home :where(.disc-btn, .disc-primary, .disc-share-open, .disc-status button.secondary, .disc-feature-actions button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: var(--control-height); padding: 0 14px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); background: var(--bg); color: var(--text); font: 600 14px/20px var(--font-ui);
+}
+:root[data-shell="browser"] .disc-home .disc-primary,
+:root[data-shell="browser"] .disc-pills .disc-pill[aria-pressed="true"] {
+  background: var(--action); color: var(--on-action); border-color: transparent;
+}
+:root[data-shell="browser"] .disc-home :is(.disc-btn, .disc-share-open, .disc-tile-action, .disc-layout button:not([aria-pressed="true"]), .disc-pill:not([aria-pressed="true"])):enabled:hover {
+  background: var(--hover);
+}
+/* why the added pixels here and in the hero: the design sizes these from the
+   window, and this container is the window less the page padding. */
+:root[data-shell="browser"] .disc-browse-head .disc-search-field { position: relative; flex-basis: clamp(210px, calc(29cqw + 18px), 330px); }
+:root[data-shell="browser"] .disc-search-field > svg { position: absolute; top: 11px; left: 12px; color: var(--secondary); pointer-events: none; }
+:root[data-shell="browser"] .disc-browse-head input.disc-search {
+  height: var(--control-height); padding: 0 38px 0 36px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-control); font: inherit;
+}
+/* why: the field has its own clear button. */
+:root[data-shell="browser"] .disc-search::-webkit-search-cancel-button { display: none; -webkit-appearance: none; }
+:root[data-shell="browser"] .disc-search-field button.disc-search-clear {
+  position: absolute; top: 7px; right: 7px; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border: 0; border-radius: 50%; background: var(--elev); color: var(--secondary);
+}
+:root[data-shell="browser"] .disc-search::placeholder { color: var(--secondary); opacity: 1; }
+:root[data-shell="browser"] .disc-pills { gap: 7px; }
+:root[data-shell="browser"] .disc-pills .disc-pill {
+  height: 34px; background: var(--elev); color: var(--text); padding: 0 14px; border: 0; border-radius: 9px; font-weight: 600;
+}
+:root[data-shell="browser"] .disc-layout { background: var(--elev); border-radius: var(--radius-control); }
+:root[data-shell="browser"] .disc-layout button { height: 30px; border-radius: 8px; color: var(--secondary); }
+:root[data-shell="browser"] .disc-layout button[aria-pressed="true"] {
+  background: var(--active); color: var(--text); outline: none; box-shadow: 0 1px 3px #15172f24;
+}
+:root[data-shell="browser"] .disc-status,
+:root[data-shell="browser"] .disc-status button.icon,
+:root[data-shell="browser"] .disc-home .disc-muted { color: var(--secondary); }
+:root[data-shell="browser"] .disc-status button.icon { border: 0; background: transparent; }
+:root[data-shell="browser"] .disc-status button.icon:hover { background: var(--hover); }
+
+:root[data-shell="browser"] .disc-feature {
+  display: grid; grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr); position: relative; overflow: hidden;
+  border-radius: var(--radius-hero); background: #181923; color: white;
+}
+:root[data-shell="browser"] .disc-picture img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
+:root[data-shell="browser"] .disc-feature-art { display: block; position: relative; min-width: 0; height: auto; min-height: 245px; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: hidden; }
+:root[data-shell="browser"] .disc-feature-art > .app-picture { position: absolute; inset: 0; border-radius: 0; }
+:root[data-shell="browser"] .disc-feature-info {
+  display: flex; flex-direction: column; justify-content: center; gap: 19px; padding: clamp(22px, calc(2.6cqw + 2px), 40px);
+  min-width: 0; min-height: 245px; overflow-wrap: anywhere;
+}
+/* why h1 in the selector: the page title rule above names the element. */
+:root[data-shell="browser"] .disc-details h1.disc-app-title { margin: 0; font: 700 29px/1.2 var(--font-title); letter-spacing: -.04em; overflow-wrap: anywhere; }
+:root[data-shell="browser"] .disc-feature h2 { margin: 0; font: 700 27px/33px var(--font-title); letter-spacing: -.04em; }
+:root[data-shell="browser"] .disc-feature p { margin: 0; max-width: 360px; min-height: 48px; font-size: 16px; line-height: 24px; color: #e3e4ee; }
+:root[data-shell="browser"] .disc-feature-meta,
+:root[data-shell="browser"] .disc-feature-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+:root[data-shell="browser"] .disc-feature-meta { color: #e3e4ee; font-size: 13px; }
+:root[data-shell="browser"] .disc-feature-actions button { white-space: nowrap; }
+:root[data-shell="browser"] .disc-feature-meta button.disc-feature-versions {
+  height: auto; min-height: 26px; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit;
+}
+:root[data-shell="browser"] .disc-feature-meta span + button.disc-feature-versions { padding-left: 13px; border-left: 1px solid #646570; }
+:root[data-shell="browser"] .disc-feature-meta button.disc-feature-versions:hover { text-decoration: underline; box-shadow: none; }
+:root[data-shell="browser"] .disc-feature-actions button.disc-tile-open { height: var(--control-height); padding: 0 21px; background: white; color: #171824; white-space: nowrap; }
+/* why: the picture and the versions count are buttons of their own, so
+   "See app" must not cover the block. */
+:root[data-shell="browser"] .disc-feature-actions button.disc-tile-open::after { content: none; }
+:root[data-shell="browser"] .disc-feature-actions button.secondary { position: relative; color: white; background: transparent; border-color: #777883; }
+:root[data-shell="browser"] .disc-feature-actions button.disc-tile-open:hover { background: #e9edff; box-shadow: none; }
+:root[data-shell="browser"] .disc-feature-actions button.secondary:hover { box-shadow: inset 0 0 0 80px #ffffff1e; }
+
+:root[data-shell="browser"] .disc-view > .disc-section:has(.disc-grid) { gap: 16px; }
+:root[data-shell="browser"] .disc-view > .disc-filters { margin-bottom: 2px; }
+:root[data-shell="browser"] .disc-home .disc-more { min-height: var(--control-height); }
+:root[data-shell="browser"] .disc-view > .disc-section:has(.disc-grid) { margin-top: 12px; }
+:root[data-shell="browser"] .disc-grid { margin: 0; row-gap: 24px; }
+:root[data-shell="browser"] .disc-grid .disc-card.disc-tile,
+:root[data-shell="browser"] .disc-grid .disc-contact { gap: 0; }
+:root[data-shell="browser"] .disc-grid .disc-picture { height: auto; width: 100%; aspect-ratio: 1.79; border-radius: var(--radius-preview); }
+:root[data-shell="browser"] .disc-picture { overflow: hidden; background: var(--elev); grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+:root[data-shell="browser"] .disc-grid .disc-tile-id { margin: 13px 0 10px; min-height: 56px; }
+:root[data-shell="browser"] .disc-grid .disc-compact .disc-tile-id { margin-top: 0; }
+:root[data-shell="browser"] .disc-grid .type-heading { font: 650 15px/21px var(--font-ui); letter-spacing: -.021em; }
+:root[data-shell="browser"] .disc-list .type-subheading { font: 700 14px/19px var(--font-ui); letter-spacing: -.027em; }
+:root[data-shell="browser"] .disc-grid .disc-tile-desc,
+:root[data-shell="browser"] .disc-list p,
+:root[data-shell="browser"] .disc-version-desc { font: 400 13px/18px var(--font-ui); color: var(--secondary); }
+:root[data-shell="browser"] .disc-grid .disc-tile-desc { white-space: normal; overflow: visible; text-overflow: clip; }
+:root[data-shell="browser"] .disc-footer { min-height: 32px; gap: 4px; color: var(--secondary); }
+:root[data-shell="browser"] .disc-credit { min-width: 0; overflow-wrap: anywhere; }
+:root[data-shell="browser"] .disc-home .disc-maker-key { font: inherit; }
+:root[data-shell="browser"] .disc-home :is(.disc-tile-action, .disc-status button.secondary) {
+  height: auto; min-height: 32px; max-width: 100%; padding: 0 12px; font: 600 13px/18px var(--font-ui);
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text);
+}
+:root[data-shell="browser"] .disc-home :is(.library-open, .disc-open, .disc-share-open, .disc-status button.secondary) {
+  border-color: transparent; background: var(--elev);
+}
+:root[data-shell="browser"] .disc-actions .disc-tile-action svg { display: none; }
+:root[data-shell="browser"] .disc-actions button:hover,
+:root[data-shell="browser"] .disc-layout button:hover,
+:root[data-shell="browser"] .disc-table .disc-expand:hover:not(:focus-visible) { outline: none; }
+
+:root[data-shell="browser"] .disc-list { font: 400 13.5px/20px var(--font-ui); font-variant-numeric: tabular-nums; }
+:root[data-shell="browser"] .disc-list th { background: var(--elev); color: var(--secondary); border: 0; height: 50px; font: 600 13px/18px var(--font-ui); }
+:root[data-shell="browser"] .disc-list th:first-child { width: auto; border-radius: 9px 0 0 9px; }
+:root[data-shell="browser"] .disc-list th:nth-child(2) { width: 104px; }
+:root[data-shell="browser"] .disc-list td small { white-space: nowrap; }
+:root[data-shell="browser"] .disc-list th:nth-child(3) { width: 156px; }
+:root[data-shell="browser"] .disc-list th:nth-child(4) { width: 84px; }
+:root[data-shell="browser"] .disc-list th:nth-child(5) { width: 136px; }
+/* why 134px: "Add to Library" is the widest action. */
+:root[data-shell="browser"] .disc-list th:last-child { width: 134px; border-radius: 0 9px 9px 0; }
+:root[data-shell="browser"] .disc-list th[aria-sort] { color: var(--text); }
+:root[data-shell="browser"] .disc-list th button { color: inherit; gap: 8px; }
+:root[data-shell="browser"] .disc-list td { height: 65px; padding-block: 8px; }
+:root[data-shell="browser"] .disc-list .disc-list-app { gap: 12px; }
+:root[data-shell="browser"] .disc-list .disc-child .disc-list-app { padding-inline-start: 49px; }
+:root[data-shell="browser"] .disc-list .disc-expand { background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; padding: 0 4px; }
+:root[data-shell="browser"] .disc-list .disc-expand:hover { text-decoration: underline; }
+:root[data-shell="browser"] .disc-home .disc-sharing,
+:root[data-shell="browser"] .disc-home .disc-sharing strong { font: inherit; }
+:root[data-shell="browser"] .disc-list .disc-tile-action { min-width: 81px; overflow-wrap: normal; }
+
+:root[data-shell="browser"] .disc-detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--control-height); margin-bottom: 1px; }
+:root[data-shell="browser"] .disc-detail-nav .disc-back { align-self: center; min-height: 26px; color: var(--accent); font-size: 13px; font-weight: 600; gap: 8px; }
+:root[data-shell="browser"] .disc-detail-content { grid-template-columns: minmax(0, 1.63fr) minmax(0, 1fr); align-items: center; gap: 44px clamp(24px, 3cqw, 48px); }
+:root[data-shell="browser"] .disc-detail-content--text { grid-template-columns: minmax(0, 1fr); }
+:root[data-shell="browser"] .disc-detail-content > .disc-picture { align-self: stretch; width: 100%; height: auto; min-height: 290px; aspect-ratio: 1.85; border-radius: 17px; }
+:root[data-shell="browser"] .disc-side { grid-row: 1; gap: 0; }
+:root[data-shell="browser"] .disc-details .disc-app-head { gap: 12px; }
+:root[data-shell="browser"] .disc-details .disc-byline { font-size: 14px; color: var(--secondary); }
+:root[data-shell="browser"] .disc-details .disc-byline button.linklike { color: inherit; font-weight: 400; text-decoration: none; }
+:root[data-shell="browser"] .disc-details .disc-byline button.linklike:hover,
+:root[data-shell="browser"] .disc-detail-nav .disc-back:hover { text-decoration: underline; }
+:root[data-shell="browser"] .disc-details .disc-app-desc { margin: 24px 0; font-size: 18px; line-height: 1.48; }
+:root[data-shell="browser"] .disc-stats { padding-bottom: 18px; margin-bottom: 19px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--secondary); }
+:root[data-shell="browser"] .disc-app-head + .disc-stats, :root[data-shell="browser"] .disc-app-head + .disc-offer { margin-top: 24px; }
+:root[data-shell="browser"] .disc-offer { border: 0; border-radius: 0; padding: 0; align-items: flex-start; }
+:root[data-shell="browser"] .disc-offer .disc-panel { width: 100%; }
+:root[data-shell="browser"] .disc-offer .disc-panel-actions { flex-direction: row; align-items: center; gap: 10px; }
+:root[data-shell="browser"] .disc-offer :is(.disc-primary, .disc-btn) { min-height: 43px; padding: 0 17px; }
+:root[data-shell="browser"] .disc-offer .disc-panel-cta { gap: 17px; }
+:root[data-shell="browser"] .disc-offer .disc-footnote { max-width: 420px; color: var(--secondary); line-height: 1.5; }
+:root[data-shell="browser"] .disc-details > .disc-section { margin-top: 12px; }
+:root[data-shell="browser"] .disc-versions,
+:root[data-shell="browser"] .disc-changes { grid-column: 1 / -1; gap: 16px; }
+:root[data-shell="browser"] .disc-compare { border-top: 1px solid var(--border); }
+:root[data-shell="browser"] .disc-version {
+  display: grid; grid-template-columns: minmax(0, 1fr) 180px 90px 22px; gap: 16px; align-items: center;
+  width: 100%; min-height: 80px; padding: 14px 19px; border: 0; border-bottom: 1px solid var(--border);
+  background: transparent; color: var(--text); border-radius: 0; text-align: start; overflow-wrap: anywhere;
+  height: auto; font-weight: 400; white-space: normal;
+}
+:root[data-shell="browser"] .disc-version strong { font-size: 15px; font-weight: 700; }
+:root[data-shell="browser"] .disc-version .disc-version-desc { display: block; margin-top: 5px; font-size: 14px; line-height: 1.4; }
+:root[data-shell="browser"] .disc-version > .disc-muted { font-size: 13px; }
+:root[data-shell="browser"] .disc-version[aria-current] { background: var(--tint); border-radius: var(--radius-preview); border-color: transparent; }
+:root[data-shell="browser"] .disc-version[aria-current] svg { color: var(--accent); }
+:root[data-shell="browser"] button.disc-version:hover { background: var(--hover); }
+/* What to know, The app says it and Technical details: plain rows, as the version rows. */
+:root[data-shell="browser"] .disc-details > :is(.disc-safety, .disc-says) { gap: 0; }
+:root[data-shell="browser"] .disc-details > :is(.disc-safety, .disc-says) h3 { margin-bottom: 16px; }
+:root[data-shell="browser"] .disc-details > .disc-safety .disc-safety-row { align-items: center; min-height: 49px; padding: 10px 2px; border-top: 1px solid var(--border); }
+:root[data-shell="browser"] .disc-details > .disc-safety .disc-safety-row:last-child,
+:root[data-shell="browser"] .disc-details > .disc-says > :last-child { border-bottom: 1px solid var(--border); }
+:root[data-shell="browser"] .disc-details > .disc-safety .disc-safety-icon { width: 20px; height: 20px; background: none; color: var(--secondary); }
+:root[data-shell="browser"] .disc-details > .disc-safety .disc-safety-text { padding: 0; font-size: 14px; }
+:root[data-shell="browser"] .disc-details > .disc-says > :is(ul, p) { padding: 14px 2px; border-top: 1px solid var(--border); }
+:root[data-shell="browser"] .disc-says-chips li { padding: 4px 10px; border: 0; border-radius: 8px; background: var(--elev); font-size: 13px; }
+:root[data-shell="browser"] .disc-home button.disc-tech-toggle { color: var(--accent); font-size: 13px; font-weight: 600; }
+:root[data-shell="browser"] .disc-home button.disc-tech-toggle:hover { text-decoration: underline; }
+:root[data-shell="browser"] .disc-home :is(button, input):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root[data-shell="browser"] .disc-feature button:focus-visible { outline-color: white; box-shadow: 0 0 0 3px #171824; }
+:root[data-shell="browser"] .disc-feature .disc-feature-art:focus-visible { outline: 3px solid white; outline-offset: -5px; box-shadow: none; }
+
+/* The shared link dialog. Its box, title and buttons are the .pd-dialog rules. */
+.disc-link-dialog .disc-link-form p { margin: 0; overflow-wrap: anywhere; }
+.disc-link-dialog .disc-link-form p:empty { display: none; }
+.disc-link-dialog .disc-link-form p + p:not(:empty) { margin-top: 8px; }
+.disc-link-dialog .disc-link-error { color: var(--danger-ink); }
+
+/* The share link dialog: the app, then the link, the result of a copy and the note. */
+.disc-share-app { display: flex; align-items: center; gap: 12px; min-width: 0; margin-bottom: 18px; }
+.disc-share-app > div { min-width: 0; overflow-wrap: anywhere; }
+.disc-share-app strong { display: block; color: var(--text); font-weight: 650; }
+.disc-share-dialog .pd-dialog-body > p { overflow-wrap: anywhere; }
+.disc-share-dialog .pd-dialog-body > p:empty { display: none; }
+.disc-share-dialog .pd-dialog-body > input { margin-top: 14px; }
+.disc-share-dialog .disc-share-status { margin-bottom: 8px; color: var(--text); }
+/* The block dialog. Red is the error color, so only the action and a failure use it. */
+.disc-block-dialog .pd-dialog-body > p { overflow-wrap: anywhere; }
+.disc-block-dialog .pd-dialog-body > p + p { margin-top: 10px; }
+.disc-block-dialog .pd-dialog-body > [role="alert"] { color: var(--danger-ink); }
+dialog.pd-dialog.disc-block-dialog button.disc-danger { border: 1px solid var(--danger); background: var(--bg); color: var(--danger-ink); }
+
+/* The maker page: the head, its menu, the name form and the list of apps. */
+:root[data-shell="browser"] .disc-page > .disc-back { align-self: flex-start; min-height: 26px; gap: 8px; color: var(--accent); font-size: 13px; font-weight: 600; }
+:root[data-shell="browser"] .disc-page > .disc-back:hover { text-decoration: underline; }
+:root[data-shell="browser"] .disc-home .disc-person-id h2 { margin: 0; font: 700 29px/1.2 var(--font-title); letter-spacing: -.04em; }
+:root[data-shell="browser"] .disc-person-id > div { margin-top: 4px; color: var(--secondary); font-size: 14px; }
+:root[data-shell="browser"] .disc-person-head button.disc-kebab {
+  width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text);
+}
+:root[data-shell="browser"] .disc-person-head button.disc-kebab:is(:hover, [aria-expanded="true"]) { background: var(--hover); box-shadow: none; }
+:root[data-shell="browser"] .disc-maker-menu .disc-menu {
+  min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); box-shadow: var(--sh-menu);
+}
+:root[data-shell="browser"] .disc-maker-menu .library-menu-item {
+  justify-content: flex-start; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); font: 400 14px/20px var(--font-ui); text-align: start; white-space: normal;
+}
+:root[data-shell="browser"] .disc-maker-menu .library-menu-item:is(:hover, :focus-visible) { background: var(--hover); box-shadow: none; }
+:root[data-shell="browser"] .disc-maker-menu .library-menu-item.is-danger { color: var(--danger-ink); }
+:root[data-shell="browser"] .disc-rename-row input { height: 43px; min-height: 0; font-size: 15px; }
+:root[data-shell="browser"] .disc-rename-row :is(.disc-primary, .disc-btn) { min-height: 43px; }
+:root[data-shell="browser"] .disc-section--tight > .type-label-strong { font: 700 20px/26px var(--font-title); letter-spacing: -.035em; color: var(--text); }
+:root[data-shell="browser"] .disc-app-list { margin-top: 12px; border-bottom: 1px solid var(--border); }
+:root[data-shell="browser"] .disc-app-row { padding: 14px 2px; }
+:root[data-shell="browser"] .disc-app-row-id > .type-subheading { font: 650 15px/21px var(--font-ui); letter-spacing: -.021em; }
+:root[data-shell="browser"] .disc-app-row-id > :is(.type-small, .type-body-sm) { color: var(--secondary); font: 400 13px/18px var(--font-ui); }
+:root[data-shell="browser"] .disc-home .disc-blocked { color: var(--secondary); }
+
+/* Unread peer notifications: a quiet count, and the list under it. */
+.disc-notifs { position: relative; }
+.disc-home .disc-notifs button.disc-notifs-button {
+  gap: 6px; height: var(--control-height); padding: 0 10px; border: 0; border-radius: var(--radius-control);
+  background: transparent; color: var(--secondary); font: 600 13px/18px var(--font-ui); font-variant-numeric: tabular-nums;
+}
+.disc-home .disc-notifs button.disc-notifs-button:hover { background: var(--hover); box-shadow: none; }
+.disc-home .disc-notifs button.disc-notifs-button[aria-expanded="true"] { background: var(--elev); color: var(--text); }
+.disc-notifs-list {
+  position: absolute; top: calc(100% + 6px); inset-inline-end: 0; z-index: 5; width: min(320px, 80cqw); max-height: 60vh; overflow: auto;
+  margin: 0; padding: 4px 14px; list-style: none; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--bg); box-shadow: var(--sh-menu);
+}
+.disc-notifs-list li:first-child .pd-menu-row { border-top: 0; }
+.disc-notifs-list .pd-menu-row { white-space: normal; }
+.disc-notifs-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.disc-notifs-text strong { font-weight: 600; }
+.disc-notifs-text span { color: var(--secondary); font-size: 13px; }
+
+@media (prefers-color-scheme: dark) {
+  :root[data-shell="browser"] .disc-feature { background: #242532; }
+}
+/* why these widths: the design breaks at window widths of 1060, 890, 700 and
+   540. The page padding at each of them is 24, 24, 17 and 17 on a side. */
+@container (max-width: 1012px) {
+  :root[data-shell="browser"] .disc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  :root[data-shell="browser"] .disc-detail-content { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); column-gap: 24px; }
+  :root[data-shell="browser"] .disc-detail-content--text { grid-template-columns: minmax(0, 1fr); }
+  :root[data-shell="browser"] .disc-detail-content > .disc-picture { aspect-ratio: auto; }
+  :root[data-shell="browser"] .disc-version { grid-template-columns: minmax(0, 1fr) 155px 65px 22px; }
+  :root[data-shell="browser"] .disc-feature { grid-template-columns: 1.25fr 1fr; }
+  :root[data-shell="browser"] .disc-feature h2 { font-size: 24px; line-height: 30px; }
+  :root[data-shell="browser"] .disc-feature-info { gap: 15px; }
+}
+@container (max-width: 842px) {
+  :root[data-shell="browser"] .disc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 20px; }
+  /* The title takes a line. The search and the link button share the next. */
+  :root[data-shell="browser"] .disc-browse-head { gap: 17px 12px; }
+  :root[data-shell="browser"] .disc-browse-head h1 { flex-basis: 100%; }
+  :root[data-shell="browser"] .disc-browse-head .disc-search-field { flex: 1 1 210px; }
+  :root[data-shell="browser"] .disc-feature-info { padding: 22px; }
+  :root[data-shell="browser"] .disc-feature-meta { gap: 6px; }
+  :root[data-shell="browser"] .disc-feature-meta span + button.disc-feature-versions { padding-left: 7px; }
+  /* The app page stacks: picture, then the text. A version row is two lines. */
+  :root[data-shell="browser"] .disc-detail-content { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 24px; }
+  :root[data-shell="browser"] .disc-detail-content > .disc-picture { aspect-ratio: 2.2; min-height: 0; }
+  :root[data-shell="browser"] .disc-side { grid-column: 1; grid-row: auto; }
+  /* why: the design keeps 44px under the summary; the stacked row gap is 24px. */
+  :root[data-shell="browser"] :is(.disc-versions, .disc-changes) { margin-top: 20px; }
+  :root[data-shell="browser"] .disc-details .disc-app-desc { margin: 16px 0; font-size: 16px; }
+  :root[data-shell="browser"] .disc-offer .disc-footnote { max-width: none; }
+  :root[data-shell="browser"] .disc-version { grid-template-columns: minmax(0, 1fr) 18px; gap: 7px 12px; padding: 13px 9px; }
+  :root[data-shell="browser"] .disc-version > .disc-muted { grid-column: 1; grid-row: 2; }
+  :root[data-shell="browser"] .disc-version > .disc-muted + span { display: none; }
+  :root[data-shell="browser"] .disc-version > svg { grid-column: 2; grid-row: 1; }
+  :root[data-shell="browser"] .disc-feature { grid-template-columns: 1fr 1fr; }
+  /* The list stacks: each row is the app and its action, then maker, count and size. */
+  :root[data-shell="browser"] .disc-list { min-width: 0; }
+  :root[data-shell="browser"] .disc-list,
+  :root[data-shell="browser"] .disc-list :is(thead, tbody) { display: block; }
+  :root[data-shell="browser"] .disc-list tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(70px, auto) auto; align-items: center; gap: 4px 16px;
+    padding: 12px 3px; border-bottom: 1px solid var(--border);
+  }
+  :root[data-shell="browser"] .disc-list :is(th, td),
+  :root[data-shell="browser"] .disc-list :is(th, td):is(:first-child, :last-child, :nth-child(n)) {
+    display: block; width: auto; height: auto; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none;
+  }
+  :root[data-shell="browser"] .disc-list thead tr { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 5px 3px; }
+  :root[data-shell="browser"] .disc-list th:nth-child(n+5),
+  :root[data-shell="browser"] .disc-list td:nth-child(5) { display: none; }
+  :root[data-shell="browser"] .disc-list td:first-child { grid-column: 1 / 3; grid-row: 1; }
+  :root[data-shell="browser"] .disc-list td:nth-child(6) { grid-column: 3; grid-row: 1; }
+  :root[data-shell="browser"] .disc-list td:nth-child(2) { grid-column: 1; grid-row: 2; padding-inline-start: 49px; }
+  :root[data-shell="browser"] .disc-list td:nth-child(3) { grid-column: 2; grid-row: 2; }
+  :root[data-shell="browser"] .disc-list td:nth-child(4) { grid-column: 3; grid-row: 2; text-align: end; }
+  :root[data-shell="browser"] .disc-list td:nth-child(n+2):not(:last-child) { font-size: 12.5px; color: var(--secondary); }
+  :root[data-shell="browser"] .disc-list .disc-child td:nth-child(2) { visibility: hidden; }
+  /* why: the stacked row has no column heading over the number. */
+  :root[data-shell="browser"] .disc-list td:nth-child(3) .disc-sharing::after { content: " sharing"; }
+}
+@container (max-width: 666px) {
+  :root[data-shell="browser"] .disc-feature { grid-template-columns: 1fr; }
+  :root[data-shell="browser"] .disc-feature-art { min-height: 0; aspect-ratio: 2.28; }
+  :root[data-shell="browser"] .disc-feature-info { min-height: 0; gap: 13px; }
+  :root[data-shell="browser"] .disc-feature p { min-height: 0; }
+  :root[data-shell="browser"] .disc-browse-head h1.type-page-title { font-size: 29px; }
+  :root[data-shell="browser"] .disc-browse-head .disc-search-field { flex-basis: 175px; }
+  :root[data-shell="browser"] .disc-view > .disc-filters { align-items: flex-start; gap: 8px; }
+  :root[data-shell="browser"] .disc-pills { gap: 4px; }
+  :root[data-shell="browser"] .disc-pills .disc-pill { height: 30px; padding: 0 12px; font-size: 12px; }
+  :root[data-shell="browser"] .disc-view > .disc-section:has(.disc-grid) { margin-top: 5px; }
+}
+@container (max-width: 506px) {
+  :root[data-shell="browser"] .disc-view > .disc-filters { align-items: center; }
+  :root[data-shell="browser"] .disc-section-head h2 { font-size: 19px; }
+  :root[data-shell="browser"] .disc-feature-actions button { padding: 0 13px; font-size: 13px; }
+  :root[data-shell="browser"] .disc-feature-meta { flex-wrap: wrap; }
+  :root[data-shell="browser"] .disc-details .disc-app-head { align-items: flex-start; }
+  :root[data-shell="browser"] .disc-details h1.disc-app-title { font-size: 26px; }
+  :root[data-shell="browser"] .disc-list tr { gap: 5px 8px; }
+  :root[data-shell="browser"] .disc-list .disc-list-app { gap: 9px; align-items: flex-start; }
+  :root[data-shell="browser"] .disc-list .disc-child .disc-list-app { padding-inline-start: 24px; }
+  :root[data-shell="browser"] .disc-list .disc-child td:nth-child(2) { display: none; }
+  /* why important: the mark carries its size as an inline custom property. */
+  :root[data-shell="browser"] .disc-list .disc-list-app .app-mark { --app-mark-size: 28px !important; }
+  :root[data-shell="browser"] .disc-list td:nth-child(2) { padding-inline-start: 0; }
+  :root[data-shell="browser"] .disc-list .disc-expand { display: flex; padding: 0; }
+  :root[data-shell="browser"] .disc-list .disc-tile-action { min-width: 64px; padding: 0 9px; }
+  :root[data-shell="browser"] .disc-list thead tr { gap: 3px 12px; }
+  :root[data-shell="browser"] .disc-list th button { font-size: 12px; }
+  :root[data-shell="browser"] .disc-grid { grid-template-columns: minmax(0, 1fr); row-gap: 26px; }
+  :root[data-shell="browser"] .disc-grid .disc-tile-id { min-height: 0; }
+  :root[data-shell="browser"] .disc-browse-head .disc-search-field { flex-basis: 100%; }
+  :root[data-shell="browser"] .disc-browse-head button[data-paste-link] {
+    justify-content: flex-start; height: 28px; min-height: 28px; padding: 0; border-color: transparent; background: transparent;
+    color: var(--accent); font-size: 13px; box-shadow: none;
+  }
+}

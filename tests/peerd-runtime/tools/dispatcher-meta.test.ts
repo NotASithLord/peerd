@@ -95,7 +95,7 @@ describe('dispatcher lineage spine fields', () => {
     const r: any = await dispatchToolCall({ id: 'policy', name: 'lt', args: {} } as any, ctx);
     expect(r.ok).toBe(false);
     expect(r.error).toBe('browser_private_network_blocked');
-    expect(r.content).toContain('peerd did not run this tool');
+    expect(r.content).toContain('Peerd did not run this tool');
     expect(r.content).toContain('"reason":"private_network"');
     expect(r.structured).toMatchObject({ reason: 'private_network', stage: 'committed_origin' });
     expect(r.outcomeKind).toBe('pre-effect-failure');

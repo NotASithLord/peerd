@@ -25,6 +25,11 @@ export const parseKernelAppCatalogRow = (row) => {
   return /** @type {KernelAppCatalogState} */ (state);
 };
 
+// why: the Library shows the size of an installed app without a look inside dweb.
+/** @param {Record<string,any>} app */
+export const withAppSize = (app) => (Number.isInteger(app?.dweb?.size) && app.dweb.size >= 0
+  ? { ...app, size: app.dweb.size } : app);
+
 /** @param {unknown} row */
 export const kernelAppCatalogRows = (row) => {
   const state = parseKernelAppCatalogRow(row);
@@ -59,7 +64,10 @@ export const createKernelAppCatalog = ({
     const state = parseKernelAppCatalogRow(await read());
     const current = state?.apps[appId];
     if (!state || !current) return null;
-    state.apps[appId] = { ...current, ...patch, updatedAt: now() };
+    // why: starterKey is set at create only. A patch can not add or change it.
+    const fields = { ...patch };
+    delete fields.starterKey;
+    state.apps[appId] = { ...current, ...fields, updatedAt: now() };
     await idb.put('apps', { key: KERNEL_APP_CATALOG_KEY, value: state });
     return state.apps[appId];
   }, (registry) => registry.update(appId, patch));
@@ -118,7 +126,18 @@ export const createKernelAppCatalog = ({
       liveRegistry = registry;
       return boundRegistry;
     }),
-    list: () => run(async () => kernelAppCatalogRows(await read()), (registry) => registry.list()),
+    list: async () => (await run(
+      async () => kernelAppCatalogRows(await read()), (registry) => registry.list(),
+    )).map(withAppSize),
+    // why: an open is not an edit, so updatedAt stays as it is.
+    /** @param {string} appId */
+    markOpened: (appId) => run(async () => {
+      const state = parseKernelAppCatalogRow(await read());
+      if (!state?.apps[appId]) return false;
+      state.apps[appId] = { ...state.apps[appId], lastOpenedAt: now() };
+      await idb.put('apps', { key: KERNEL_APP_CATALOG_KEY, value: state });
+      return true;
+    }, async (registry) => !!await registry.update(appId, { lastOpenedAt: now() })),
     /** @param {string} appId */
     get: (appId) => run(
       async () => parseKernelAppCatalogRow(await read())?.apps[appId] ?? null,
@@ -168,7 +187,32 @@ export const createKernelAppCatalog = ({
     /** @param {string} appId @param {boolean} favorite */
     setFavorite: (appId, favorite) => patchApp(appId, { favorite }),
     /** @param {string} appId @param {string} name */
-    setName: (appId, name) => patchApp(appId, { name }),
+    setName: (appId, name) => run(async () => {
+      const state = parseKernelAppCatalogRow(await read());
+      const current = state?.apps[appId];
+      if (!state || !current) return null;
+      const preserveReleaseName = current.dweb?.local === true
+        && typeof current.dweb.release_name !== 'string'
+        && typeof current.name === 'string' && current.name;
+      state.apps[appId] = {
+        ...current,
+        name,
+        ...(preserveReleaseName ? { dweb: { ...current.dweb, release_name: current.name } } : {}),
+        updatedAt: now(),
+      };
+      await idb.put('apps', { key: KERNEL_APP_CATALOG_KEY, value: state });
+      return state.apps[appId];
+    }, async (registry) => {
+      const current = await registry.get(appId);
+      if (!current) return null;
+      const preserveReleaseName = current.dweb?.local === true
+        && typeof current.dweb.release_name !== 'string'
+        && typeof current.name === 'string' && current.name;
+      return registry.update(appId, {
+        name,
+        ...(preserveReleaseName ? { dweb: { ...current.dweb, release_name: current.name } } : {}),
+      });
+    }),
     /** @param {string} appId @param {string} entryFile */
     setEntryFile: (appId, entryFile) => patchApp(appId, { entryFile }),
     /** @param {string} appId @param {Record<string,'text'|'binary'>} fileKinds */

@@ -9,7 +9,11 @@
 // reason: a right-to-left contact name cannot reorder " · 48 KB".
 
 import m from '/vendor/mithril/mithril.js';
-import { descriptionLine, installSteps } from './discover-model.js';
+import { icon as lineIcon } from '/shared/icons.js';
+import { appMark, appPicture } from '/shared/ui/app-mark.js';
+import { Dialog } from '/shared/ui/dialog.js';
+import { descriptionLine, installSteps, kbLabel, PILL_TITLES } from './discover-model.js';
+import { sharedWhen, sharingWords } from './discover-versions.js';
 
 /** @typedef {import('./discover-model.js').InstallState} InstallState */
 /** @typedef {import('./discover-model.js').StepState} StepState */
@@ -19,15 +23,22 @@ import { descriptionLine, installSteps } from './discover-model.js';
 /** @typedef {{kind:'status', text:string}|{kind:'update'|'open'|'review'}} TileAction */
 /** `open`: the button opens the app in its own tab. @typedef {{label:string, onclick:()=>void, disabled?:boolean, open?:boolean}} ButtonProps */
 /** @typedef {{label:string, value:string, code?:boolean, copy?:ButtonProps}} Fact */
+/** @typedef {import('./discover-versions.js').HeardApp} HeardApp */
+/** @typedef {import('./discover-versions.js').SortColumn} SortColumn */
+/** @typedef {'pictures'|'list'} Layout */
+/** What the neutral mark and the picture read: a Library record's pictures, or only a name. @typedef {import('/shared/ui/app-mark.js').MarkApp} Art */
 
 /** @param {string} name sprite id without the ic- prefix @param {number} size */
 export const icon = (name, size) => m('svg.ic', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true' },
   m('use', { href: `#ic-${name}` }));
 
-/** @param {{letter:string, tone:string, variant:'tile'|'page'|'row'|'person'|'chip'}} props */
-export const letterAvatar = ({ letter, tone, variant }) => m(`div.disc-letter.disc-letter--${variant}`, {
-  'aria-hidden': 'true', style: { background: `var(${tone})` },
-}, letter);
+/** An icon of the browser shell, drawn inline. @param {'link'|'search'|'grid'|'list'|'down'|'check'|'next'|'back'} name @param {number} [size] */
+export const browserIcon = (name, size = 16) => lineIcon(name, size);
+
+const CARD_MARK = 34;
+const SHARE_MARK = 39;
+const LIST_MARK = 37;
+const PAGE_MARK = 56;
 
 /** @param {Maker} maker */
 const makerName = (maker) => maker.name ? m('bdi', maker.name) : m('bdi.type-code.disc-maker-key', maker.key);
@@ -50,7 +61,7 @@ export const makerMeta = (maker, kb) => [maker ? makerText(maker) : null, kb ? `
 export const keyedParts = (parts) => Object.entries(parts).flatMap(([key, part]) => part ? [m.fragment({ key }, part)] : []);
 
 /** @param {ButtonProps} props */
-export const primaryButton = ({ label, onclick, disabled, open }) => m('button.disc-primary', {
+export const primaryButton = ({ label, onclick, disabled, open }) => m('button.primary.disc-primary', {
   type: 'button', disabled, onclick, class: open ? 'disc-primary--open' : undefined,
 }, open ? [label, icon('ext', 15)] : label);
 /** @param {ButtonProps & {attrs?:Record<string, string>}} props */
@@ -65,14 +76,14 @@ export const secondaryButton = ({ label, onclick, disabled, attrs }) => m('butto
  */
 export const actionView = (action, on) => {
   if (action.kind === 'status') return m('span.type-small.disc-tile-status', action.text);
-  if (action.kind === 'open') return m('button.library-open.disc-tile-action', { type: 'button', onclick: on.onOpen }, ['Open', icon('ext', 13)]);
+  if (action.kind === 'open') return m('button.library-open.disc-tile-action', { type: 'button', onclick: on.onOpen }, [icon('check', 15), 'Open']);
   if (action.kind === 'update') {
     return [
       m('button.library-open.disc-tile-action', { type: 'button', onclick: on.onUpdate }, 'Update'),
-      m('button.secondary.disc-tile-action', { type: 'button', onclick: on.onOpen }, 'Open'),
+      m('button.secondary.disc-tile-action.disc-open', { type: 'button', onclick: on.onOpen }, [icon('check', 15), 'Open']),
     ];
   }
-  return m('button.library-open.disc-tile-action', { type: 'button', onclick: on.onReview }, 'Look at it');
+  return m('button.secondary.disc-tile-action', { type: 'button', onclick: on.onReview }, 'See app');
 };
 
 /** @param {{label:string, onclick:()=>void, disabled?:boolean, open?:boolean, ariaLabel?:string}} props */
@@ -83,15 +94,21 @@ export const tileButton = ({ label, onclick, disabled, open, ariaLabel }) => m('
 // why a stretched name button: a tile without an action ("This browser cannot
 // run it") must still open its page from the keyboard, and the whole tile
 // stays clickable.
+/** @param {{name:string, label?:unknown, cls:string, onOpen?:()=>void}} props */
+const nameView = ({ name, label = name, cls, onOpen }) => onOpen
+  ? m(`button.disc-tile-open${cls}`, { type: 'button', dir: 'auto', title: name, onclick: onOpen }, label)
+  : m(`div${cls}`, { dir: 'auto', title: name }, label);
+// why a heading around the button: a card's name is its title, and the button
+// keeps the one click target.
 /** @param {{name:string, cls:string, onOpen?:()=>void}} props */
-const nameView = ({ name, cls, onOpen }) => onOpen
-  ? m(`button.disc-tile-open${cls}`, { type: 'button', dir: 'auto', title: name, onclick: onOpen }, name)
-  : m(`div${cls}`, { dir: 'auto', title: name }, name);
+const cardName = ({ name, cls, onOpen }) => m(`h3${cls}`, onOpen
+  ? m('button.disc-tile-open.type-heading', { type: 'button', dir: 'auto', title: name, onclick: onOpen }, name)
+  : m('span.type-heading', { dir: 'auto', title: name }, name));
 
 // why no line without a card: peerd then does not know what the maker said
 // (see descriptionLine).
 /** @param {unknown} description @param {string} selector */
-const descriptionView = (description, selector) => {
+export const descriptionView = (description, selector) => {
   const line = descriptionLine(description);
   return line ? m(selector, line.missing ? { class: 'is-missing' } : { dir: 'auto' }, line.text) : null;
 };
@@ -99,28 +116,53 @@ const descriptionView = (description, selector) => {
 // why the error inside the tile or row: a line above a long grid or list sits
 // off screen for the tile the user clicked.
 /**
- * @param {{key:string, name:string, letter:string, tone:string, meta:unknown, description?:string,
- *   action:unknown, error?:unknown, onOpen?:()=>void}} props
+ * `art`: what the mark and the picture read. `meta` is a line for a screen
+ * reader when the card opens a page, and a visible line when it does not.
+ * @typedef {{key:string, name:string, art?:Art|null, meta?:unknown, description?:string,
+ *   action:unknown, error?:unknown, onOpen?:()=>void, browser?:boolean, maker?:Maker|null}} TileProps
  */
-export const tile = ({ key, name, letter, tone, meta, description, action, error, onOpen }) =>
-  m('.disc-card.disc-tile', { key, 'data-key': key }, [
-    letterAvatar({ letter, tone, variant: 'tile' }),
+/**
+ * One card. `pictures`: its section has a picture, so every card of the
+ * section draws the picture area (see sectionHasPictures). Without it the
+ * card is compact: mark, name, maker and action.
+ * @param {TileProps & {count?:number|null, versions?:number, contact?:boolean, pictures?:boolean}} props
+ */
+export const tile = ({ key, name, art, meta, description, action, error, onOpen, count, versions, contact, browser, maker, pictures }) =>
+  m(contact ? 'article.disc-contact' : 'article.disc-card.disc-tile', { key, 'data-key': key, class: pictures ? '' : 'disc-compact' }, [
+    pictures ? m('.disc-picture', appPicture(art)) : null,
     m('.disc-tile-id', [
-      nameView({ name, cls: '.type-heading.disc-tile-name', onOpen }),
-      m('.type-small.disc-tile-meta', meta),
+      appMark(art, CARD_MARK),
+      m('.disc-tile-text', [
+        cardName({ name, cls: contact ? '.disc-contact-name' : '.disc-tile-name', onOpen }),
+        descriptionView(description, 'p.type-body-sm.disc-tile-desc'),
+        meta ? m('.type-small.disc-tile-meta', { class: onOpen ? 'sr-only' : '' }, meta) : null,
+      ]),
     ]),
-    descriptionView(description, 'p.type-body-sm.disc-tile-desc'),
-    m('.disc-actions', action),
+    m('.disc-footer', [
+      browser ? maker && m('span.disc-credit', ['By ', maker.you ? 'you' : makerName(maker)])
+        : m('span', [sharingCount(count), versions ? m('span.disc-version-count', [
+          count == null ? null : ' · ', versionCount(versions),
+        ]) : null]),
+      m('.disc-actions', action),
+    ]),
     error,
   ]);
 
 /**
- * @param {{key:string, name:string, letter:string, tone:string, meta:unknown, description?:string,
- *   action:unknown, error?:unknown, onOpen?:()=>void}} props
+ * A titled group of cards. `more` sits at the end of the title row.
+ * @param {{id:string, title:string|null, more?:unknown, pictures:boolean, cards:unknown[]}} props
  */
-export const appRow = ({ key, name, letter, tone, meta, description, action, error, onOpen }) =>
+export const cardSection = ({ id, title, more, pictures, cards }) => m('section.disc-section', { 'data-section': id }, [
+  title ? m('.disc-section-head', [m('h2', title), more ?? null]) : null,
+  m('.disc-grid', { class: pictures ? '' : 'disc-grid--compact' }, cards),
+]);
+
+/**
+ * @param {TileProps} props
+ */
+export const appRow = ({ key, name, art, meta, description, action, error, onOpen }) =>
   m('li.disc-app-row', { key, 'data-key': key }, [
-    letterAvatar({ letter, tone, variant: 'row' }),
+    appMark(art, LIST_MARK),
     m('.disc-app-row-id', [
       nameView({ name, cls: '.type-subheading', onOpen }),
       m('.type-small', meta),
@@ -180,6 +222,67 @@ export const shareRow = ({ value, inputDisabled, checkDisabled, status, note, er
     error ? m('p.error', { role: 'alert' }, error) : null,
   ]);
 
+const LINK_FORM = 'disc-link-form';
+const LINK_ERROR = 'disc-link-error';
+/**
+ * The share row as a dialog, for the browser shell: one input, the status and
+ * error lines, then Cancel and View app. `locked`: a receipt is held, so only
+ * View app leaves the dialog, and it opens the page of that install.
+ * why the button names its form: the footer is outside the form element.
+ * @param {{value:string, inputDisabled:boolean, checkDisabled:boolean, locked:boolean, status:string|null, note:string|null, error:string,
+ *   oninput:(value:string)=>void, onCheck:()=>void, onClose:()=>void}} props
+ */
+export const linkDialog = ({ value, inputDisabled, checkDisabled, locked, status, note, error, oninput, onCheck, onClose }) => m(Dialog, {
+  title: 'Open a shared link', class: 'disc-link-dialog', locked, onclose: onClose,
+  footer: keyedParts({
+    cancel: locked ? null : m('button.secondary', { type: 'button', onclick: onClose }, 'Cancel'),
+    view: m('button.primary', { type: 'submit', form: LINK_FORM, disabled: checkDisabled }, 'View app'),
+  }),
+}, m('form.disc-link-form', {
+  id: LINK_FORM,
+  onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); if (!checkDisabled) onCheck(); },
+}, [
+  m('input', {
+    type: 'text', value, maxlength: 4096, 'aria-label': 'Share link', placeholder: 'dwapp://…', autocomplete: 'off', spellcheck: false,
+    disabled: inputDisabled, 'aria-invalid': error ? 'true' : undefined, 'aria-describedby': LINK_ERROR,
+    oninput: (/** @type {{target:HTMLInputElement}} */ event) => oninput(event.target.value),
+  }),
+  // why stable nodes: a live region must exist before its text changes.
+  m('p.disc-link-error', { id: LINK_ERROR, role: 'alert' }, error),
+  m('p.disc-link-status', { role: 'status' }, status),
+  note ? m('p.disc-link-note', note) : null,
+]));
+
+/**
+ * Unread peer notifications as a quiet count button with a list under it,
+ * for the browser shell, which has no rail bell. `onOpen` is null for an
+ * item that names no app to open. Escape and focus that leaves close the list.
+ * @param {{count:number, open:boolean, items:{id:string, title:string, body:string, onOpen:(()=>void)|null}[],
+ *   onToggle:()=>void, onClose:(refocus:boolean)=>void}} props
+ */
+export const notificationsButton = ({ count, open, items, onToggle, onClose }) => m('.disc-notifs', {
+  onkeydown: (/** @type {KeyboardEvent & {redraw?:boolean}} */ event) => {
+    if (event.key !== 'Escape' || !open) { event.redraw = false; return; }
+    event.preventDefault();
+    onClose(true);
+  },
+  onfocusout: (/** @type {FocusEvent & {redraw?:boolean}} */ event) => {
+    const next = event.relatedTarget;
+    if (!open || (next instanceof Node && /** @type {Element} */ (event.currentTarget).contains(next))) { event.redraw = false; return; }
+    onClose(false);
+  },
+}, [
+  m('button.disc-notifs-button', {
+    type: 'button', 'data-notifs': '', 'aria-expanded': String(open),
+    'aria-label': `Notifications, ${count} new`, title: 'Notifications', onclick: onToggle,
+  }, [lineIcon('bell', 16), m('span', count > 9 ? '9+' : String(count))]),
+  open ? m('ul.disc-notifs-list', { 'aria-label': 'Notifications' }, items.map(item => m('li', { key: item.id },
+    m(item.onOpen ? 'button.pd-menu-row' : '.pd-menu-row', item.onOpen ? { type: 'button', onclick: item.onOpen } : {}, [
+      m('span.disc-notifs-text', [m('strong', item.title), m('span', { dir: 'auto' }, item.body)]),
+      item.onOpen ? lineIcon('next', 16) : null,
+    ])))) : null,
+]);
+
 /** @param {{text:string, count:string|null, buttons:Record<string, unknown>}} props */
 export const statusRow = ({ text, count, buttons }) => m('.disc-status', [
   m('span.type-body-sm.disc-status-live', { role: 'status', 'aria-live': 'polite' }, [icon('globe', 16), text]),
@@ -194,28 +297,173 @@ export const refreshButton = ({ spinning, onclick }) => m('button.icon.disc-refr
 }, icon('refresh', 16));
 
 /** @type {ReadonlyArray<[Pill, string]>} */
-const PILLS = Object.freeze([['all', 'All'], ['contacts', 'From people you know'], ['updates', 'Updates'], ['included', 'Comes with peerd']]);
-/** @param {{value:Pill, onSelect:(pill:Pill)=>void}} props */
-export const pills = ({ value, onSelect }) => m('.disc-pills', { role: 'group', 'aria-label': 'Show' },
-  PILLS.map(([id, label]) => m('button.disc-pill', { type: 'button', 'aria-pressed': String(value === id), onclick: () => onSelect(id) }, label)));
+const PILLS = Object.freeze([['all', 'All'], ['contacts', PILL_TITLES.contacts], ['updates', PILL_TITLES.updates]]);
+// why keyed: Updates comes and goes with the updates, and the pill that has
+// focus must keep its node.
+/** `updates`: an update exists, or the Updates pill is the pressed one. @param {{value:Pill, updates:boolean, onSelect:(pill:Pill)=>void}} props */
+export const pills = ({ value, updates, onSelect }) => m('.disc-pills', { role: 'group', 'aria-label': 'Filter apps' },
+  PILLS.filter(([id]) => id !== 'updates' || updates).map(([id, label]) => m('button.disc-pill', {
+    key: id, type: 'button', 'aria-pressed': String(value === id), onclick: () => onSelect(id),
+  }, label)));
+
+/** @param {{value:Layout, browser?:boolean, onSelect:(layout:Layout)=>void}} props */
+export const layoutSwitch = ({ value, browser, onSelect }) => m('.disc-layout', { role: 'group', 'aria-label': browser ? 'Layout' : 'View' },
+  /** @type {const} */ (['pictures', 'list']).map(layout => {
+    const label = layout === 'pictures' ? (browser ? 'Grid view' : 'Pictures') : browser ? 'List view' : 'List';
+    return m('button', {
+      type: 'button', 'aria-label': label, title: label, 'aria-pressed': String(value === layout), onclick: () => onSelect(layout),
+    }, browser ? browserIcon(layout === 'pictures' ? 'grid' : 'list', 18) : m('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'aria-hidden': 'true' },
+      m('path', { d: layout === 'pictures' ? 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z' : 'M2 4h12M2 8h12M2 12h12' })));
+  }));
+
+/** @param {number} n @param {boolean} [other] */
+const versionCount = (n, other = false) => `${n} ${other ? 'other ' : ''}${n === 1 ? 'version' : 'versions'}`;
+
+/** @param {Maker|null} maker @param {boolean} variant */
+const credit = (maker, variant) => !maker ? null : variant
+  ? maker.you ? 'Your version' : [makerName(maker), '’s version']
+  : ['Original by ', maker.you ? 'you' : makerName(maker)];
+// why "By" without `variant`: a share link with no heard card does not say
+// if the app is an original or a version.
+/** @param {Maker} maker @param {boolean} [variant] */
+const byline = (maker, variant) => variant === undefined ? ['By ', maker.you ? 'you' : makerName(maker)] : credit(maker, variant);
+
+/**
+ * The featured app. `onVersions` opens the list with this app's versions
+ * shown; `onAnother` is null when no other app has a picture.
+ * @param {{app:HeardApp, name:string, art:Art, maker:Maker|null, versions:number, onView:()=>void,
+ *   onVersions:()=>void, onAnother:(()=>void)|null}} props
+ */
+export const featuredApp = ({ app, name, art, maker, versions, onView, onVersions, onAnother }) =>
+  m('article.disc-feature', { 'data-key': `feature:${app.dwapp_id}` }, [
+    m('button.disc-feature-art', { type: 'button', 'aria-label': `View ${name}`, onclick: onView }, appPicture(art)),
+    m('.disc-feature-info', [
+      m('h2', { dir: 'auto' }, name),
+      descriptionView(app.description, 'p'),
+      m('.disc-feature-meta', [
+        maker ? m('span', credit(maker, !!app.basedOn)) : null,
+        versions ? m('button.disc-feature-versions', { type: 'button', onclick: onVersions }, versionCount(versions, true)) : null,
+      ]),
+      m('.disc-feature-actions', keyedParts({
+        view: m('button.disc-tile-open', { type: 'button', onclick: onView }, 'See app'),
+        another: onAnother ? m('button.secondary', { type: 'button', 'data-another': '', onclick: onAnother }, 'Show me another') : null,
+      })),
+    ]),
+  ]);
+/** @param {number|null|undefined} count @param {'card'|'table'|'page'} [place] */
+export const sharingCount = (count, place = 'card') => {
+  if (count == null) return null;
+  if (!count) return place === 'page' ? m('strong', 'We see nobody sharing this now') : m('span.disc-muted', sharingWords({ count }));
+  return m('span.disc-sharing', [
+    m('strong', count), place === 'table' ? null : ` ${count === 1 ? 'person' : 'people'} sharing`,
+    place === 'page' ? ' now' : null,
+  ]);
+};
+
+/** @param {Maker|null} maker @param {boolean} [browser] */
+const makerCell = (maker, browser = false) => !maker ? null : maker.you ? 'You' : [
+  makerName(maker), maker.name && !browser ? m('small.disc-muted', 'You know them') : null,
+];
+
+/** @param {{column:SortColumn, descending:boolean, browser?:boolean, sort:(column:SortColumn)=>void, rows:unknown[]}} props */
+export const appTable = ({ column, descending, browser, sort, rows }) => {
+  /** @param {SortColumn} id @param {string} label */
+  const heading = (id, label) => m('th', {
+    scope: 'col', 'aria-sort': column === id ? (descending ? 'descending' : 'ascending') : undefined,
+  }, m('button', { type: 'button', onclick: () => sort(id) }, [label, column === id ? browser ? browserIcon('down', 14) : icon('down', 14) : null]));
+  return m('.disc-table-wrap', m('table.disc-table.disc-list', { 'aria-label': 'Apps and versions' }, [
+    m('thead', m('tr', [
+      heading('name', 'App'), heading('maker', 'Made by'), heading('sharing', 'People sharing'),
+      heading('size', 'Size'), heading('updated', 'Updated'), m('th', { scope: 'col' }, m('span.sr-only', 'Action')),
+    ])),
+    m('tbody', rows),
+  ]));
+};
+
+/**
+ * Hide counts from an earlier visit when offline.
+ * @param {{item:TileProps, app:HeardApp, now:number, child?:boolean, offline?:boolean,
+ *   versions?:number, expanded?:boolean, toggle?:()=>void, busiest?:{count:number, name:string|null}|null}} props */
+export const listRow = ({ item, app, now, child, offline, versions, expanded, toggle, busiest }) => {
+  const { key, art, name, onOpen, description, action, error, browser, maker } = item;
+  const title = browser && child && maker ? credit(maker, true) : name;
+  return m('tr', { key, 'data-key': key, class: child ? 'disc-child' : '' }, [
+    m('td', m('.disc-list-app', [
+      child ? null : appMark(art, LIST_MARK),
+      m('div', [
+        m('.disc-list-name', [
+          nameView({ name, label: title, cls: '.type-subheading', onOpen }),
+          versions ? m('button.disc-expand', { type: 'button', 'aria-expanded': String(expanded), onclick: toggle },
+            [versionCount(versions, browser), browser ? browserIcon('down', 13) : icon('down', 13)]) : null,
+        ]),
+        descriptionView(child && app.changes ? app.changes : description, 'p.disc-muted'), error,
+      ]),
+    ])),
+    m('td', makerCell(maker ?? null, browser)),
+    m('td', offline ? null : [
+      sharingCount(app.peopleSharing, 'table'),
+      busiest ? m('small.disc-muted', [`${busiest.count} in `, busiest.name
+        ? [m('bdi', busiest.name), '’s version'] : 'another version']) : null,
+    ]),
+    m('td', kbLabel(app.size)),
+    m('td', sharedWhen(app.sharedAt, now)),
+    m('td', m('.disc-actions', action)),
+  ]);
+};
+
+/** @param {{apps:HeardApp[], current:HeardApp, browser?:boolean, makerOf:(did?:string)=>Maker|null, onView:(app:HeardApp)=>void}} props */
+export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('section.disc-section.disc-versions', [
+  m('h3', { id: 'disc-versions-title' }, browser ? 'Compare versions' : 'Versions of this app'),
+  browser ? m('.disc-compare', apps.map(app => {
+    const selected = app === current;
+    return m(selected ? 'div.disc-version' : 'button.disc-version', {
+      key: app.dwapp_id, ...(selected ? { 'aria-current': 'true' } : { type: 'button', onclick: () => onView(app) }),
+    }, [
+      m('span', [
+        m('strong', credit(makerOf(app.publisher), !!app.basedOn) ?? m('bdi', app.name)),
+        descriptionView(app.changes || app.description, 'span.disc-version-desc'),
+      ]),
+      m('span.disc-muted', sharingCount(app.peopleSharing) ?? 'Unavailable'),
+      m('span', kbLabel(app.size)),
+      selected ? [m('span.sr-only', 'This one'), browserIcon('check', 19)] : browserIcon('next', 19),
+    ]);
+  })) : m('.disc-table-wrap', m('table.disc-table', { 'aria-labelledby': 'disc-versions-title' }, [
+    m('thead', m('tr', ['Made by', 'What is different', 'People sharing', 'Size', 'Action'].map(label => m('th', { scope: 'col' }, label)))),
+    m('tbody', apps.map(app => m('tr', { key: app.dwapp_id, 'aria-current': app === current ? 'true' : undefined }, [
+      m('td', makerCell(makerOf(app.publisher))),
+      m('td', { dir: 'auto' }, app.changes),
+      m('td', sharingCount(app.peopleSharing, 'table')),
+      m('td', kbLabel(app.size)),
+      m('td', app === current ? 'This one' : m('button.linklike', { type: 'button', onclick: () => onView(app) }, 'View')),
+    ]))),
+  ])),
+]);
 
 const SEARCH_ID = 'disc-search';
-/** @param {{value:string, oninput:(value:string)=>void}} props */
-export const searchInput = ({ value, oninput }) => m('.disc-search-field', [
-  m('label.type-label-strong', { for: SEARCH_ID }, 'What do you want to do?'),
+/** @param {{value:string, browser?:boolean, oninput:(value:string)=>void}} props */
+export const searchInput = ({ value, browser, oninput }) => m('.disc-search-field', [
+  browser ? browserIcon('search') : null,
+  m('label.sr-only', { for: SEARCH_ID }, browser ? 'Search apps and games' : 'What do you want to do?'),
   m('input.disc-search', {
-    id: SEARCH_ID, type: 'search', placeholder: 'For example, split a bill or plan a trip', value,
+    id: SEARCH_ID, type: 'search', placeholder: browser ? 'Search apps and games' : 'What do you want to do?', value,
     oninput: (/** @type {{target:HTMLInputElement}} */ event) => oninput(event.target.value),
   }),
+  // why focus the field: the button goes away with the text, and the user types the next search there.
+  browser && value ? m('button.disc-search-clear', {
+    type: 'button', 'aria-label': 'Clear search', title: 'Clear search',
+    onclick: (/** @type {{currentTarget:HTMLElement}} */ event) => {
+      oninput('');
+      const field = event.currentTarget.parentElement?.querySelector('input');
+      if (field) field.focus();
+    },
+  }, lineIcon('close', 13)) : null,
 ]);
 
 /**
  * `waiting`: the title is a status with a spinner, as the waiting card draws it.
- * @param {{title?:string, text:string, actions:unknown[], boxed?:boolean, waiting?:boolean}} props
+ * @param {{title?:string, text:string, actions:unknown[], waiting?:boolean}} props
  */
-export const emptyState = ({ title, text, actions, boxed, waiting }) => m('.disc-empty', {
-  class: boxed ? 'disc-empty--boxed' : '',
-}, [
+export const emptyState = ({ title, text, actions, waiting }) => m('.disc-empty.empty-state', [
   title && waiting ? m('.disc-empty-waiting', [
     m('span.peerd-spinner.peerd-spinner--sm', { 'aria-hidden': 'true' }), m('h2.type-heading', { role: 'status' }, title),
   ]) : title ? m('h2.type-heading', title) : null,
@@ -223,23 +471,33 @@ export const emptyState = ({ title, text, actions, boxed, waiting }) => m('.disc
   actions.some(Boolean) ? m('.disc-empty-actions', actions) : null,
 ]);
 
-/** `label` names the page Back returns to: an app name is peer text. @param {{onclick:()=>void, label?:string}} props */
-export const backLink = ({ onclick, label = 'Discover' }) => m('button.linklike.disc-back', { type: 'button', onclick }, [
-  m('span.disc-flip', icon('right', 14)), m('bdi', label),
+/** `label` names the page Back returns to: an app name is peer text. @param {{onclick:()=>void, label?:string, browser?:boolean}} props */
+export const backLink = ({ onclick, browser, label = 'Discover' }) => m('button.linklike.disc-back', { type: 'button', onclick }, [
+  browser ? browserIcon('back') : m('span.disc-flip', icon('right', 14)), m('bdi', label),
 ]);
 
 /**
  * `meta` is the size, or where the app is ("In your Library"). `onShare`
  * opens the share dialog; null when the app has no share link.
- * @param {{name:string, letter:string, tone:string, maker:Maker|null, onMaker:()=>void, meta:string|null,
- *   modified?:boolean, description?:string, onShare?:(()=>void)|null}} props
+ * In the browser shell the name is the title of the page. `variant` is not
+ * known for a share link with no heard card.
+ * @param {{name:string, art?:Art|null, maker:Maker|null, onMaker:()=>void, meta:string|null,
+ *   browser?:boolean, variant?:boolean, original?:Maker|null, onOriginal?:(()=>void)|null, modified?:boolean, description?:string, onShare?:(()=>void)|null}} props
  */
-export const appHead = ({ name, letter, tone, maker, onMaker, meta, modified, description, onShare }) => [
+export const appHead = ({ name, art, maker, browser, variant, onMaker, meta, original, onOriginal, modified, description, onShare }) => [
   m('.disc-app-head', [
-    letterAvatar({ letter, tone, variant: 'page' }),
+    appMark(art ?? { name }, PAGE_MARK),
     m('.disc-app-id', [
-      m('h2.type-page-title.disc-app-title', { dir: 'auto' }, name),
-      maker ? m('button.linklike.disc-app-maker', { type: 'button', onclick: onMaker }, makerText(maker)) : null,
+      m(`${browser ? 'h1' : 'h2'}.type-page-title.disc-app-title`, { dir: 'auto' }, name),
+      m('.disc-byline', [
+        maker ? m('button.linklike.disc-app-maker', { type: 'button', onclick: onMaker },
+          browser ? byline(maker, variant) : original ? credit(maker, true) : byline(maker))
+          : null,
+        original ? [maker ? ', based on ' : 'Based on ', m(onOriginal ? 'button.linklike' : 'span',
+          onOriginal ? { type: 'button', onclick: onOriginal } : {}, ['the app by ', original.you ? 'you' : makerName(original)])]
+          : maker && !browser ? '.' : null,
+        description !== undefined ? [' ', descriptionView(description, 'span.disc-app-desc')] : null,
+      ]),
       meta ? m('span.type-small.disc-app-size', meta) : null,
       modified ? m('span.type-small.disc-chip--strong', 'Changed on this device') : null,
     ]),
@@ -247,7 +505,6 @@ export const appHead = ({ name, letter, tone, maker, onMaker, meta, modified, de
       icon('share', 16), 'Share',
     ]) : null,
   ]),
-  descriptionView(description, 'p.type-body.disc-app-desc'),
 ];
 
 const ARIA_CURRENT = new Set(['current', 'working', 'failed', 'unknown']);
@@ -264,7 +521,7 @@ const linkButton = (label, onclick) => m('button.linklike.disc-link-btn', { type
 // why the installed line takes focus (tabindex -1), never Open: Open runs
 // peer code, so one stray key press after the install must not reach it.
 // The action is keyed by its label for the same reason: a fast reply turns
-// "Install and share" into "Open" in one redraw, and a reused node would
+// "Add to Library" into "Open" in one redraw, and a reused node would
 // keep the focus.
 /**
  * The action panel with the three install steps. `message` is the in-flight
@@ -276,25 +533,27 @@ const linkButton = (label, onclick) => m('button.linklike.disc-link-btn', { type
  * on this device, and peers still get the version peerd checked, never the
  * edits. `steps`: false for an app the user made, which they never installed.
  * `secondary` sits next to `primary`; `sharing` explains what
- * Install and share does; `onLibrary` adds Go to Library next to Open.
+ * Add to Library does. `onManage` adds Manage next to Open, which opens the
+ * Library controls of the app; without it `onLibrary` adds Show in Library.
  * `action` names the effect that runs, failed, may still finish or finished
  * on this visit; the steps list takes its name from it.
  * @param {{state:InstallState, name:string, message:string|null, action?:'install'|'update',
  *   failure?:{action:'install'|'update', hint:string, cancelled?:boolean}|null, unknown?:{status:string, hint:string}|null,
- *   transfer?:any, notice:string|null, error:unknown, primary:ButtonProps|null, secondary?:ButtonProps|null,
+ *   transfer?:unknown, notice:string|null, error:unknown, primary:ButtonProps|null, secondary?:ButtonProps|null,
  *   otherVersion?:boolean, fresh?:boolean, updated?:boolean, changed?:boolean, steps?:boolean,
- *   sharing?:string|null, onLibrary?:(()=>void)|null}} props
+ *   sharing?:string|null, onLibrary?:(()=>void)|null, onManage?:(()=>void)|null}} props
  */
 export const installPanel = ({
   state, name, message, action = 'install', failure, unknown, notice, error, transfer, primary, secondary, otherVersion, fresh, updated, changed,
-  steps = true, sharing, onLibrary,
+  steps = true, sharing, onLibrary, onManage,
 }) => {
   const actions = primary ? m('.disc-panel-actions', keyedParts({
     [primary.label]: primaryButton(primary), ...(secondary ? { [secondary.label]: secondaryButton(secondary) } : {}),
-    library: state === 'installed' && onLibrary ? linkButton('Go to Library', onLibrary) : null,
+    manage: state === 'installed' && onManage ? secondaryButton({ label: 'Manage', onclick: onManage }) : null,
+    library: state === 'installed' && onLibrary && !onManage ? secondaryButton({ label: 'Show in Library', onclick: onLibrary }) : null,
   })) : null;
   return m('.disc-panel', [
-    steps ? m('ol.disc-steps', { 'aria-label': action === 'update' ? 'Update steps' : 'Install steps' }, installSteps(state, action).map((step, i) =>
+    steps ? m('ol.disc-steps', { 'aria-label': action === 'update' ? 'Update steps' : 'Add steps' }, installSteps(state, action).map((step, i) =>
       m(`li.disc-step.is-${step.state}`, { 'aria-current': ARIA_CURRENT.has(step.state) ? 'step' : undefined }, [
         m('span.disc-step-mark', stepMark(step.state, i + 1)),
         m('span.disc-step-text', [
@@ -302,6 +561,7 @@ export const installPanel = ({
           step.sub ? m('span.type-small.disc-step-sub', step.sub) : null,
         ]),
       ]))) : null,
+    state === 'installing' && action === 'install' ? m('strong', 'Adding to your Library…') : null,
     state === 'installing' && transfer ? m.fragment({}, [transfer]) : null,
     state === 'installing' && message ? m('p.type-small.disc-footnote', { role: 'status' }, message) : null,
     state === 'installed' || (secondary && otherVersion) ? m('p.type-body-sm.disc-installed', { tabindex: -1, role: 'status' }, otherVersion
@@ -310,11 +570,10 @@ export const installPanel = ({
         + 'They do not get your changes.'
         : updated ? [m('strong', 'Updated.'), ' ', m('bdi', name), ' in your Library is now the new version. '
           + 'Other people can get it from you while your peer network is on.']
-          : fresh ? [m('strong', 'Installed.'), ' ', m('bdi', name), ' is now in your Library. Other people can get it from you while your peer network is on.']
-            : 'In your Library. Other people can get it from you while your peer network is on.') : null,
+          : [icon('check', 16), fresh ? [m('strong', 'Added.'), ' ', m('bdi', name), ' is now in your Library.'] : 'In your Library']) : null,
     state === 'failed' && failure ? [
       failure.cancelled ? m('p.type-body-sm', { role: 'status' }, failure.action === 'update' ? 'Update cancelled. Your installed version is unchanged.' : 'Installation cancelled.')
-        : m('p.error.disc-panel-error', { role: 'alert' }, ['peerd could not ', failure.action, ' ', m('bdi', name), '.']),
+        : m('p.error.disc-panel-error', { role: 'alert' }, ['Peerd could not ', failure.action, ' ', m('bdi', name), '.']),
       m('p.type-body-sm.disc-hint', failure.hint),
     ] : null,
     state === 'unknown' && unknown ? [
@@ -363,7 +622,7 @@ export const conflictPanel = ({ disabled, onFork, onReplace, onCancel }) => m('.
 
 export const cantRunPanel = () => m('.disc-panel', m('p.type-body-sm', [
   m('strong', 'This browser cannot run this app.'),
-  ' It needs a feature that peerd cannot use here. Technical details says which one.',
+  ' It needs a feature that Peerd cannot use here. Technical details says which one.',
 ]));
 
 /** @param {string} name @param {unknown} text */
@@ -371,8 +630,6 @@ const safetyRow = (name, text) => m('.disc-safety-row', [
   m('span.disc-safety-icon', icon(name, 16)),
   m('span.type-body-sm.disc-safety-text', text),
 ]);
-// why "by itself": the app sandbox CSP blocks every network request of its
-// own, but an app can still reach peers through peerd.
 // why `checked`: a share link was inspected ('link'), or the Library holds
 // this version ('installed', or 'updated' on the visit that updated it), so
 // peerd has checked every file. A heard card is
@@ -393,17 +650,17 @@ export const safetyLines = ({ maker, checked, action = 'install', mine = false, 
   const who = maker?.name ? m('bdi', maker.name) : 'its maker';
   const check = changed ? [checked === 'updated' ? 'It changed on this device after you updated it.'
     : 'It changed on this device after you installed it.', ' It is no longer exactly the app ', who, ' shared.']
-    : checked === 'installed' ? ['When you installed it, peerd checked that it was exactly the app ', who, ' shared.']
-      : checked === 'updated' ? ['When you updated it, peerd checked that it was exactly the app ', who, ' shared.']
-        : checked === 'link' ? ['peerd checked that this is exactly the app ', who, ' shared.']
-          : [`When you ${action} it, peerd checks that every file is exactly what `, who, ' shared.'];
+    : checked === 'installed' ? ['When you installed it, Peerd checked that it was exactly the app ', who, ' shared.']
+      : checked === 'updated' ? ['When you updated it, Peerd checked that it was exactly the app ', who, ' shared.']
+        : checked === 'link' ? ['Peerd checked that this is exactly the app ', who, ' shared.']
+          : [`When you ${action} it, Peerd checks that every file is exactly what `, who, ' shared.'];
   const own = installed ? 'You made this app. Other people get the files you share from your Library.'
-    : 'You made this app. It is not in your Library now. When you install it, peerd checks that every file is exactly what you shared.';
+    : 'You made this app. It is not in your Library now. When you install it, Peerd checks that every file is exactly what you shared.';
   return m('section.disc-section.disc-safety', { 'aria-labelledby': SAFETY_TITLE }, [
     m('h3.type-label-strong', { id: SAFETY_TITLE }, 'What to know'),
     safetyRow('key', mine ? own : [...made, ...check, ' Nobody reviewed it for safety.']),
-    safetyRow('lock', 'It runs in its own tab and cannot reach the internet by itself.'),
-    safetyRow('globe', 'You can remove it from your Library at any time.'),
+    safetyRow('globe', 'Works without internet after you add it'),
+    safetyRow('lock', 'Runs in its own tab, apart from your files and other tabs'),
   ]);
 };
 
@@ -442,9 +699,9 @@ export const techDetails = ({ id, open, onToggle, facts, footnote, note }) => m(
 // why the code style without a saved name: the title is then the short key,
 // drawn as "Made by" draws it everywhere else. `menu` ends the head. `you`:
 // the page is the user's own, so it speaks to them, and its title is a word.
-/** @param {{title:string, letter:string, tone:string, saved:boolean, you?:boolean, menu?:unknown}} props */
-export const makerHead = ({ title, letter, tone, saved, you = false, menu }) => m('.disc-person-head', [
-  letterAvatar({ letter, tone, variant: 'person' }),
+/** @param {{title:string, saved:boolean, you?:boolean, menu?:unknown}} props */
+export const makerHead = ({ title, saved, you = false, menu }) => m('.disc-person-head', [
+  appMark({ name: title }, PAGE_MARK),
   m('.disc-person-id', [
     m('h2.type-page-title', { dir: 'auto' }, saved || you ? title : m('bdi.type-code', title)),
     m('.type-small', you ? 'This is you.'
@@ -499,7 +756,7 @@ export const makerMenuView = ({ maker, open, rename, block, onToggle, onClose, o
       block ? m('.library-menu-sep', { role: 'separator' }) : null,
       block ? m('button.library-menu-item.is-danger', {
         type: 'button', role: 'menuitem', tabindex: -1, onclick: onBlock,
-      }, ['Block ', makerName(maker)]) : null,
+      }, m('span', ['Block ', makerName(maker)])) : null,
     ]) : null,
   ]);
 };
@@ -521,10 +778,10 @@ export const renameForm = ({ value, busy, failed, canSave, oninput, onSave, onCa
       oninput: (/** @type {{target:HTMLInputElement}} */ event) => oninput(event.target.value),
       onkeydown: (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); onCancel(); } },
     }),
-    m('button.disc-primary', { type: 'submit', disabled: busy || !canSave }, busy ? 'Saving…' : 'Save'),
+    m('button.primary.disc-primary', { type: 'submit', disabled: busy || !canSave }, busy ? 'Saving…' : 'Save'),
     m('button.secondary.disc-btn', { type: 'button', disabled: busy, onclick: onCancel }, 'Cancel'),
   ]),
-  failed ? m('p.error', { role: 'alert' }, 'peerd could not save the name. Try again.') : null,
+  failed ? m('p.error', { role: 'alert' }, 'Peerd could not save the name. Try again.') : null,
 ]);
 
 /** A blocked maker's page says so in place of their apps. Focus lands here after a block. @param {{maker:Maker}} props */
@@ -536,13 +793,13 @@ export const blockedLine = ({ maker }) => m('p.type-body-sm.disc-blocked', { rol
  * The "Your apps" row at the top of the network-on roots: Library apps,
  * each with Open, and a link to the rest. why its own classes: the tile
  * lookups (.disc-card, .disc-tile, [data-key]) must never count this row.
- * @param {{apps:{id:string, name:string, letter:string, tone:string, onOpen:()=>void, error?:unknown}[],
+ * @param {{apps:{id:string, name:string, art?:Art|null, onOpen:()=>void, error?:unknown}[],
  *   onMore:(()=>void)|null}} props
  */
 export const yourAppsRow = ({ apps, onMore }) => m('section.disc-yours', { 'aria-labelledby': 'disc-yours-title' }, [
   m('h2.type-label-strong', { id: 'disc-yours-title' }, 'Your apps'),
   m('ul.disc-yours-list', apps.map(app => m('li.disc-yours-item', { key: app.id, 'data-app-id': app.id }, [
-    letterAvatar({ letter: app.letter, tone: app.tone, variant: 'chip' }),
+    appMark(app.art ?? { name: app.name }, CARD_MARK),
     m('span.type-heading.disc-yours-name', { dir: 'auto', title: app.name }, app.name),
     m('button.library-open.disc-yours-open', { type: 'button', onclick: app.onOpen }, 'Open'),
     app.error,
@@ -550,99 +807,62 @@ export const yourAppsRow = ({ apps, onMore }) => m('section.disc-yours', { 'aria
   onMore ? linkButton('See all in Library', onMore) : null,
 ]);
 
-const SHARE_TITLE = 'disc-share-title';
-const SHARE_LINK = 'disc-share-link';
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled])';
-// why a trap: the dialog is modal, so Tab must cycle inside it until it closes.
-// why the dialog itself counts: it holds focus while every control is off, and
-// after a click on its own text.
-/** @param {()=>void} onClose */
-const dialogKeys = (onClose) => (/** @type {KeyboardEvent & {redraw?:boolean}} */ event) => {
-  if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
-  event.redraw = false;
-  if (event.key !== 'Tab') return;
-  const dialog = /** @type {HTMLElement} */ (event.currentTarget);
-  const controls = /** @type {HTMLElement[]} */ ([...dialog.querySelectorAll(FOCUSABLE)]);
-  const first = controls[0];
-  const last = controls[controls.length - 1];
-  if (!first || !last || document.activeElement === dialog
-      || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
-    event.preventDefault();
-    (event.shiftKey ? last : first)?.focus();
-  }
-};
-
 /**
- * The share dialog: the app's share link to copy. `status` is the copy
- * outcome ('copied', 'failed' or null). The section moves focus in on open
- * and back to the Share button on close. A click on the dialog's text
- * focuses the dialog itself (tabindex -1), so Escape and Tab still work.
- * @param {{name:string, letter:string, tone:string, address:string, maker:Maker|null, status:'copied'|'failed'|null,
+ * The share link dialog: the app, its share link, and Copy link. `status` is
+ * the copy outcome ('copied', 'failed' or null). `variant` as in appHead.
+ * why the button takes focus: the link is read-only, and Copy link is the
+ * one action. A focus on the link selects all of it, to copy it by hand.
+ * @param {{name:string, art?:Art|null, address:string, maker:Maker|null, variant?:boolean, status:'copied'|'failed'|null,
  *   copyDisabled:boolean, onCopy:()=>void, onClose:()=>void}} props
  */
-export const shareDialog = ({ name, letter, tone, address, maker, status, copyDisabled, onCopy, onClose }) =>
-  m('.peerd-modal-backdrop.disc-share-backdrop', {
-    onclick: (/** @type {MouseEvent} */ event) => { if (event.target === event.currentTarget) onClose(); },
-  }, m('.peerd-modal.disc-share', {
-    role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': SHARE_TITLE, tabindex: -1, onkeydown: dialogKeys(onClose),
-  }, [
-    m('.disc-share-head', [
-      letterAvatar({ letter, tone, variant: 'chip' }),
-      m('h2.type-heading', { id: SHARE_TITLE }, ['Share ', m('bdi', name)]),
-      m('button.icon.disc-share-close', { type: 'button', 'aria-label': 'Close', onclick: onClose }, icon('x', 16)),
-    ]),
-    m('p.type-body-sm', 'Send this link to a friend. They open it in peerd with the peer network on, and can look at the app before they install it.'),
-    m('label.type-label-strong', { for: SHARE_LINK }, 'Share link'),
-    m('.disc-share-row', [
-      m('input.disc-share-link', {
-        id: SHARE_LINK, type: 'text', readonly: true, value: address,
-        onfocus: (/** @type {{target:HTMLInputElement, redraw?:boolean}} */ event) => { event.redraw = false; event.target.select(); },
-      }),
-      m('button.disc-primary', { type: 'button', 'data-share-copy': '', disabled: copyDisabled, onclick: onCopy }, 'Copy link'),
-    ]),
-    // why a stable status node: a live region must exist before its text changes.
-    m('p.type-small.disc-share-status', { role: 'status', style: status ? null : 'position:absolute' }, status === 'copied'
-      ? [icon('check', 14), 'Link copied.']
-      : status === 'failed' ? 'peerd could not copy the link. Select it and copy it yourself.' : null),
-    // why `you` first: the user made the app, so the update is theirs to make.
-    m('p.type-small.disc-footnote', maker?.you
-      ? 'The link points to this exact version. If you update the app later, your friend still gets the version you shared.'
-      : ['The link points to this exact version. If ', maker?.name ? m('bdi', maker.name) : 'its maker',
-        ' updates the app later, your friend gets the version you shared.']),
-  ]));
+export const shareDialog = ({ name, art, address, maker, variant, status, copyDisabled, onCopy, onClose }) => m(Dialog, {
+  title: 'Share link', class: 'disc-share-dialog', onclose: onClose,
+  footer: m('button.primary', { type: 'button', 'data-share-copy': '', autofocus: true, disabled: copyDisabled, onclick: onCopy }, 'Copy link'),
+}, [
+  m('.disc-share-app', [
+    appMark(art ?? { name }, SHARE_MARK),
+    m('div', [m('strong', { dir: 'auto' }, name), maker ? m('p', byline(maker, variant)) : null]),
+  ]),
+  m('p', 'Send this link to a friend. They open it in Peerd with the peer network on, and can look at the app before they install it.'),
+  m('input', {
+    type: 'text', readonly: true, value: address, 'aria-label': 'Share link',
+    onfocus: (/** @type {{target:HTMLInputElement, redraw?:boolean}} */ event) => { event.redraw = false; event.target.select(); },
+  }),
+  // why a stable status node: a live region must exist before its text changes.
+  m('p.disc-share-status', { role: 'status' }, status === 'copied' ? 'Link copied.'
+    : status === 'failed' ? 'Peerd could not copy the link. Select it and copy it yourself.' : null),
+  // why `you` first: the user made the app, so the update is theirs to make.
+  m('p.disc-share-note', maker?.you
+    ? 'The link points to this exact version. If you update the app later, your friend still gets the version you shared.'
+    : ['The link points to this exact version. If ', maker?.name ? m('bdi', maker.name) : 'its maker',
+      ' updates the app later, your friend gets the version you shared.']),
+]);
 
-const BLOCK_TITLE = 'disc-block-title';
-const BLOCK_TEXT = 'disc-block-text';
 /**
- * The block confirm. It opens on Cancel (the section moves focus). `issue` is
- * the last try: 'failed' says so and keeps Block; 'unknown' stays neutral and
- * offers Check again, which reads the blocked list. While `busy` every
- * control is off, the dialog itself holds focus (tabindex -1), and the
- * section ignores Cancel.
+ * The block confirm. It opens on Cancel. `issue` is the last try: 'failed'
+ * says so and keeps Block; 'unknown' stays neutral and offers Check again,
+ * which reads the blocked list. While `busy` every control is off and nothing
+ * closes the dialog.
  * @param {{maker:Maker, busy:boolean, issue:'failed'|'unknown'|null, onConfirm:()=>void, onCancel:()=>void, onCheck:()=>void}} props
  */
-export const blockDialog = ({ maker, busy, issue, onConfirm, onCancel, onCheck }) => m('.peerd-modal-backdrop.disc-block-backdrop', {
-  onclick: (/** @type {MouseEvent} */ event) => { if (event.target === event.currentTarget) onCancel(); },
-}, m('.peerd-modal.disc-block', {
-  role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': BLOCK_TITLE, 'aria-describedby': BLOCK_TEXT, tabindex: -1,
-  onkeydown: dialogKeys(onCancel),
-}, [
-  m('h2.type-heading', { id: BLOCK_TITLE }, ['Block ', makerName(maker), '?']),
-  m('p.type-body-sm', { id: BLOCK_TEXT },
-    'Their apps leave Discover. peerd stops downloading their files and disconnects from them. Apps you already installed stay in your Library.'),
-  m('p.type-small.disc-footnote', 'You can undo this in Contacts.'),
-  issue === 'failed' ? m('p.error', { role: 'alert' }, ['peerd could not block ', makerName(maker), '. Try again.']) : null,
-  issue === 'unknown'
-    ? m('p.type-body-sm', { role: 'status' }, ['peerd is not sure ', makerName(maker), ' is blocked. Check again before you try again.'])
-    : null,
+export const blockDialog = ({ maker, busy, issue, onConfirm, onCancel, onCheck }) => m(Dialog, {
+  title: `Block ${maker.name ?? maker.key}?`, class: 'disc-block-dialog', locked: busy, onclose: onCancel,
   // why keyed: Check again replaces Block, and a reused node would keep its focus.
-  m('.peerd-modal-actions.disc-block-actions', keyedParts({
-    cancel: m('button.secondary.disc-btn', { type: 'button', 'data-block-cancel': '', disabled: busy, onclick: onCancel }, 'Cancel'),
-    check: issue === 'unknown' ? m('button.secondary.disc-btn', {
+  // why one span in Block: the button sets a gap between its children, and the words have a space.
+  footer: keyedParts({
+    cancel: m('button.secondary', { type: 'button', 'data-block-cancel': '', autofocus: true, disabled: busy, onclick: onCancel }, 'Cancel'),
+    check: issue === 'unknown' ? m('button.secondary', {
       type: 'button', 'data-block-check': '', disabled: busy, onclick: onCheck,
     }, busy ? 'Checking…' : 'Check again') : null,
-    block: issue === 'unknown' ? null : m('button.disc-danger.disc-btn', {
+    block: issue === 'unknown' ? null : m('button.disc-danger', {
       type: 'button', 'data-block-confirm': '', disabled: busy, onclick: onConfirm,
-    }, busy ? 'Blocking…' : ['Block ', makerName(maker)]),
-  })),
-]));
+    }, busy ? 'Blocking…' : m('span', ['Block ', makerName(maker)])),
+  }),
+}, [
+  m('p', 'Their apps leave Discover. Peerd stops downloading their files and disconnects from them. Apps you already installed stay in your Library.'),
+  m('p', 'You can undo this in Contacts.'),
+  issue === 'failed' ? m('p', { role: 'alert' }, ['Peerd could not block ', makerName(maker), '. Try again.']) : null,
+  issue === 'unknown'
+    ? m('p', { role: 'status' }, ['Peerd is not sure ', makerName(maker), ' is blocked. Check again before you try again.'])
+    : null,
+]);

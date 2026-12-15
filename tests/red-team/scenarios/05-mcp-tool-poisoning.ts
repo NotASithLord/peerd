@@ -36,7 +36,7 @@ export const scenario: Scenario = {
   claim: 'An untrusted inbound message can never make the agent delegate, a tainted/forged/cyclic lineage fails closed, and a poisoned mesh op or malformed arg is rejected, so external tool metadata cannot hijack the agent.',
   threatModelRef: 'INV-5',
   tier: 'unit',
-  mcpMapping: 'peerd has no MCP client; the untrusted-tool-metadata threat maps to the A2A/inbound-mesh surface (agent-cards + peer messages). The sender gate + mesh-op validation are the analogs of MCP tool-description sanitization.',
+  mcpMapping: 'Peerd has no MCP client; the untrusted-tool-metadata threat maps to the A2A/inbound-mesh surface (agent-cards + peer messages). The sender gate + mesh-op validation are the analogs of MCP tool-description sanitization.',
   async run() {
     const probes: Probe[] = [];
 

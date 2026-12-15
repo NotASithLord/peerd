@@ -15,6 +15,7 @@ import { DWEB_ENABLED } from '/shared/channel-config.js';
 import { openHome } from '/shared/open-home.js';
 import { resetRow } from './reset-row.js';
 import { settingsRow, toggleSwitch, rowController } from '../components/settings-row.js';
+import { VaultGate } from '/sidepanel/components/vault-gate-lazy.js';
 
 /** @typedef {import('./reset-row.js').Send} Send */
 
@@ -40,6 +41,7 @@ export const DwebSection = {
     // Preview-only key; undefined (and unrenderable) on store packages.
     const dwebEnabled = !!state.settings?.dwebEnabled;
     const agentOn = !!state.settings?.dwebAgentEnabled;
+    const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
     const { whyOpen, toggleWhy, toggleRow } = rowController(ui);
 
     // The network switch is NOT a plain toggleRow: it has a third state. When
@@ -70,7 +72,7 @@ export const DwebSection = {
           ui.dwebStopIncomplete = false;
         } else if (!targetEnabled && reply?.settings?.dwebEnabled === false) {
           ui.dwebStopIncomplete = true;
-          ui.dwebError = 'dweb is set to Off, but the live network could not be stopped. Restart peerd or try again.';
+          ui.dwebError = 'dweb is set to Off, but the live network could not be stopped. Restart Peerd or try again.';
         } else {
           ui.dwebError = 'Could not update dweb. Try again.';
         }
@@ -91,7 +93,7 @@ export const DwebSection = {
       ui.dwebStatus.did
         ? ['Peer identity: ', m('code', ui.dwebStatus.did), '. ',
           m('a', { href: '#!/transfer' }, 'Back up or restore this identity.')]
-        : 'Identity is vault-stored and created on first room join.',
+        : 'Identity is created on first room join and stays stored on this device.',
     ]) : null;
     const networkRow = settingsRow({
       id: 'dweb-network',
@@ -105,7 +107,7 @@ export const DwebSection = {
         : stopFailed
           ? 'Set to Off, but the live network is still running. Retry to stop it.'
           : dwebEnabled
-            ? 'This peerd can join dweb rooms with other instances and run peer-to-peer dwapps.'
+            ? 'This Peerd can join dweb rooms with other instances and run peer-to-peer dwapps.'
             : 'The peer network is off. Enable it to discover and share peer-hosted apps.',
       why: dwebEnabled
         ? 'The peer network connects this browser to other peers to discover, '
@@ -137,15 +139,20 @@ export const DwebSection = {
         'This is research-grade. The protocol may change; data formats '
         + 'may evolve. Network participation is off until you enable it.',
       ]),
-      m('p', 'You’re running peerd with the dweb preview enabled. '
-        + 'The core extension is the same peerd that ships on the stores - '
+      m('p', 'You’re running Peerd with the dweb preview enabled. '
+        + 'The core extension is the same Peerd that ships on the stores - '
         + 'only this dweb overlay is preview.'),
       networkRow,
       ui.dwebError ? m('p.error', { role: 'alert' }, ui.dwebError) : null,
+      // why here: direct links to the Contacts and Network Home views.
+      DWEB_ENABLED && dwebEnabled ? m('.dweb-home-links', [
+        m('button.linklike', { type: 'button', onclick: () => openHome('contacts') }, 'Contacts'),
+        m('button.linklike', { type: 'button', onclick: () => openHome('network') }, 'Network status'),
+      ]) : null,
       // The dweb AGENT - the mesh-operator actor. Nested under the network
       // toggle (no network, no agent) and OPT-IN: an agent peers can wake is a
       // posture the user chooses.
-      dwebEnabled ? toggleRow({
+      dwebEnabled && !vaultLocked ? toggleRow({
         id: 'dweb-agent',
         label: 'dweb agent',
         on: agentOn,
@@ -164,20 +171,9 @@ export const DwebSection = {
           type: 'settings/update',
           patch: { dwebAgentEnabled: !agentOn },
         }),
-      }) : null,
+      }) : dwebEnabled ? m('.vault-inline-section', m(VaultGate, { state, send, promptScope: 'agent' })) : null,
 
-      // Commons is an explicit starter choice; enabling the network does not
-      // install or open it, and joining its named room remains a separate action.
-      dwebEnabled ? m('div', { style: 'margin-top:14px; border-top:1px solid var(--hairline, #2a2a2a); padding-top:14px;' }, [
-        m('h3', 'Chat rooms'),
-        m('p', 'Chat with peers who join the same named room, with room chat '
-          + 'and private one-to-one chats. This is not a global public chat. '
-          + 'In Discover, choose Add and open Chat rooms. To try it with another '
-          + 'profile or machine, open the Chat rooms app there and join the same room code.'),
-        m('button.secondary', { type: 'button', onclick: () => openHome('discover') }, 'Open Discover'),
-      ]) : null,
-
-      ui.dwebOutcomeUnknown ? null : resetRow(send, ['dwebEnabled', 'dwebAgentEnabled']),
+      ui.dwebOutcomeUnknown ? null : resetRow(send, vaultLocked ? ['dwebEnabled'] : ['dwebEnabled', 'dwebAgentEnabled']),
     ]);
   },
 };

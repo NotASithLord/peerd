@@ -70,7 +70,7 @@ export const OcrSection = {
     return m('.ocr-section', [
       m('h3', { style: 'margin:0 0 4px; font-size:15px;' }, 'PDF OCR (scanned documents)'),
       m('p.muted', { style: 'margin:0 0 8px;' }, hostAvailable ? [
-        'peerd reads PDFs automatically with the built-in pdf.js text reader — ',
+        'Peerd reads PDFs automatically with the built-in pdf.js text reader - ',
         'no setup needed. ',
         m('strong', 'Scanned or photographed PDFs'),
         ' have no text layer, so they need OCR: an on-device engine that ',
@@ -91,7 +91,7 @@ export const OcrSection = {
       hostAvailable ? m('div', { style: 'display:flex; gap:8px; align-items:center; margin-top:8px;' }, [
         ocrReady
           ? null
-          : m('button', {
+          : m('button.primary', {
               type: 'button',
               disabled: ui.busy || !shippable,
               onclick: () => { ui.confirmOpen = true; m.redraw(); },
@@ -116,7 +116,7 @@ export const OcrSection = {
         ]),
         m('.peerd-modal-actions', [
           m('button.secondary', { type: 'button', 'data-confirm-reject': '', disabled: ui.busy, onclick: closeConfirmation }, 'Cancel'),
-          m('button', { type: 'button', disabled: ui.busy || !shippable, onclick: enableOcr }, 'Download & enable'),
+          m('button.primary', { type: 'button', disabled: ui.busy || !shippable, onclick: enableOcr }, 'Download & enable'),
         ]),
       ])) : null,
     ]);

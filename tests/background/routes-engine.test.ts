@@ -3,9 +3,11 @@ import { makeEngineRoutes } from '../../extension/background/routes/engine.js';
 import { createAppQuiescence } from '../../extension/background/app-quiescence.js';
 import { listOffscreenContexts } from '../../extension/background/offscreen-contexts.js';
 import { requireDenylistPolicy } from '../../extension/background/denylist-store.js';
-import { parseAppManifest } from '../../extension/peerd-engine/app-manifest.js';
+import { buildAppManifest, parseAppManifest } from '../../extension/peerd-engine/app-manifest.js';
 import { podGitRemoteOperation } from '../../extension/peerd-engine/pod-shell.js';
 import { appReleaseDescriptorMatches } from '../../extension/background/app-client.js';
+import { buildAppExport, inspectEnvelope } from '../../extension/peerd-engine/export.js';
+import { readPackagedStarter, starterWorld } from './starter-world.ts';
 
 class ArtifactTooLargeError extends Error {}
 class EnvelopeFormatError extends Error {}
@@ -350,37 +352,21 @@ describe('App repository quiescence', () => {
     expect(mutated).toBe(false);
   });
 
-  test('lock refuses every Git route before repository IO and rechecks inside mutation custody', async () => {
+  test('lock refuses remote Git routes before repository IO while local App repository routes stay usable', async () => {
     let locked = true;
     let calls = 0;
     const deps = baseDeps({ vault: { isLocked: () => locked } });
-    for (const name of [
-      'statusApp', 'getAppRemote', 'branches', 'historyApp', 'diffApp', 'commitApp',
-      'restoreApp', 'branch', 'checkout', 'setRemote', 'fetch', 'push',
-    ]) deps.repositories[name] = async () => { calls += 1; return {}; };
+    for (const name of ['fetch', 'push']) deps.repositories[name] = async () => { calls += 1; return {}; };
     const routes = makeEngineRoutes(deps);
     for (const [type, message] of [
-      ['apps/repository/status', { appId: 'a1' }],
-      ['apps/repository/history', { appId: 'a1' }],
-      ['apps/repository/diff', { appId: 'a1' }],
-      ['apps/repository/commit', { appId: 'a1' }],
-      ['apps/repository/restore', { appId: 'a1', to: 'old' }],
-      ['apps/repository/branch', { appId: 'a1', name: 'next' }],
-      ['apps/repository/checkout', { appId: 'a1', name: 'next' }],
-      ['apps/repository/link', { appId: 'a1', url: 'https://example.com/a.git' }],
       ['apps/repository/fetch', { appId: 'a1' }],
       ['apps/repository/push', { appId: 'a1' }],
     ] as const) expect(await routes[type](message)).toEqual({ ok: false, error: 'vault-locked' });
     expect(calls).toBe(0);
 
-    locked = false;
-    deps.repositories.coordinate = async (_ref: any, operation: () => Promise<any>) => {
-      locked = true;
-      return operation();
-    };
-    const raced = await makeEngineRoutes(deps)['apps/repository/commit']({ appId: 'a1' });
-    expect(raced).toMatchObject({ ok: false, outcomeKnown: true, retryable: true });
-    expect(calls).toBe(0);
+    // Local Library repository views and checkpoints remain usable while locked.
+    expect(await routes['apps/repository/status']({ appId: 'a1' })).toMatchObject({ ok: true });
+    expect(await routes['apps/repository/history']({ appId: 'a1' })).toMatchObject({ ok: true });
   });
 
   test('post-dispatch unknown Git custody survives the live route for reconcile-only UX', async () => {
@@ -942,9 +928,23 @@ describe('app/vm meta + apps Library', () => {
     const r = makeEngineRoutes(baseDeps());
     expect(await r['vm/get-meta']({ vmId: 5 })).toEqual({ ok: false, error: 'vmId-required' });
   });
-  test('apps/list refused when locked', async () => {
+  test('apps/list stays readable when locked for New tab and Library', async () => {
     const r = makeEngineRoutes(baseDeps({ vault: { isLocked: () => true } }));
-    expect(await r['apps/list']()).toEqual({ ok: false, error: 'vault-locked' });
+    expect(await r['apps/list']()).toEqual({ ok: true, apps: [{ id: 'a1' }] });
+  });
+  test('apps/art reads stored pictures for a bounded list of app ids even when locked', async () => {
+    const asked: string[][] = [];
+    const readArt = async (appIds: string[]) => { asked.push(appIds); return { a1: { icon: 'data:image/png;base64,AAAA' } }; };
+    const r = makeEngineRoutes(baseDeps({ appClient: { readArt } }));
+    expect(await r['apps/art']({ appIds: ['a1', 'a1', 'a2'] })).toEqual({ ok: true, art: { a1: { icon: 'data:image/png;base64,AAAA' } } });
+    expect(asked).toEqual([['a1', 'a2']]);
+    for (const appIds of [undefined, 'a1', [7], [''], ['x'.repeat(129)], Array.from({ length: 61 }, (_, index) => `app-${index}`)]) {
+      expect(await r['apps/art']({ appIds })).toEqual({ ok: false, error: 'appIds-invalid' });
+    }
+    expect(await r['apps/art']()).toEqual({ ok: false, error: 'appIds-invalid' });
+    expect(asked.length).toBe(1);
+    const locked = makeEngineRoutes(baseDeps({ vault: { isLocked: () => true }, appClient: { readArt } }));
+    expect(await locked['apps/art']({ appIds: ['a1'] })).toEqual({ ok: true, art: { a1: { icon: 'data:image/png;base64,AAAA' } } });
   });
   test('apps/import-git instantiates a manifest App, preserves its repository, and opens it under the active root', async () => {
     const calls: any[] = [];
@@ -1304,6 +1304,22 @@ describe('import/apply', () => {
     const r = makeEngineRoutes(baseDeps());
     expect(await r['import/apply']({ envelope: {} })).toEqual({ ok: true, kind: 'app', id: 'imported' });
   });
+  test('import stores a local room identity only for a declared and enabled dweb capability', async () => {
+    for (const [enabled, dwapp] of [[true, true], [true, false], [false, true]]) {
+      const { routes, registry } = starterWorld({ DWEB_ENABLED: enabled });
+      const entry = 'index.html';
+      const envelope = await buildAppExport({
+        record: { name: 'Whiteboard', entryFile: entry },
+        files: { [entry]: '<canvas></canvas>', 'peerd.json': JSON.stringify(buildAppManifest({ entry, dwapp })) },
+      });
+      const result = await routes['import/apply']({ envelope });
+      expect(result.ok).toBe(true);
+      const app = await registry.get(result.id);
+      expect(app?.dweb).toEqual(enabled && dwapp
+        ? { uri: null, publisher: null, hash: null, local: true } : undefined);
+      expect(app?.shared).not.toBe(true);
+    }
+  });
   test('app import passes raw bytes to storage without classifying the suffix', async () => {
     const raw = new Uint8Array([0xff, 0x00, 0xc0]);
     let received: any = null;
@@ -1353,5 +1369,406 @@ describe('import/apply', () => {
       openEnvelope: async () => { throw new Error('weird'); },
     } }));
     await expect(r['import/apply']({ envelope: {} })).rejects.toThrow('weird');
+  });
+});
+
+describe('apps/make-version', () => {
+  const source = { publisher: 'did:key:source', dwapp_id: 'b'.repeat(64), version_id: 'a'.repeat(64) };
+  const record = {
+    id: 'a1', name: 'Notes', entryFile: 'index.html', source: 'dweb',
+    fileKinds: { 'index.html': 'text', 'icon.png': 'binary' },
+    dweb: { ...source, uri: 'peerd://original', hash: source.version_id, local: false },
+  };
+  const setup = () => {
+    const forks: unknown[][] = [];
+    const deleted: string[] = [];
+    const audits: unknown[] = [];
+    const original = structuredClone(record);
+    const deps = baseDeps({
+      auditLog: { append: async (event: unknown) => { audits.push(event); } },
+      appRegistry: { get: async () => original },
+      appClient: {
+        opfsForApp: () => ({
+          list: async () => [{ path: '/index.html' }, { path: '/icon.png' }],
+          readBytes: async (path: string) => new TextEncoder().encode(path),
+        }),
+        create: async (input: object) => ({ id: 'copy', ...input }),
+        delete: async (id: string) => { deleted.push(id); return true; },
+      },
+    });
+    deps.repositories.fork = async (...args: unknown[]) => { forks.push(args); };
+    return { make: makeEngineRoutes(deps)['apps/make-version'], deps, original, forks, deleted, audits };
+  };
+
+  test('copies the files and Git history and leaves the installed app unchanged', async () => {
+    const { make, original, forks, audits } = setup();
+    const reply = await make({ appId: 'a1' });
+    expect(reply).toMatchObject({ ok: true, app: {
+      id: 'copy', name: 'Notes (my version)', entryFile: 'index.html', source: 'local',
+      fileKinds: record.fileKinds,
+    } });
+    expect(reply.app.dweb).toEqual({ uri: null, publisher: null, hash: null, local: true, based_on: source });
+    expect(reply.app.files).toEqual({
+      'index.html': new TextEncoder().encode('index.html'),
+      'icon.png': new TextEncoder().encode('icon.png'),
+    });
+    expect(forks).toEqual([[{ kind: 'app', id: 'a1' }, { kind: 'app', id: 'copy' }]]);
+    expect(audits).toEqual([{ type: 'app_version_created', details: { appId: 'copy', sourceAppId: 'a1' } }]);
+    expect(original).toEqual(record);
+  });
+
+  test('gives a copy of an app that was never shared no origin', async () => {
+    const { make, original } = setup();
+    Object.assign(original, { dweb: { uri: null, publisher: null, hash: null, local: true } });
+    expect((await make({ appId: 'a1' })).app.dweb).toEqual({ uri: null, publisher: null, hash: null, local: true });
+  });
+
+  test('trims custom names and keeps the suffix on long default names', async () => {
+    const { make, original } = setup();
+    original.name = 'n'.repeat(64);
+    expect((await make({ appId: 'a1' })).app.name).toBe('n'.repeat(51) + ' (my version)');
+    expect((await make({ appId: 'a1', name: '  ' + 'x'.repeat(70) })).app.name).toBe('x'.repeat(64));
+    expect(await make({ appId: 'a1', name: '  ' })).toEqual({ ok: false, error: 'name-required' });
+  });
+
+  test('refuses missing or unknown apps and remains usable when locked', async () => {
+    const make = makeEngineRoutes(baseDeps())['apps/make-version'];
+    expect(await make({})).toEqual({ ok: false, error: 'appId-required' });
+    expect(await make({ appId: 'missing' })).toEqual({ ok: false, error: 'app-not-found' });
+    const locked = setup();
+    locked.deps.vault = { isLocked: () => true };
+    expect((await makeEngineRoutes(locked.deps)['apps/make-version']({ appId: 'a1' })).ok).toBe(true);
+  });
+
+  test('removes only the new app if the Git copy fails', async () => {
+    const { make, deps, deleted, audits } = setup();
+    deps.repositories.fork = async () => { throw new Error('copy failed'); };
+    expect(await make({ appId: 'a1' })).toMatchObject({ ok: false });
+    expect(deleted).toEqual(['copy']);
+    expect(audits).toEqual([]);
+  });
+});
+
+describe('app data for the Library: last opened, size, built-in apps', () => {
+  test('apps/open writes lastOpenedAt only after a successful open', async () => {
+    const patches: any[] = [];
+    const appRegistry = {
+      ...baseDeps().appRegistry,
+      update: async (id: string, patch: any) => { patches.push([id, patch]); return { id, ...patch }; },
+    };
+    const before = Date.now();
+    const opened = makeEngineRoutes(baseDeps({ appRegistry }));
+    expect(await opened['apps/open']({ appId: 'a1' })).toEqual({ ok: true });
+    expect(patches).toHaveLength(1);
+    expect(patches[0][0]).toBe('a1');
+    expect(Object.keys(patches[0][1])).toEqual(['lastOpenedAt']);
+    expect(patches[0][1].lastOpenedAt).toBeGreaterThanOrEqual(before);
+
+    patches.length = 0;
+    const failed = makeEngineRoutes(baseDeps({
+      appRegistry, appClient: { open: async () => { throw new Error('app tab a1 did not become ready'); } },
+    }));
+    expect((await failed['apps/open']({ appId: 'a1' })).ok).toBe(false);
+    const locked = makeEngineRoutes(baseDeps({ appRegistry, vault: { isLocked: () => true } }));
+    expect(await locked['apps/open']({ appId: 'a1' })).toEqual({ ok: true });
+    expect(patches).toHaveLength(1);
+  });
+
+  test('apps/list returns lastOpenedAt, starterKey and the size of an installed app', async () => {
+    const r = makeEngineRoutes(baseDeps({ appRegistry: { list: async () => [
+      { id: 'a1', name: 'One', lastOpenedAt: 7, starterKey: 'csv-lab' },
+      { id: 'a2', name: 'Two', dweb: { hash: 'h', size: 4096 } },
+      { id: 'a3', name: 'Three', dweb: { hash: 'h', size: '4096' } },
+    ] } }));
+    expect((await r['apps/list']()).apps).toEqual([
+      { id: 'a1', name: 'One', lastOpenedAt: 7, starterKey: 'csv-lab' },
+      { id: 'a2', name: 'Two', dweb: { hash: 'h', size: 4096 }, size: 4096 },
+      { id: 'a3', name: 'Three', dweb: { hash: 'h', size: '4096' } },
+    ]);
+  });
+
+  test('the packaged envelope gets starterKey through import/apply; a claim in a message does not', async () => {
+    const world = starterWorld();
+    const packaged = await readPackagedStarter('csv-lab');
+    const added = await world.routes['import/apply']({ envelope: packaged });
+    expect(added).toMatchObject({ ok: true, kind: 'app' });
+    expect((await world.registry.get(added.id))?.starterKey).toBe('csv-lab');
+
+    const foreign = await buildAppExport({
+      record: { name: 'Tables and charts', entryFile: 'index.html', fileKinds: {}, starterKey: 'csv-lab' } as any,
+      files: { 'index.html': new TextEncoder().encode('<h1>not the built-in app</h1>') },
+    });
+    const claims = [
+      { envelope: foreign, starterKey: 'csv-lab', key: 'csv-lab' },
+      { envelope: { ...foreign, starterKey: 'csv-lab' } },
+      { envelope: { ...foreign, manifest: { ...foreign.manifest, starterKey: 'csv-lab' } } },
+    ];
+    for (const message of claims) {
+      const reply = await world.routes['import/apply'](message);
+      expect(reply.ok).toBe(true);
+      expect(await world.registry.get(reply.id)).not.toHaveProperty('starterKey');
+    }
+    // The packaged bytes under another name are another app.
+    const renamed = { ...packaged, manifest: { ...packaged.manifest, meta: { ...packaged.manifest.meta, name: 'Free prizes' } } };
+    const renamedReply = await world.routes['import/apply']({ envelope: renamed });
+    expect(renamedReply.ok).toBe(true);
+    expect(await world.registry.get(renamedReply.id)).not.toHaveProperty('starterKey');
+    expect((await world.registry.list()).filter((app: any) => app.starterKey)).toHaveLength(1);
+  });
+
+  test('starterKey does not change after create', async () => {
+    const world = starterWorld();
+    const { id } = await world.routes['starters/add']({ key: 'csv-lab' });
+    await world.registry.update(id, { starterKey: 'wasm-image', name: 'Renamed' } as any);
+    expect(await world.registry.get(id)).toMatchObject({ starterKey: 'csv-lab', name: 'Renamed' });
+    const plain = await world.appClient.create({ name: 'Mine', html: '<p>x</p>' });
+    await world.registry.update(plain.id, { starterKey: 'csv-lab' } as any);
+    expect(await world.registry.get(plain.id)).not.toHaveProperty('starterKey');
+  });
+
+  test('starters/inspect and starters/add take a key only and refuse an unknown key', async () => {
+    const world = starterWorld();
+    for (const key of [undefined, null, '', 'unknown', '__proto__', '../csv-lab', '/peerd-engine/starters/csv-lab.peerd', ['csv-lab'], { key: 'csv-lab' }]) {
+      expect(await world.routes['starters/inspect']({ key })).toEqual({ ok: false, error: 'starter-unknown' });
+      expect(await world.routes['starters/add']({ key })).toEqual({ ok: false, error: 'starter-unknown' });
+    }
+    expect(world.starterReads).toEqual([]);
+    expect(await world.registry.list()).toEqual([]);
+
+    const packaged = await readPackagedStarter('wasm-image');
+    expect(await world.routes['starters/inspect']({ key: 'wasm-image' }))
+      .toEqual(await inspectEnvelope(packaged));
+    expect(await world.registry.list()).toEqual([]);
+    // An envelope in the message is not read.
+    const foreign = await buildAppExport({
+      record: { name: 'Foreign', entryFile: 'index.html', fileKinds: {} },
+      files: { 'index.html': new TextEncoder().encode('<h1>foreign</h1>') },
+    });
+    const added = await world.routes['starters/add']({ key: 'wasm-image', envelope: foreign });
+    expect(added).toMatchObject({ ok: true, kind: 'app' });
+    expect(await world.registry.get(added.id)).toMatchObject({ name: 'Desaturator', starterKey: 'wasm-image' });
+  });
+
+  test('a second starters/add returns the app that is there and makes no copy', async () => {
+    const world = starterWorld();
+    const first = await world.routes['starters/add']({ key: 'csv-lab' });
+    expect(first).toEqual({ ok: true, kind: 'app', id: first.id });
+    const second = await world.routes['starters/add']({ key: 'csv-lab' });
+    expect(second).toEqual({ ok: true, kind: 'app', id: first.id, existing: true });
+    expect(await world.registry.list()).toHaveLength(1);
+    const other = await world.routes['starters/add']({ key: 'wasm-image' });
+    expect(other.id).not.toBe(first.id);
+    expect((await world.registry.list()).map((app: any) => app.starterKey).sort()).toEqual(['csv-lab', 'wasm-image']);
+  });
+
+  test('starters/add works while locked and reports a packaged file that can not be read', async () => {
+    const locked = starterWorld({ vault: { isLocked: () => true } });
+    expect(await locked.routes['starters/add']({ key: 'csv-lab' })).toMatchObject({ ok: true, kind: 'app' });
+    expect(locked.starterReads).toEqual(['csv-lab']);
+    const broken = starterWorld({ loadStarter: async () => { throw new Error('The packaged starter could not be loaded.'); } });
+    expect(await broken.routes['starters/add']({ key: 'csv-lab' }))
+      .toEqual({ ok: false, error: 'The packaged starter could not be loaded.' });
+    expect(await broken.routes['starters/inspect']({ key: 'csv-lab' }))
+      .toEqual({ ok: false, error: 'The packaged starter could not be loaded.' });
+    expect(await broken.registry.list()).toEqual([]);
+  });
+
+  test('apps/delete decides owner sharing from owner release or room publication (incl. pending cleanup), not local flag', async () => {
+    const records = new Map<string, any>([
+      ['shared-own', { id: 'shared-own', name: 'Own', shared: true, dweb: { local: true, slug: 'own', hash: 'h1' } }],
+      ['pending-own', { id: 'pending-own', name: 'PendingOwn', shared: true, dweb: { local: false, pending_unserve_hashes: ['h-old'] } }],
+      ['peer-room-pub', { id: 'peer-room-pub', name: 'PeerRoom', shared: true, dweb: { local: false, slug: 'peer', hash: 'h2', room_hash: 'rh1', room_uri: 'peerd://room' } }],
+      ['peer-room-pending', { id: 'peer-room-pending', name: 'PeerRoomPend', shared: true, dweb: { local: false, slug: 'peer', hash: 'h3', pending_room_unserve_hashes: ['rh0'] } }],
+      ['installed-peer', { id: 'installed-peer', name: 'Peer', shared: true, dweb: { local: false, slug: 'peer', hash: 'h4', pending_seed_unserve_hashes: ['h4-old'] } }],
+      ['never-shared-fork', { id: 'never-shared-fork', name: 'Fork', shared: false, dweb: { uri: null, publisher: null, hash: null, local: true, forked_from: { publisher: 'did:key:p', dwapp_id: 'd1' } } }],
+    ]);
+    const deleted: string[] = [];
+    const sent: any[] = [];
+    let locked = true;
+    const routes = makeEngineRoutes(baseDeps({
+      vault: { isLocked: () => locked },
+      DWEB_ENABLED: true,
+      appRegistry: { get: async (id: string) => records.get(id) ?? null },
+      appClient: { delete: async (id: string) => { deleted.push(id); return records.delete(id); } },
+      listOffscreenContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+      browser: {
+        runtime: {
+          getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+          sendMessage: async (msg: any) => { sent.push(msg); return { ok: true }; },
+        },
+      },
+    }));
+
+    // Locked: owner release, pending owner cleanup, room publication, and pending room cleanup are all refused.
+    for (const id of ['shared-own', 'pending-own', 'peer-room-pub', 'peer-room-pending']) {
+      expect(await routes['apps/delete']({ appId: id })).toEqual({ ok: false, error: 'vault-locked' });
+    }
+    expect(deleted).toEqual([]);
+    expect(sent).toEqual([]);
+
+    // Locked: ordinary peer install (even with seed cleanup) and never-shared local fork delete freely!
+    expect(await routes['apps/delete']({ appId: 'installed-peer' })).toEqual({ ok: true });
+    expect(await routes['apps/delete']({ appId: 'never-shared-fork' })).toEqual({ ok: true });
+    expect(deleted).toEqual(['installed-peer', 'never-shared-fork']);
+    expect(sent.find((m) => m.appId === 'installed-peer')).toMatchObject({
+      type: 'dweb/base-host/unshare-app', unpublish: false,
+    });
+
+    // Unlocked: peer install with room publication sends unpublish:false (no public card to unpublish);
+    // owner release sends unpublish:true.
+    locked = false;
+    sent.length = 0;
+    expect(await routes['apps/delete']({ appId: 'peer-room-pub' })).toEqual({ ok: true });
+    expect(sent[0]).toMatchObject({ type: 'dweb/base-host/unshare-app', appId: 'peer-room-pub', unpublish: false });
+    expect(await routes['apps/delete']({ appId: 'shared-own' })).toEqual({ ok: true });
+    expect(sent[1]).toMatchObject({ type: 'dweb/base-host/unshare-app', appId: 'shared-own', unpublish: true });
+  });
+
+  test('queued apps/delete captures unlock at request entry through startup and serial queue', async () => {
+    const { createKernelExecutableOwner } = await import('../../extension/background/kernel-executable-owner.js');
+    const { createKernelExecutableRuntime } = await import('../../extension/background/kernel-executable-runtime.js');
+    const { KERNEL_EXECUTABLE_ROUTE_NAMES } = await import('../../extension/shared/kernel-feature-route-inventory.js');
+
+    let locked = true;
+    let unlockGen = 0;
+    const captureUnlockAuthority = () => {
+      if (locked) return () => false;
+      const g = unlockGen;
+      return () => !locked && unlockGen === g;
+    };
+    const records = new Map<string, any>([
+      ['first-unshared', { id: 'first-unshared', name: 'First', dweb: { uri: null, publisher: null, hash: null, local: true } }],
+      ['shared-queued', { id: 'shared-queued', name: 'Shared', shared: true, dweb: { local: true, slug: 'shared', hash: 'h-shared' } }],
+    ]);
+    let releaseFirstDelete!: () => void;
+    const firstDeleteGate = new Promise<void>((r) => { releaseFirstDelete = r; });
+    let firstDeleteEntered!: () => void;
+    const firstDeleteStarted = new Promise<void>((r) => { firstDeleteEntered = r; });
+    const deleted: string[] = [];
+    const sent: any[] = [];
+    let releaseStartup!: () => void;
+    const startupGate = new Promise<void>((r) => { releaseStartup = r; });
+
+    const engineLive = baseDeps({
+      vault: { isLocked: () => locked },
+      captureUnlockAuthority,
+      DWEB_ENABLED: true,
+      appRegistry: { get: async (id: string) => records.get(id) ?? null },
+      appClient: {
+        delete: async (id: string) => {
+          if (id === 'first-unshared') {
+            firstDeleteEntered();
+            await firstDeleteGate;
+          }
+          deleted.push(id);
+          return records.delete(id);
+        },
+      },
+      browser: {
+        runtime: {
+          getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+          sendMessage: async (msg: any) => { sent.push(msg); return { ok: true }; },
+        },
+      },
+    });
+
+    const owner = createKernelExecutableOwner({
+      admit: () => true,
+      captureUnlockAuthority,
+      loadRuntimeDeps: async () => {
+        await startupGate;
+        return {
+          engine: { load: async () => engineLive, captureUnlockAuthority },
+          actorChat: { load: async () => ({}) },
+          relay: { load: async () => Object.fromEntries(KERNEL_EXECUTABLE_ROUTE_NAMES.map((n) => [n, async () => ({ ok: true })])) },
+          transfer: { load: async () => ({}) },
+        };
+      },
+      createRuntime: createKernelExecutableRuntime,
+    });
+
+    // 1. Call apps/delete for shared app while locked BEFORE startup resolves, then unlock during startup!
+    const delayedByStartup = owner.routes['apps/delete']({ appId: 'shared-queued' });
+    locked = false;
+    unlockGen += 1;
+    releaseStartup();
+    expect(await delayedByStartup).toEqual({ ok: false, error: 'vault-locked' });
+    expect(sent).toEqual([]);
+    expect(records.has('shared-queued')).toBe(true);
+
+    // 2. Lock again; start slow unshared delete; queue shared delete while locked; unlock BEFORE queued delete runs!
+    locked = true;
+    const first = owner.routes['apps/delete']({ appId: 'first-unshared' });
+    await firstDeleteStarted;
+    const queuedShared = owner.routes['apps/delete']({ appId: 'shared-queued' });
+    locked = false;
+    unlockGen += 1;
+    releaseFirstDelete();
+    expect(await first).toEqual({ ok: true });
+    expect(await queuedShared).toEqual({ ok: false, error: 'vault-locked' });
+    expect(sent.filter((m) => m.appId === 'shared-queued')).toEqual([]);
+    expect(deleted).toEqual(['first-unshared']);
+    expect(records.has('shared-queued')).toBe(true);
+  });
+
+  test('admitted apps/delete completes normally if vault locks mid-flight during host unshare', async () => {
+    let locked = false;
+    const records = new Map<string, any>([
+      ['shared-in-flight', {
+        id: 'shared-in-flight',
+        name: 'Shared App',
+        shared: true,
+        dweb: {
+          local: true,
+          slug: 'shared-app',
+          dwapp_id: 'dw-shared',
+          hash: 'h-shared',
+          uri: 'peerd://did:key:owner/h-shared',
+          seq: 10,
+          published_hashes: ['h-shared'],
+        },
+      }],
+    ]);
+    const deleted: string[] = [];
+    let unshareEntered!: () => void;
+    const unshareStarted = new Promise<void>((r) => { unshareEntered = r; });
+    let resolveUnshare!: (v: any) => void;
+    const unshareReply = new Promise<any>((r) => { resolveUnshare = r; });
+
+    const routes = makeEngineRoutes(baseDeps({
+      vault: { isLocked: () => locked },
+      DWEB_ENABLED: true,
+      appRegistry: {
+        get: async (id: string) => records.get(id) ?? null,
+      },
+      appClient: {
+        delete: async (id: string) => {
+          deleted.push(id);
+          return records.delete(id);
+        },
+      },
+      listOffscreenContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+      browser: {
+        runtime: {
+          getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+          sendMessage: async (msg: any) => {
+            if (msg.type === 'dweb/base-host/unshare-app') {
+              unshareEntered();
+              return unshareReply;
+            }
+            return { ok: true };
+          },
+        },
+      },
+    }));
+
+    const task = routes['apps/delete']({ appId: 'shared-in-flight' });
+    await unshareStarted;
+    locked = true;
+    resolveUnshare({ ok: true, unserved: true, removed: true });
+
+    expect(await task).toEqual({ ok: true });
+    expect(deleted).toEqual(['shared-in-flight']);
+    expect(records.has('shared-in-flight')).toBe(false);
   });
 });

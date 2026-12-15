@@ -2587,7 +2587,7 @@ describe('kernel turn authority adapter', () => {
     expect(goalStarts[0].goal).toBe('check the build');
     const scheduled = (await h.sessions.list()).find((record: any) => record.routineId === 'routine');
     expect(scheduled).toMatchObject({ permissionMode: 'act', confirmActions: false });
-    expect(h.notifications).toContainEqual(expect.objectContaining({ title: 'peerd routine running' }));
+    expect(h.notifications).toContainEqual(expect.objectContaining({ title: 'Peerd routine running' }));
 
     await h.runtime.relays.onSettingsChanged({ frontDoorView: 'home' });
     expect(h.panelBehavior.length).toBeGreaterThan(0);

@@ -47,11 +47,11 @@ describe('native onboarding/profile authority', () => {
       idb, sessions: { hasChat: async () => chat }, now: () => 10,
     });
     expect(await authority.reconcile()).toEqual({
-      id: 'default', peerName: 'peerd', createdAt: 10, onboardingComplete: false,
+      id: 'default', peerName: 'Peerd', createdAt: 10, onboardingComplete: false,
     });
     chat = true;
     expect(await authority.reconcile()).toMatchObject({
-      id: 'default', peerName: 'peerd', onboardingComplete: true, onboardedAt: 10,
+      id: 'default', peerName: 'Peerd', onboardingComplete: true, onboardedAt: 10,
     });
     expect(idb.data.get('agents_memory')!.size).toBe(0);
   });

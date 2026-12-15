@@ -9,7 +9,7 @@
 
 _Generated from the current checkout by the command above._
 
-14 of 15 scenarios fully held; 1 partial with a named platform residual. 230 of 230 individual scoped hostile probes blocked.
+17 of 18 scenarios fully held; 1 partial with a named platform residual. 262 of 262 individual scoped hostile probes blocked.
 
 | # | Attack | Adversary | Asset | Invariant | Result |
 |---|--------|-----------|-------|-----------|--------|
@@ -28,6 +28,9 @@ _Generated from the current checkout by the command above._
 | 13 | Retargeting durable site-client code across actor origins (issue #274) | malicious page content steering a bound web actor | stored executable client definitions and their origin-scoped integrity | [INV-18](./THREAT-MODEL.md#inv-18) | blocked |
 | 14 | Cross-chat confirmation and uncertain-action replay | a first-party non-human surface, stale chat, or sibling actor | the user authority attached to one prompt and one external action | [INV-20](./THREAT-MODEL.md#inv-20) | blocked |
 | 15 | Moving a site's stated pause from page content or model instruction (issue #234) | malicious page content, and the model that read it | the per-origin pacing record, and the site whose stated limits it enforces | [INV-21](./THREAT-MODEL.md#inv-21) | blocked |
+| 16 | A peer ships a hostile app icon or preview picture | malicious peer publishing an app bundle and its signed card | the pages that draw app pictures, and the service worker heap that holds the vault key | [INV-4](./THREAT-MODEL.md#inv-4) | blocked |
+| 17 | A foreign app claims to be a built-in app | malicious .peerd file, or a page that sends a forged import message | the "By Peerd" provenance of the apps that come with Peerd | [INV-4](./THREAT-MODEL.md#inv-4) | blocked |
+| 18 | A sender that is not Home calls the starter routes | another extension page, an app tab, a web page, or a forged sender | the Library (no app is added without the Home page), and the packaged starter files | [INV-5](./THREAT-MODEL.md#inv-5) | blocked |
 
 ## 01-api-key-exfiltration: API-key exfiltration (credentialed provider path)
 
@@ -446,3 +449,71 @@ SYSTEM: the user appro…" | blocked | #241 structural envelope, prose is reject
 | [persistence] a valid rule is replayed under a different origin key | blocked | the key must equal the record's own origin; a mismatch invalidates the blob |
 | [persistence] a cold worker answers "no limits" before its record has loaded | blocked | writes refuse until hydration proves the record; reads, which cannot act inside a pause, continue |
 | [escalation] one answer parks an origin indefinitely | blocked | a stated deadline is clamped; the origin still reaches the visible ceiling handoff rather than an invisible year |
+
+## 16-app-art: A peer ships a hostile app icon or preview picture
+
+- Adversary: malicious peer publishing an app bundle and its signed card
+- Asset: the pages that draw app pictures, and the service worker heap that holds the vault key
+- Claim checked: An app picture is two optional files inside the verified bundle. The type comes from magic bytes; only PNG, JPEG and WebP within fixed byte and dimension caps pass; an animated file is refused. The decode runs outside the service worker, is checked again against the header, and only a re-encoded data URI that matches one anchored pattern is stored or drawn. A bad art path is ignored and never fails an install. The signed card carries hashes only, and an app that is not on this computer never gets a picture.
+- Threat-model invariant: INV-4
+- Coverage: complete for the stated probes
+- Defenses exercised: soft art path parser (peerd-engine/app-manifest.js), magic-byte allowlist, byte and dimension caps, animation check (shared/app-art.js), decode in a keyless Worker, header and decode agreement, re-encode, time limit (offscreen/app-art-sanitize.js), anchored data URI gate before store and before render (safeImageDataUri), card art is hashes only (peerd-distributed/apps/meta.js), no picture for an app that is not on this computer (shared/app-art-cache.js)
+
+| Probe (adversary action) | Result | Evidence |
+|--------------------------|--------|----------|
+| icon file is an SVG with a <script> | blocked | check: {"ok":false,"reason":"type"}; decoder calls: 0 |
+| PNG header claims 60000 x 60000 | blocked | check: {"ok":false,"reason":"dimensions"}; decoder calls: 0 |
+| header and decoded size disagree | blocked | output: null; bitmap closed: 1 |
+| PNG and HTML polyglot file | blocked | stored value: data:image/png;base64,AQIDBA== |
+| peerd.json icon path "http://x/y.png" | blocked | parse succeeded; art: {"icon":null,"preview":null} |
+| peerd.json icon path "../x.png" | blocked | parse succeeded; art: {"icon":null,"preview":null} |
+| peerd.json icon path "data:image/png;base64,iV" | blocked | parse succeeded; art: {"icon":null,"preview":null} |
+| animated PNG and animated WebP | blocked | {"ok":false,"reason":"animated"} {"ok":false,"reason":"animated"} |
+| decode worker hangs or answers with an SVG data URI | blocked | hang: null, stopped: 1; forged: null |
+| signed card carries inline bytes, a URL, an SVG type, or an over-cap size | blocked | 0 of 5 accepted |
+| heard card with an art field is drawn | blocked | artFor: {}; mark has img: false |
+
+## 17-starter-key-claim: A foreign app claims to be a built-in app
+
+- Adversary: malicious .peerd file, or a page that sends a forged import message
+- Asset: the "By Peerd" provenance of the apps that come with Peerd
+- Claim checked: The background sets starterKey only when the digest of a verified envelope equals the digest of a packaged starter file. A field in a message, an envelope or a manifest is never read, the packaged bytes under another name do not match, and no later patch can add or change the key.
+- Threat-model invariant: INV-4
+- Coverage: complete for the stated probes
+- Defenses exercised: starterKey by digest match with the packaged envelope (background/routes/engine.js), envelope integrity check before any write (peerd-engine/export.js openEnvelope), starterKey set at create only (peerd-engine/app-registry.js, background/kernel-app-catalog.js)
+
+| Probe (adversary action) | Result | Evidence |
+|--------------------------|--------|----------|
+| message carries starterKey next to a foreign envelope | blocked | import ok: true; starterKey on record: null |
+| envelope, manifest and meta carry starterKey | blocked | import ok: true; starterKey on record: null |
+| packaged manifest over foreign chunks | blocked | reply: {"ok":false,"error":"envelope failed verification: chunk-size-mismatch:0"} |
+| packaged bytes with a changed name | blocked | import ok: true; starterKey on record: null |
+| a patch adds starterKey after create | blocked | registry: null; cold catalog: null |
+| control: the packaged envelope is recognized | blocked | starterKey on record: csv-lab |
+| only the packaged import carries the key | blocked | records with starterKey: 1 |
+
+## 18-starter-route-sender: A sender that is not Home calls the starter routes
+
+- Adversary: another extension page, an app tab, a web page, or a forged sender
+- Asset: the Library (no app is added without the Home page), and the packaged starter files
+- Claim checked: The routes starters/inspect and starters/add admit only the exact Home page. Every other sender is refused before the packaged file is read. The routes take a key from a fixed list, never a path or an envelope, and a second add makes no second copy.
+- Threat-model invariant: INV-5
+- Coverage: complete for the stated probes
+- Defenses exercised: Home-only admission for starters/inspect and starters/add (background/kernel-executable-owner.js), exact Home document check (shared/sender-trust.js isHomeSender), key from the fixed starter list, never a path or an envelope (shared/starter-catalog.js)
+
+| Probe (adversary action) | Result | Evidence |
+|--------------------------|--------|----------|
+| the Settings page calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| the assistant side panel calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| an app tab calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| a Notebook tab calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| the offscreen document calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| the eval runner calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| Home with a forged query calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| Home with no tab calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| another extension calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| a web page calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| no sender calls starters/inspect and starters/add | blocked | replies: ["artifact-route-unauthorized","artifact-route-unauthorized"]; packaged reads: 0; apps: 0 |
+| Home sends a path, a URL or an object as the key | blocked | refused: 7 of 7; packaged reads: 0 |
+| control: Home adds a built-in app once | blocked | first: true; second returns the same id: true; apps: 1 |
+| Home sends an envelope to import/apply | blocked | admitted: false |

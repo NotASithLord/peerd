@@ -12,6 +12,7 @@ export const makeSystemReadRoutes = (deps) => {
   return ({
   'state/get': async () => ({ ok: true, state: await buildStateSnapshot() }),
   'audit/list': async ({ limit = 500 } = {}) => {
+    if (vault.isLocked()) return { ok: false, error: 'locked' };
     try {
       const all = await auditLog.list();
       return { ok: true, entries: all.slice(-limit).reverse(), total: all.length };

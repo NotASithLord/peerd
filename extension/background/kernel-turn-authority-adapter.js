@@ -1,6 +1,10 @@
 // @ts-check
 import { makeSerialLane } from '/shared/cold-util.js';
-import { setUserPeerBlocked, refreshDiscoverySetting } from './dweb-peer-policy.js';
+import {
+  A2A_PENDING_REVOCATIONS_KEY,
+  setUserPeerBlocked,
+  refreshDiscoverySetting,
+} from './dweb-peer-policy.js';
 
 import { effectReceiptFields } from './host-effect-verdict.js';
 import { VMBootFailedError } from '/peerd-engine/background.js';
@@ -457,11 +461,33 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
     // later revocation when an earlier browser storage write finally settles.
     return approvalWrites(() => deps.sessionCache.sessionSet('a2aApprovedDids', [...a2aApprovedDids]));
   };
+  const reconcilePendingA2aRevocations = async () => {
+    const pending = await deps.sessionCache.sessionGet(A2A_PENDING_REVOCATIONS_KEY);
+    if (!Array.isArray(pending) || pending.length === 0) return;
+    const toRevoke = pending.filter((/** @type {unknown} */ did) => typeof did === 'string');
+    if (toRevoke.length === 0) return;
+    let changed = false;
+    for (const did of toRevoke) {
+      if (a2aApprovedDids.delete(did)) changed = true;
+      a2aApprovalRevision++;
+      if (dwebAgentOwner) {
+        try { await dwebAgentOwner.revokePeer(did); } catch {}
+      }
+    }
+    if (changed) await persistA2aApproved();
+    const after = await deps.sessionCache.sessionGet(A2A_PENDING_REVOCATIONS_KEY);
+    if (Array.isArray(after)) {
+      const revokedSet = new Set(toRevoke);
+      const remaining = after.filter((/** @type {unknown} */ did) => typeof did === 'string' && !revokedSet.has(did));
+      await deps.sessionCache.sessionSet(A2A_PENDING_REVOCATIONS_KEY, remaining);
+    }
+  };
   const a2aApprovedReady = deps.sessionCache.sessionGet('a2aApprovedDids')
-    .then((/** @type {unknown} */ stored) => {
+    .then(async (/** @type {unknown} */ stored) => {
       for (const did of Array.isArray(stored) ? stored : []) {
         if (typeof did === 'string') a2aApprovedDids.add(did);
       }
+      await reconcilePendingA2aRevocations();
     });
   /** @type {string|null} */
   let dwebActorSessionId = null;
@@ -721,17 +747,21 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
           id, () => engine.appClient.withWriteLock(id, operation),
         ),
         appRegistry: engine.appRegistry, repositories: engine.repositories,
+        deriveAppArt: (appId) => engine.appClient.deriveArt(appId),
         prepareRuntime: () =>
           deps.browser.runtime.sendMessage({ type: 'dweb/base-host/start' }),
         sendMessage: (message) => deps.browser.runtime.sendMessage(message),
+        isLocked: () => deps.vault.isLocked(),
       });
     })();
     return dwebShareReady;
   };
   const prepareLocalAppShare = async (/** @type {string} */ appId) =>
     (await dwebShare()).prepare(appId);
-  const shareLocalApp = async (/** @type {string} */ appId, /** @type {any} */ prepared) =>
-    (await dwebShare())(appId, undefined, prepared);
+  const shareLocalApp = async (/** @type {string} */ appId, /** @type {any} */ prepared) => {
+    if (deps.vault.isLocked()) return { ok: false, error: 'vault-locked' };
+    return (await dwebShare())(appId, undefined, prepared, undefined, { admittedUnlocked: true });
+  };
   // why one revocation for every block: the agent's dweb_block and a Home block
   // write the same policy, so both retire the remembered A2A consent and close
   // the dweb agent's conversations with that peer.
@@ -766,6 +796,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       const generation = engine.dwebPublicationGeneration();
       return setUserPeerBlocked({
         kv: deps.kv, vault: deps.vault, browser: deps.browser,
+        sessionCache: deps.sessionCache,
         current: () => engine.dwebPublicationGeneration() === generation,
         revokePeer: revokeA2aPeer,
       }, args);
@@ -2599,7 +2630,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         deps.browser.notifications?.create?.({
           type: 'basic', iconUrl: deps.browser.runtime.getURL('icons/icon128.png'),
           title: count > 1 ? `${count} actors finished` : 'An actor finished',
-          message: 'Open peerd to see the result.',
+          message: 'Open Peerd to see the result.',
         });
       } catch { /* notification delivery is optional */ }
     };
@@ -2668,8 +2699,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         try {
           deps.browser.notifications?.create?.({
             type: 'basic', iconUrl: deps.browser.runtime.getURL('icons/icon128.png'),
-            title: 'peerd routine running',
-            message: 'A scheduled task started. Open peerd to see it.',
+            title: 'Peerd routine running',
+            message: 'A scheduled task started. Open Peerd to see it.',
           });
         } catch { /* notification delivery is optional */ }
         return { sessionId: created.sessionId };
@@ -3130,6 +3161,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         const args = /** @type {Record<string,any>} */ (rawArgs);
         let oneShotTarget = null;
         if (signs) {
+          await a2aApprovedReady;
+          await reconcilePendingA2aRevocations();
           const target = op === 'publishCard' ? 'self:publishCard'
             : op === 'say'
               ? conversationRegistry.didFor(args.convId ?? '') : args.did;

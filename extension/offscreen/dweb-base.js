@@ -27,7 +27,9 @@ import {
 import { base64ByteLength, fromBase64, toBase64 } from '/shared/bundle/bytes.js';
 import { MAX_NETWORK_BUNDLE_BYTES } from '/shared/bundle/bundle.js';
 import { appSeedHandoff } from '/shared/app-seed-handoff.js';
-import { verifiedDeclaration } from '/shared/app-declaration.js';
+import { declaredArt, verifiedDeclaration } from '/shared/app-declaration.js';
+import { appReleaseEntries } from '/shared/app-dweb-identity.js';
+import { cardArtForFiles } from '/shared/app-art.js';
 import { publishFailureError, runPublishTransaction } from '/shared/publish-transaction.js';
 import { createSelfDeviceHost } from '/offscreen/dweb-self.js';
 import { createAppRoomLiveness } from '/offscreen/app-room-liveness.js';
@@ -35,6 +37,16 @@ import { AppRoomAuthorityChangedError, createAppRoomAuthority } from '/offscreen
 import { requireAppRoomSnapshot } from '/offscreen/app-room-snapshot.js';
 import { createDwebReseedNotifier } from '/offscreen/dweb-reseed-notifier.js';
 import { runDwebReseedPublication } from '/offscreen/dweb-reseed-publication.js';
+import { idb } from '/peerd-egress/kernel-storage.js';
+import {
+  DWEB_SIGNING_KEY_STORE,
+  importSigningKeyFromMaterial,
+  loadVerifiedMigratedSigningKey,
+} from '/shared/dweb-signing-key.js';
+import {
+  createWorkerVaultSeqFence,
+  identityFromSigningKeyRecord,
+} from '/offscreen/dweb-vault-seq-fence.js';
 
 /** @param {...any} a */
 const log = (...a) => console.log('[offscreen/dweb]', ...a);
@@ -44,11 +56,27 @@ const warn = (...a) => console.warn('[offscreen/dweb]', ...a);
 // why: Keep the larger live surface local instead of widening the shared stub.
 /** @type {any} */
 let handle = null;    // { base, room, close } once the lobby is joined
+let vaultLockedMode = false;
+let browsingIdentityOnly = false;
+let vaultUnlockEpoch = 0;
+const vaultSeqFence = createWorkerVaultSeqFence();
+const suspendPrivateWork = () => {
+  vaultLockedMode = true;
+  vaultUnlockEpoch += 1;
+};
+const resumePrivateWork = (forceEpoch = false) => {
+  if (vaultLockedMode || forceEpoch) {
+    vaultLockedMode = false;
+    vaultUnlockEpoch += 1;
+  }
+};
 const peerPolicy = createPeerPolicyView();
 const discoverySettings = createDiscoverySettings({
   read: () => withDeadline(() => browser.runtime.sendMessage({ type: 'dweb/peer-policy' }),
     5_000, () => new Error('discovery-settings-unavailable')),
-  apply: enabled => handle?.base.setDiscovery(enabled),
+  apply: enabled => {
+    if (handle) handle.base.setDiscovery(enabled);
+  },
 });
 /** @type {Set<any>} */ const policyMeshes = new Set();
 const enforcePeerPolicy = () => {
@@ -116,7 +144,9 @@ const trackServedHash = (ownerId, hash) => contentOwnership.acquire(ownerId, has
 const unserveTrackedHash = (h, ownerId, hash) => {
   const released = contentOwnership.release(ownerId, hash);
   if (!released.lastOwner) return false;
-  try { return h.base.unserveContent(hash); }
+  try {
+    return h.base.unserveContent(hash);
+  }
   catch (error) {
     // Keep the final claim when the underlying revoke fails so rollback/delete
     // can retry instead of losing the only handle to still-served bytes.
@@ -150,10 +180,17 @@ const publishLocalApp = async (h, msg, ownerId) => {
   return publishAppSnapshot(h, msg, ownerId, snapshot);
 };
 
-/** @param {any} h @param {{release?:any,created?:number,expectedHash?:string}} identity @param {string} ownerId @param {any} snapshot */
+// why: the worker checks the stored files against the card the host heard.
+/** @param {any} handoff @param {{art?: unknown} | null} identity */
+const withHeardArt = (handoff, identity) => ({
+  ...handoff, dweb: { ...handoff.dweb, art: identity?.art ?? null },
+});
+
+/** @param {any} h @param {{appId?:string,release?:any,created?:number,expectedHash?:string}} identity @param {string} ownerId @param {any} snapshot */
 const publishAppSnapshot = async (h, identity, ownerId, snapshot) => {
   if (!snapshot?.ok) throw new Error(snapshot?.error ?? 'App snapshot failed');
-  const entries = Object.entries(snapshot.files ?? {});
+  // why: Room shares and restored releases can bypass the share preview.
+  const entries = appReleaseEntries(snapshot.files ?? {});
   if (!entries.length || entries.length > 256) throw new Error('App snapshot file count invalid');
   /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
   const files = Object.create(null);
@@ -169,17 +206,21 @@ const publishAppSnapshot = async (h, identity, ownerId, snapshot) => {
   if (typeof record?.entryFile !== 'string' || !Object.hasOwn(files, record.entryFile)) {
     throw new Error('App snapshot entry missing');
   }
+  const art = await cardArtForFiles(files, declaredArt(files));
   const published = await h.base.publishApp({
     name: record.name,
     entry: record.entryFile,
     files,
-    fileKinds: record.fileKinds ?? {},
+    fileKinds: Object.fromEntries(appReleaseEntries(record.fileKinds ?? {})),
     release: identity.release,
     created: identity.created,
     expectedHash: identity.expectedHash,
   });
   const ownershipAdded = trackServedHash(ownerId, published.hash);
-  return { ...published, size: published.packedBytes, storedBytes: snapshot.totalBytes, ownershipAdded };
+  return {
+    ...published, size: published.packedBytes, storedBytes: totalBytes, ownershipAdded,
+    art,
+  };
 };
 // dwapp ROOMS hosted here: each is base.openRoom(id) ONCE, ref-counted across
 // the app-tabs that join it. The room's connectivity IS the base mesh (no second
@@ -340,10 +381,11 @@ const startNotifications = (h) => {
   });
 };
 
-// Join the lobby once. Identity comes from the vault via the SW (the offscreen
-// doc has no vault access) — so this only succeeds once the vault is unlocked.
-// The barrier makes stop a real lifecycle fence even while this async setup is
-// between reading the old identity and publishing its eventual handle.
+// Join the lobby once. Routine signing uses the non-extractable Ed25519
+// CryptoKey in IndexedDB so Discover, Library, sharing, and unsharing work
+// while the vault is locked. Existing profiles with a legacy vault root seed
+// migrate into IDB on their first unlock (and browse with an ephemeral session
+// identity until then, refusing shares so no split-brain publisher DID mints).
 const baseLifecycle = makeStartStopBarrier({
   getActive: () => handle,
   create: async () => {
@@ -351,30 +393,78 @@ const baseLifecycle = makeStartStopBarrier({
     // why any: the live dweb module's surface exceeds the stub interface (see top).
     const client = /** @type {any} */ (await loadDweb());
     if (!client.available || !client.joinBaseNetwork) { warn('dweb module unavailable here — inert'); return null; }
+    await refreshPeerPolicy();
+    await discoverySettings.refresh();
     let identity;
+    const preEpoch = vaultUnlockEpoch;
+    browsingIdentityOnly = false;
     try {
-      const material = await client.identityMaterial({
-        getSecret: async () => {
-          const r = await callKernelEffect('identity/read');
-          if (!r?.ok) throw new Error(r?.error === 'vault-locked' ? 'vault is locked — unlock peerd first' : (r?.error ?? 'identity unavailable'));
-          return r.value;
-        },
-        setSecret: async (/** @type {string} */ _n, /** @type {string} */ value) => {
-          const r = await callKernelEffect('identity/create', { value });
-          if (!r?.ok) throw new Error(r?.error ?? 'identity store failed');
-        },
-      });
-      identity = await client.identityFromMaterial(material);
+      // 1. Try unlocked vault custody first so permanent identities are always
+      //    created/read in the vault and mirrored into IDB as non-extractable.
+      let vaultLocked = false;
+      try {
+        const material = await client.identityMaterial({
+          getSecret: async () => {
+            const r = await callKernelEffect('identity/read');
+            if (r?.error === 'vault-locked') {
+              vaultLocked = true;
+              throw new Error('vault-locked');
+            }
+            if (!r?.ok) throw new Error(r?.error ?? 'identity unavailable');
+            return r.value;
+          },
+          setSecret: async (/** @type {string} */ _n, /** @type {string} */ value) => {
+            const r = await callKernelEffect('identity/create', { value });
+            if (r?.error === 'vault-locked') {
+              vaultLocked = true;
+              throw new Error('vault-locked');
+            }
+            if (!r?.ok) throw new Error(r?.error ?? 'identity store failed');
+          },
+        });
+        const imported = await importSigningKeyFromMaterial({
+          seed: material.seed,
+          pub: material.pub,
+          source: 'vault-migrated',
+        });
+        await idb.put(DWEB_SIGNING_KEY_STORE, imported);
+        identity = identityFromSigningKeyRecord(imported);
+        if (vaultUnlockEpoch === preEpoch) vaultLockedMode = false;
+      } catch (vaultErr) {
+        if (!vaultLocked) throw vaultErr;
+        suspendPrivateWork();
+        // 2. Vault is locked: never create a permanent identity. Reuse a
+        //    verified migrated/adopted key ONLY when the profile proves both
+        //    a vault seed and a matching ready sync record; otherwise join
+        //    with a temporary browsing identity.
+        const seedPort = custodyPort;
+        const seedInfo = await callKernelEffect('identity/has-vault-seed').catch(() => null);
+        if (seedInfo?.ok === true && seedPort && custodyPort === seedPort) {
+          vaultSeqFence.acceptHandshake(seedInfo);
+        }
+        const loaded = seedInfo?.ok === true
+          ? await loadVerifiedMigratedSigningKey({
+              idb,
+              kv: { get: async () => seedInfo.syncState ?? null },
+              hasVaultSeed: seedInfo.hasSeed === true,
+            })
+          : { record: null, reason: 'sync-unavailable' };
+        if (loaded.record) {
+          identity = identityFromSigningKeyRecord(loaded.record);
+        } else {
+          browsingIdentityOnly = true;
+          identity = await client.generateIdentity();
+          log('joined with temporary browsing identity while locked');
+        }
+      }
     } catch (e) {
       warn('identity step failed:', /** @type {{ message?: string }} */ (e)?.message ?? e);
       throw e;
     }
     log(`joining lobby "${client.BASE_TOPIC}" as …${identity.did.slice(-8)}`);
-    await refreshPeerPolicy();
-    await discoverySettings.refresh();
     const joined = await client.joinBaseNetwork({
       identity,
-      discoveryEnabled: discoverySettings.enabled,
+      discoveryEnabled: () => discoverySettings.enabled(),
       localRecoveryPending: reseedNotifier.pending,
       isBlocked: peerPolicy.isBlocked,
       onMesh: (/** @type {any} */ mesh) => { policyMeshes.add(mesh); return () => policyMeshes.delete(mesh); },
@@ -406,9 +496,11 @@ const baseLifecycle = makeStartStopBarrier({
     // Same-user device discovery rides the mesh that just came up. It stays
     // INERT on an install that has not been enrolled into a person's device
     // set, so this is safe to attempt unconditionally.
-    selfHost.start()
-      .then((r) => log(r.running ? 'self-device coordinator started' : `self-device inert: ${r.reason}`))
-      .catch((e) => warn('self-device start failed:', /** @type {{ message?: string }} */ (e)?.message ?? e));
+    if (!vaultLockedMode) {
+      selfHost.start()
+        .then((r) => log(r.running ? 'self-device coordinator started' : `self-device inert: ${r.reason}`))
+        .catch((e) => warn('self-device start failed:', /** @type {{ message?: string }} */ (e)?.message ?? e));
+    }
     log('✅ base network ONLINE — lobby joined, presence beaconing');
   },
   close: async (candidate) => {
@@ -532,18 +624,41 @@ const connectCustodyPort = () => {
     });
     custodyHost.attach(port);
     port.onDisconnect.addListener(() => {
-      if (custodyPort === port) {
-        custodyPort = null;
-        rejectCustodyKernelPending();
-      }
+      if (custodyPort !== port) return;
+      custodyPort = null;
+      rejectCustodyKernelPending();
+      vaultSeqFence.onDisconnect();
+      suspendPrivateWork();
+      void selfHost.stop().catch(() => {});
       scheduleCustodyReconnect();
     });
-    // Certificate-only installs cannot start the public person-root base.
-    // Connecting the verified custody channel is their boot signal for the
-    // private self-device host, including after offscreen eviction/restart.
-    // Start only after the response listener exists: custody reads can reply
-    // immediately on a warm service worker.
-    void selfHost.start().catch((/** @type {any} */ e) => warn('self-device auto-start failed:', e?.message ?? e));
+    // Require an explicit custody handshake on every connect/reconnect before
+    // resuming private self-device sync so a restarted locked worker cannot
+    // inherit an unlocked host.
+    const runCustodyHandshake = (/** @type {number} */ attempt = 0) => {
+      void callKernelEffect('identity/has-vault-seed').then((res) => {
+        if (custodyPort !== port) return;
+        const accepted = vaultSeqFence.acceptHandshake(res);
+        if (!accepted.accepted) {
+          suspendPrivateWork();
+          void selfHost.stop().catch(() => {});
+          if (accepted.conflict && attempt < 3) runCustodyHandshake(attempt + 1);
+          return;
+        }
+        if (res?.ok === true && res?.locked === false) {
+          resumePrivateWork();
+          void selfHost.start().catch((/** @type {any} */ e) => warn('self-device auto-start failed:', e?.message ?? e));
+        } else {
+          suspendPrivateWork();
+          void selfHost.stop().catch(() => {});
+        }
+      }).catch(() => {
+        if (custodyPort !== port) return;
+        suspendPrivateWork();
+        void selfHost.stop().catch(() => {});
+      });
+    };
+    runCustodyHandshake();
   } catch {
     scheduleCustodyReconnect();
   }
@@ -782,7 +897,12 @@ const handleRoomOpUnlocked = async (msg, current = () => true) => {
   const clientId = roomClientId(msg.roomClientId);
   if (!clientId) return { ok: false, error: 'dweb-room-client-invalid' };
   const admissionToken = appRoomAdmissionToken(msg.roomAdmissionToken);
+  const isAppClient = typeof msg.appId === 'string' && msg.appId.length > 0;
+  const normalizedRoomId = typeof roomId === 'string' ? roomId.trim() : String(roomId ?? '');
   if (op === 'join') {
+    if (isAppClient && normalizedRoomId === 'peerd-agent') {
+      return { ok: false, error: 'reserved-room', performed: false, outcomeKnown: true };
+    }
     const entry = await ensureRoom(roomId, msg.name, clientId, msg, current);
     if (!current()) {
       closeRoom(entry, roomId, clientId, admissionToken, msg.appId);
@@ -845,14 +965,25 @@ const handleRoomOpUnlocked = async (msg, current = () => true) => {
     return { ok: false, error: 'app-room-admission-mismatch' };
   }
   const { room } = entry;
+  const appOwner = isAppClient || Boolean(entry.clients.get(clientId)?.appId);
   switch (op) {
     case 'leave': return closeRoom(
       entry, roomId, clientId, admissionToken, msg.appId,
     ) ? { ok: true, left: true } : { ok: false, error: 'app-room-admission-mismatch' };
     case 'status': return { ok: true, hostEpoch: activeFeatureHostEpoch, ...room.status() };
     case 'presence': return { ok: true, present: room.presence.list() };
-    case 'announce': { if (typeof msg.name === 'string') entry.name = msg.name.slice(0, 40); await room.presence.announce(); return { ok: true }; }
-    case 'publish': { const env = msg.retain ? await room.sync.publish(msg.topic, msg.data) : await room.gossip.publish(msg.topic, msg.data); return { ok: true, id: env.id, ts: env.ts }; }
+    case 'announce': {
+      if (typeof msg.name === 'string') entry.name = msg.name.slice(0, 40);
+      await room.presence.announce();
+      return { ok: true };
+    }
+    case 'publish': {
+      if (normalizedRoomId === 'peerd-agent' && String(msg.topic ?? '') === '~card') {
+        return { ok: false, error: 'reserved-topic', performed: false, outcomeKnown: true };
+      }
+      const env = msg.retain ? await room.sync.publish(msg.topic, msg.data) : await room.gossip.publish(msg.topic, msg.data);
+      return { ok: true, id: env.id, ts: env.ts };
+    }
     case 'subscribe': {
       if (!entry.topicSubs.has(msg.topic)) {
         entry.topicSubs.set(msg.topic, room.gossip.subscribe(msg.topic,
@@ -860,7 +991,13 @@ const handleRoomOpUnlocked = async (msg, current = () => true) => {
       }
       return { ok: true };
     }
-    case 'retain': room.sync.retain(msg.topic); return { ok: true };
+    case 'retain': {
+      if (normalizedRoomId === 'peerd-agent' && String(msg.topic ?? '') === '~card') {
+        return { ok: false, error: 'reserved-topic', performed: false, outcomeKnown: true };
+      }
+      room.sync.retain(msg.topic);
+      return { ok: true };
+    }
     case 'history': return {
       ok: true,
       items: room.sync.history(msg.topic).map((/** @type {any} */ env) => ({ topic: msg.topic, from: env.from, data: env.body.data, ts: env.ts, id: env.id })),
@@ -868,6 +1005,9 @@ const handleRoomOpUnlocked = async (msg, current = () => true) => {
     case 'dm': { const { id, ts } = await room.direct.send(msg.to, msg.data); return { ok: true, id, ts }; }
     // Agent cards use the retained '~card' topic for late joiners.
     case 'card-set': {
+      if (appOwner) {
+        return { ok: false, error: 'reserved-topic', performed: false, outcomeKnown: true };
+      }
       // why: Validate before retention can amplify a card to late joiners.
       const client = /** @type {any} */ (await loadDweb());
       let clean;
@@ -903,7 +1043,8 @@ const handleRoomOpUnlocked = async (msg, current = () => true) => {
         // why: recheck after asynchronous startup. Room publication cannot
         // borrow the release path or flush an editor under the authority lock.
         publish: () => publishAppSnapshot(
-          h, {}, ownerId, requireAppRoomSnapshot(msg, roomLiveness.snapshot(), current),
+          h, { appId: msg.appId }, ownerId,
+          requireAppRoomSnapshot(msg, roomLiveness.snapshot(), current),
         ),
         announce: async ({ uri, hash }) => {
           const result = await swEffectCall('dweb/app-record-served', {
@@ -1014,6 +1155,68 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
           return;
         }
         case 'dweb/base-host/start': { await start(); sendResponse({ ok: true, ...status() }); return; }
+        case 'dweb/base-host/vault-unlocked': {
+          const accepted = vaultSeqFence.acceptUnlock(msg);
+          if (!accepted.accepted) {
+            sendResponse({ ok: false, stale: true });
+            return;
+          }
+          const myConn = accepted.connectionId ?? null;
+          const mySeq = accepted.seq ?? 0;
+          resumePrivateWork(true);
+          if (handle && (browsingIdentityOnly || msg.migrated === true)) {
+            await baseLifecycle.stop();
+            if (!vaultSeqFence.isCurrent(myConn, mySeq) || vaultLockedMode) {
+              suspendPrivateWork();
+              await selfHost.stop().catch(() => {});
+              sendResponse({ ok: false, stale: true });
+              return;
+            }
+            await start();
+            if (!vaultSeqFence.isCurrent(myConn, mySeq) || vaultLockedMode) {
+              suspendPrivateWork();
+              await selfHost.stop().catch(() => {});
+              sendResponse({ ok: false, stale: true });
+              return;
+            }
+            if (activeFeatureHostEpoch) {
+              void reseedNotifier.notify({
+                type: 'dweb/base-host/generation',
+                hostEpoch: activeFeatureHostEpoch,
+                meshGeneration,
+                did: handle?.base?.did ?? null,
+              }).catch(() => {});
+            }
+          } else if (handle && vaultSeqFence.isCurrent(myConn, mySeq) && !vaultLockedMode) {
+            void selfHost.start().catch(() => {});
+          }
+          sendResponse({ ok: true, lockSeq: mySeq });
+          return;
+        }
+        case 'dweb/base-host/vault-locked': {
+          const accepted = vaultSeqFence.acceptLock(msg);
+          if (!accepted.accepted) {
+            sendResponse({ ok: false, stale: true, selfStopped: false });
+            return;
+          }
+          suspendPrivateWork();
+          try {
+            await selfHost.stop();
+            sendResponse({
+              ok: true,
+              selfStopped: true,
+              lockSeq: accepted.seq,
+              connectionId: accepted.connectionId ?? null,
+            });
+          } catch (error) {
+            sendResponse({
+              ok: false,
+              selfStopped: false,
+              error: /** @type {{ message?: string }} */ (error)?.message ?? 'self-sync-stop-failed',
+            });
+          }
+          return;
+        }
         case 'dweb/base-host/status': { sendResponse({ ok: true, ...status() }); return; }
         case 'dweb/base-host/info': { sendResponse({ ok: true, ...info() }); return; }
         case 'dweb/base-host/find': {
@@ -1088,6 +1291,10 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
           }
           if (reseed) latestReseedAttempts.set(msg.appId, reseedAttemptId);
           const h = await start();
+          if (browsingIdentityOnly) {
+            sendResponse({ ok: false, error: 'vault-locked' });
+            return;
+          }
           const reseedCurrent = () => !reseed || (
             handle === h
             && msg.expectedHostEpoch === activeFeatureHostEpoch
@@ -1159,72 +1366,78 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
             }
           };
           const announce = (/** @type {any} */ published) => h.base.publishMeta({
-              slug, name: msg.name, description: msg.description ?? '',
-              head: publishedAppHead(published, msg.release),
-              // why: A reseed reuses its signed version identity.
-              ...(Number.isInteger(msg.seq) ? { seq: msg.seq } : {}),
-            });
-          const publish = () => publishLocalApp(h, msg, publicationOwnerId);
-          const transaction = reseed ? await runDwebReseedPublication({
-            current: reseedCurrent,
-            publish,
-            announce,
-            rollbackBytes: rollbackPublishedBytes,
-            compensate: async (published, announced) => {
-              const newerAttemptOwnsThisHost = handle === h
-                && latestReseedAttempts.get(msg.appId) !== reseedAttemptId;
-              let metadataFailure = null;
-              if (!newerAttemptOwnsThisHost) {
-                try {
-                  await rollbackSharePublication({
-                    base: h.base,
-                    state: {
-                      appId: msg.appId,
-                      ownerId: publicationOwnerId,
-                      slug,
-                      name: msg.name,
-                      newHash: published.hash,
-                      ownershipAdded: false,
-                      previous: previousCard ? {
-                        name: previousCard.name,
-                        description: previousCard.description ?? '',
-                        head: previousCard.head,
-                        seq: previousCard.seq,
-                      } : null,
-                    },
-                    failedSeq: announced?.card?.seq,
-                    release: () => {},
-                  });
-                } catch (cause) { metadataFailure = cause; }
-              }
-              try { rollbackPublishedBytes(published); }
-              catch (cause) {
-                if (metadataFailure) {
-                  throw new AggregateError(
-                    [metadataFailure, cause], 'dweb reseed compensation failed',
-                  );
-                }
-                throw cause;
-              }
-              if (metadataFailure) throw metadataFailure;
-            },
-            commit: (published) => {
-              if (published.ownershipAdded
-                  && !contentOwnership.transfer(
-                    publicationOwnerId, stableOwnerId, published.hash,
-                  )) {
-                throw new Error('dweb-reseed-ownership-transfer-failed');
-              }
-            },
-          }) : await runPublishTransaction({
-            publish,
-            announce,
-            rollback: ({ hash, ownershipAdded }) => {
-              if (ownershipAdded && hash !== previousHash) {
-                unserveTrackedHash(h, stableOwnerId, hash);
-              }
-            },
+            slug, name: msg.name, description: msg.description ?? '',
+            based_on: msg.basedOn, changes: msg.changes,
+            head: publishedAppHead(published, msg.release),
+            ...(published.art ? { art: published.art } : {}),
+            // why: A reseed reuses its signed version identity.
+            ...(Number.isInteger(msg.seq) ? { seq: msg.seq } : {}),
           });
+          const publish = () => publishLocalApp(h, msg, publicationOwnerId);
+          let transaction;
+          if (reseed) {
+            if (typeof msg.expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(msg.expectedHash)) {
+              sendResponse({ ok: false, error: 'dweb-reseed-hash-required' });
+              return;
+            }
+            transaction = await runDwebReseedPublication({
+              current: reseedCurrent,
+              publish,
+              announce,
+              rollbackBytes: rollbackPublishedBytes,
+              compensate: async (published, announced) => {
+                const newerAttemptOwnsThisHost = handle === h
+                  && latestReseedAttempts.get(msg.appId) !== reseedAttemptId;
+                let metadataFailure = null;
+                if (!newerAttemptOwnsThisHost) {
+                  try {
+                    await rollbackSharePublication({
+                      base: h.base,
+                      state: {
+                        appId: msg.appId,
+                        ownerId: publicationOwnerId,
+                        slug,
+                        name: msg.name,
+                        newHash: published.hash,
+                        ownershipAdded: false,
+                        previous: previousCard,
+                      },
+                      failedSeq: announced?.card?.seq,
+                      release: () => {},
+                    });
+                  } catch (cause) { metadataFailure = cause; }
+                }
+                try { rollbackPublishedBytes(published); }
+                catch (cause) {
+                  if (metadataFailure) {
+                    throw new AggregateError(
+                      [metadataFailure, cause], 'dweb reseed compensation failed',
+                    );
+                  }
+                  throw cause;
+                }
+                if (metadataFailure) throw metadataFailure;
+              },
+              commit: (published) => {
+                if (published.ownershipAdded
+                    && !contentOwnership.transfer(
+                      publicationOwnerId, stableOwnerId, published.hash,
+                    )) {
+                  throw new Error('dweb-reseed-ownership-transfer-failed');
+                }
+              },
+            });
+          } else {
+            transaction = await runPublishTransaction({
+              publish,
+              announce,
+              rollback: ({ hash, ownershipAdded }) => {
+                if (ownershipAdded && hash !== previousHash) {
+                  unserveTrackedHash(h, stableOwnerId, hash);
+                }
+              },
+            });
+          }
           const { published, announced } = transaction;
           const { uri, hash, created, size } = published;
           const { dwapp_id, card, propagated } = announced;
@@ -1236,12 +1449,7 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
               name: msg.name,
               newHash: hash,
               ownershipAdded: published.ownershipAdded,
-              previous: previousCard ? {
-                name: previousCard.name,
-                description: previousCard.description ?? '',
-                head: previousCard.head,
-                seq: previousCard.seq,
-              } : null,
+              previous: previousCard,
             });
           }
           log(`shared app "${msg.name}" (${slug}) → ${dwapp_id.slice(0, 12)}… seq ${card.seq}`);
@@ -1312,23 +1520,25 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
             return;
           }
           const result = await shareRollbacks.rollback(msg.transactionId, async (state) => {
-            const { restored } = await rollbackSharePublication({
+            const { restored, seq } = await rollbackSharePublication({
               base: h.base, state, failedSeq: msg.failedSeq,
               release: (ownerId, hash) => unserveTrackedHash(h, ownerId, hash),
             });
-            return { restored };
+            return restored && Number.isInteger(seq) ? { restored, seq } : { restored };
           });
           sendResponse(result);
           return;
         }
         // Discover: the bounded discovery Library (filled by the subscription plane).
         case 'dweb/base-host/heard': {
-          sendResponse({
-            ok: true,
-            apps: handle
-              ? handle.base.heardDwapps().map(discoveredAppFromRow).filter(Boolean)
-              : [],
-          });
+          const base = handle?.base;
+          const apps = (base ? base.heardDwapps() : []).map(discoveredAppFromRow).filter(Boolean);
+          // why: A provider lookup can fail while the signed cards remain available.
+          const counts = await base?.knownSeederCounts?.(apps).catch(() => null);
+          sendResponse({ ok: true, apps: apps.map((/** @type {{uri:string, sharedAt?:number|null}} */ app, /** @type {number} */ index) =>
+            // why: A maker signs the share time. A time in the future is not true.
+            ({ ...app, peopleSharing: counts?.[index] ?? null,
+              ...((app.sharedAt ?? 0) > Date.now() ? { sharedAt: null } : {}) })) });
           return;
         }
         // A dwapp room op (join/leave/publish/subscribe/dm/presence/…) uses the
@@ -1374,7 +1584,7 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
               announce: async () => {
                 const a = prepared;
                 const r = await swEffectCall('dweb/app-install', {
-                  appId, ...appSeedHandoff(a, manifest, payload),
+                  appId, ...withHeardArt(appSeedHandoff(a, manifest, payload), identity),
                   publicationGeneration: msg.publicationGeneration,
                 });
                 if (!r?.ok) throw publishFailureError(r, 'install failed');
@@ -1436,7 +1646,7 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
                   ...(msg.strategy === 'replace' || msg.strategy === 'fork'
                     ? { strategy: msg.strategy, conflictToken: msg.conflictToken }
                     : {}),
-                  ...appSeedHandoff(a, manifest, payload),
+                  ...withHeardArt(appSeedHandoff(a, manifest, payload), identity),
                 });
                 if (!r?.ok) throw Object.assign(publishFailureError(r, 'update failed'), {
                   conflictToken: r?.conflictToken,

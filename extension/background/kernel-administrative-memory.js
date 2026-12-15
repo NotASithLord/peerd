@@ -22,10 +22,11 @@ const versionOf = (/** @type {any} */ doc) => doc == null ? 'missing' : JSON.str
  * @param {()=>Promise<string|null>|string|null} deps.currentSessionId
  * @param {()=>void} deps.canWrite
  * @param {()=>Promise<void>|void} deps.assertAllowed
+ * @param {()=>boolean} [deps.isVaultLocked]
  * @param {()=>number} [deps.now]
  */
 export const createKernelAdministrativeMemory = ({
-  idb, confirm, currentSessionId, canWrite, assertAllowed, now = Date.now,
+  idb, confirm, currentSessionId, canWrite, assertAllowed, isVaultLocked = () => false, now = Date.now,
 }) => {
   if (!idb || typeof idb.get !== 'function' || typeof idb.transact !== 'function'
       || typeof confirm !== 'function' || typeof currentSessionId !== 'function'
@@ -37,11 +38,13 @@ export const createKernelAdministrativeMemory = ({
     /** @type {AbortSignal} */ signal,
     /** @type {string|null|undefined} */ boundSessionId = undefined) => serial(async () => {
     if (signal?.aborted) return { ok: false, error: 'aborted' };
+    if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
     await assertAllowed();
     canWrite();
     const scope = { kind: /** @type {const} */ ('project'), workspace: input.workspace };
     const id = scopeId(scope);
     const prior = await idb.get(STORE, id) ?? null;
+    if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
     const priorVersion = versionOf(prior);
     const proposal = buildWriteProposal({ scope, prior, body: input.body, origin: 'agent' });
     if (proposal.op !== 'noop') {
@@ -61,6 +64,9 @@ export const createKernelAdministrativeMemory = ({
       }
     }
     if (signal?.aborted) return { ok: false, rejected: true };
+    if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
+    await assertAllowed();
+    canWrite();
     const timestamp = now();
     const initializer = initializerScope(input.workspace);
     const initializerId = scopeId(initializer);
@@ -69,46 +75,61 @@ export const createKernelAdministrativeMemory = ({
       checklist: input.checklist,
       nowIso: new Date(timestamp).toISOString(),
     });
-    return idb.transact([STORE], (stores, transaction) => {
-      const memory = stores[STORE];
-      /** @type {any} */ let result = { ok: false, error: 'memory-write-unknown' };
-      const currentRequest = memory.get(id);
-      currentRequest.onsuccess = () => {
-        if (versionOf(currentRequest.result ?? null) !== priorVersion) {
-          result = { ok: false, error: 'memory-write-conflict' };
-          return;
-        }
-        try {
-          if (proposal.op === 'delete') memory.delete(id);
-          else if (proposal.op !== 'noop') memory.put({
-            id,
-            kind: 'project',
-            workspace: proposal.scope.workspace,
-            body: normalizeBody(proposal.body),
-            createdAt: Number.isFinite(prior?.createdAt) ? prior.createdAt : timestamp,
-            updatedAt: timestamp,
-          });
-          const initializerRequest = memory.get(initializerId);
-          initializerRequest.onsuccess = () => {
-            try {
-              if (!initializerRequest.result) memory.put({
-                id: initializerId,
-                kind: 'subtree',
-                workspace: initializer.workspace,
-                subpath: initializer.subpath,
-                body: initializerBody,
-                createdAt: timestamp,
-                updatedAt: timestamp,
-              });
-              result = { ok: true, workspace: input.workspace };
-            } catch { try { transaction.abort(); } catch {} }
-          };
-        } catch {
+    let lockAborted = false;
+    try {
+      return await idb.transact([STORE], (stores, transaction) => {
+        const memory = stores[STORE];
+        /** @type {any} */ let result = { ok: false, error: 'memory-write-unknown' };
+        const abortLocked = () => {
+          lockAborted = true;
+          result = { ok: false, error: 'vault-locked' };
           try { transaction.abort(); } catch {}
-        }
-      };
-      return () => result;
-    });
+        };
+        const currentRequest = memory.get(id);
+        currentRequest.onsuccess = () => {
+          if (isVaultLocked()) { abortLocked(); return; }
+          if (versionOf(currentRequest.result ?? null) !== priorVersion) {
+            result = { ok: false, error: 'memory-write-conflict' };
+            return;
+          }
+          try {
+            canWrite();
+            if (proposal.op === 'delete') memory.delete(id);
+            else if (proposal.op !== 'noop') memory.put({
+              id,
+              kind: 'project',
+              workspace: proposal.scope.workspace,
+              body: normalizeBody(proposal.body),
+              createdAt: Number.isFinite(prior?.createdAt) ? prior.createdAt : timestamp,
+              updatedAt: timestamp,
+            });
+            const initializerRequest = memory.get(initializerId);
+            initializerRequest.onsuccess = () => {
+              if (isVaultLocked()) { abortLocked(); return; }
+              try {
+                canWrite();
+                if (!initializerRequest.result) memory.put({
+                  id: initializerId,
+                  kind: 'subtree',
+                  workspace: initializer.workspace,
+                  subpath: initializer.subpath,
+                  body: initializerBody,
+                  createdAt: timestamp,
+                  updatedAt: timestamp,
+                });
+                result = { ok: true, workspace: input.workspace };
+              } catch { try { transaction.abort(); } catch {} }
+            };
+          } catch {
+            try { transaction.abort(); } catch {}
+          }
+        };
+        return () => result;
+      });
+    } catch (cause) {
+      if (lockAborted) return { ok: false, error: 'vault-locked' };
+      throw cause;
+    }
   });
   return Object.freeze({ commitInit });
 };

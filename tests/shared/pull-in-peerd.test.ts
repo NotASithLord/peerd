@@ -76,3 +76,21 @@ test('a panel listener hears the state at once, then each change the kernel push
     expect(seen).toEqual([false, true, false]);
   } finally { scope.document = saved; }
 });
+
+test('the chip draws the wordmark from the same paths and tile colours as the shared logo', () => {
+  const logo = readFileSync('extension/shared/peerd-logo.js', 'utf8');
+  const paths = [...source.matchAll(/^const WORDMARK_[PERD] = '([^']+)';$/gm)].map(match => match[1]);
+  expect(paths.length).toBe(4);
+  for (const path of paths) expect(logo).toContain(`'${path}'`);
+  for (const fill of ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF', '#FAFAFA']) {
+    expect(source).toContain(fill);
+  }
+  expect(source).not.toMatch(/b-e2|peerd-brand/);
+});
+
+test('the page hint and the activity pill carry no five-color brand', () => {
+  for (const file of ['extension/peerd-runtime/dom/pull-in-hint-injected.js', 'extension/peerd-runtime/dom/activity-overlay-injected.js', 'extension/background/tab-affordances.js']) {
+    const text = readFileSync(file, 'utf8');
+    expect(text).not.toMatch(/conic-gradient|#(?:00B7EB|22C6F5|EF4444|F2555A|F59E0B|F7A823|22C55E|2BD46E|D946EF|D957EF)/i);
+  }
+});

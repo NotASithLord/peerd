@@ -40,6 +40,7 @@ const STORAGE_KEY = 'apps.v1';
  *   published_hashes?: string[],
  *   forked_from?: { publisher?: string | null, dwapp_id?: string | null, version_id?: string | null },
  *   declared?: { hash: string, dweb: boolean, instructions: boolean, observeAct: boolean } | null,
+ *   art?: { icon?: { sha256: string, size: number, type: string }, preview?: { sha256: string, size: number, type: string } } | null,
  * }} AppDwebMeta
  */
 
@@ -55,10 +56,13 @@ const STORAGE_KEY = 'apps.v1';
  *   favorite: boolean,
  *   source: 'local' | 'imported' | 'dweb',
  *   thumbnail: string | null,
+ *   art?: { icon?: string, preview?: string },
  *   fileKinds: Record<string, 'text' | 'binary'>,
  *   dweb?: AppDwebMeta,
  *   shared?: boolean,
  *   syncContentHash?: string,
+ *   starterKey?: string,
+ *   lastOpenedAt?: number,
  * }} AppRecord
  */
 
@@ -74,6 +78,20 @@ const cleanFileKinds = (value) => {
     if (path && path.length <= 512 && (kind === 'text' || kind === 'binary')) clean[path] = kind;
   }
   return clean;
+};
+
+// why digests only: the pictures live in their own rows
+// (background/app-art-store.js). The catalog never holds image data.
+/** @param {unknown} value @returns {{icon?:string, preview?:string}|null} */
+const cleanArtDigests = (value) => {
+  if (!value || typeof value !== 'object') return null;
+  /** @type {{icon?:string, preview?:string}} */
+  const clean = {};
+  for (const kind of /** @type {const} */ (['icon', 'preview'])) {
+    const digest = /** @type {Record<string, unknown>} */ (value)[kind];
+    if (typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)) clean[kind] = digest;
+  }
+  return Object.keys(clean).length ? clean : null;
 };
 
 /**
@@ -111,8 +129,18 @@ export const createAppRegistry = (deps) => {
       ...(opts.dweb && typeof opts.dweb === 'object' ? { dweb: opts.dweb } : {}),
       ...(typeof opts.syncContentHash === 'string' && /^[0-9a-f]{64}$/.test(opts.syncContentHash)
         ? { syncContentHash: opts.syncContentHash } : {}),
+      // why create only: the background sets starterKey after a digest match
+      // with a packaged app. No patch can add or change it later.
+      ...(typeof opts.starterKey === 'string' && /^[a-z0-9-]{1,64}$/.test(opts.starterKey)
+        ? { starterKey: opts.starterKey } : {}),
     }),
     applyPatch: (next, patch) => {
+      if (typeof patch.lastOpenedAt === 'number' && Number.isFinite(patch.lastOpenedAt)
+          && patch.lastOpenedAt >= 0) {
+        next.lastOpenedAt = patch.lastOpenedAt;
+        // why: an open is not an edit, so it leaves updatedAt as it is.
+        if (Object.keys(patch).length === 1) return;
+      }
       if (typeof patch.name === 'string') next.name = patch.name;
       if (Array.isArray(patch.tags)) next.tags = truncTags(patch.tags);
       if (typeof patch.entryFile === 'string') next.entryFile = patch.entryFile;
@@ -150,6 +178,11 @@ export const createAppRegistry = (deps) => {
       if ('thumbnail' in patch) {
         next.thumbnail = (typeof patch.thumbnail === 'string' && patch.thumbnail.length <= 256_000)
           ? patch.thumbnail : null;
+      }
+      if ('art' in patch) {
+        const art = cleanArtDigests(patch.art);
+        if (art) next.art = art;
+        else delete next.art;
       }
       // why: every update bumps updatedAt, unconditionally — it's the
       // "last touched" signal the side panel sorts by.

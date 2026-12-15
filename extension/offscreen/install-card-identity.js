@@ -1,5 +1,6 @@
 // @ts-check
 import { normalizeAppRuntime, appRuntimeVerdict } from '/shared/app-runtime.js';
+import { cardArtWellFormed } from '/shared/app-art.js';
 // Bind an install to the discovery card the local host actually heard.
 
 /**
@@ -24,6 +25,23 @@ const hasConsistentVersionAddress = (row) => {
 };
 
 /**
+ * The art hashes a signed card claims, or null. No picture bytes: a card of
+ * an app that is not on this computer never gives a picture to show.
+ * @param {unknown} art
+ * @returns {import('/shared/app-art.js').CardArt | null}
+ */
+export const heardCardArt = (art) => {
+  if (!cardArtWellFormed(art)) return null;
+  /** @type {import('/shared/app-art.js').CardArt} */
+  const clean = {};
+  for (const kind of /** @type {const} */ (['icon', 'preview'])) {
+    const entry = art[kind];
+    if (entry) clean[kind] = { sha256: entry.sha256, size: entry.size, type: entry.type };
+  }
+  return clean;
+};
+
+/**
  * Convert one verified discovery row into the Library/update view. A signed
  * but internally inconsistent card is omitted rather than becoming a
  * perpetual false update prompt.
@@ -35,6 +53,12 @@ export const discoveredAppFromRow = (row) => hasConsistentVersionAddress(row) ? 
   slug: row.slug ?? null,
   name: row.name,
   description: row.description ?? '',
+  basedOn: row.based_on ? {
+    publisher: row.based_on.publisher, dwappId: row.based_on.dwapp_id,
+    versionId: row.based_on.version_id ?? null,
+  } : null,
+  changes: row.changes ?? '',
+  sharedAt: Number.isSafeInteger(row.head.created) && row.head.created >= 0 ? row.head.created : null,
   size: row.head.size,
   ...(row.head.runtime !== undefined ? { runtime: normalizeAppRuntime(row.head.runtime) } : {}),
   runtimeCompatibility: appRuntimeVerdict(row.head.runtime),
@@ -52,12 +76,13 @@ export const discoveredAppFromRow = (row) => hasConsistentVersionAddress(row) ? 
   previous_version_id: row.head.previous_version_id ?? null,
   git_commit_oid: row.head.git_commit_oid ?? null,
   changelog: row.head.changelog ?? '',
+  art: heardCardArt(row.art),
 }) : null;
 
 /**
  * @param {any[]} rows
  * @param {unknown} uri
- * @returns {{ dwappId: string, slug: string, seq: number, publisher: string | null, runtime?: import('/shared/app-runtime-contract.js').AppRuntime } | null}
+ * @returns {{ dwappId: string, slug: string, seq: number, publisher: string | null, runtime?: import('/shared/app-runtime-contract.js').AppRuntime, art?: import('/shared/app-art.js').CardArt } | null}
  */
 export const identityForDiscoveredUri = (rows, uri) => {
   if (typeof uri !== 'string') return null;
@@ -74,6 +99,7 @@ export const identityForDiscoveredUri = (rows, uri) => {
     seq: row.seq,
     publisher: typeof row.publisher === 'string' ? row.publisher : null,
     ...(row.head.runtime !== undefined ? { runtime: normalizeAppRuntime(row.head.runtime) } : {}),
+    ...(heardCardArt(row.art) ? { art: /** @type {import('/shared/app-art.js').CardArt} */ (heardCardArt(row.art)) } : {}),
   }));
   if (!matches.length) return null;
   const first = matches[0];
@@ -83,6 +109,7 @@ export const identityForDiscoveredUri = (rows, uri) => {
     && candidate.seq === first.seq
     && candidate.publisher === first.publisher
     && JSON.stringify(candidate.runtime) === JSON.stringify(first.runtime)
+    && JSON.stringify(candidate.art) === JSON.stringify(first.art)
   )) ? first : null;
 };
 

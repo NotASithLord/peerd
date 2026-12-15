@@ -198,7 +198,7 @@ describe('navigate private-network policy', () => {
     expect(result).toEqual({
       ok: false,
       error: 'auth_waiting_for_user',
-      content: 'Finish signing in in the open tab. peerd is paused and cannot read or act there. When the tab returns to its site, tell peerd to continue.',
+      content: 'Finish signing in in the open tab. Peerd is paused and cannot read or act there. When the tab returns to its site, tell Peerd to continue.',
       outcomeKind: 'effect-completed',
       endTurn: true,
     });

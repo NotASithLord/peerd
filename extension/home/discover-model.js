@@ -5,25 +5,20 @@
 // holds (heard cards, the Library catalog, saved contacts, network status) to
 // the words and states the 2a design draws. Bun tests pin each rule.
 
-import { matchesWords, searchWords } from './explore-order.js';
-
-/** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null }} DwebApp */
+/** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null, peopleSharing?: number|null, basedOn?: {publisher:string, dwappId:string, versionId:string|null}|null, changes?: string, sharedAt?: number|null }} DwebApp */
 /** @typedef {{action:'install'|'update', versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
 /** What an app's own peerd.json asks of peerd (see verifiedDeclared). @typedef {{dweb:boolean, instructions:boolean, observeAct:boolean}} Declared */
 /** @typedef {{appId?:string, notice?:string, failure?:string}} LinkOutcome */
 /**
  * Effect custody that must outlive one mount of the section: the page says
  * "You can leave this page. The install keeps going." (see createEffects).
- * `commons` fences "Add and open Chat rooms" until a refusal, a failure before
- * the send, or a Library read confirms the outcome. `link` is the share-link
- * install in flight, so a view
+ * `link` holds the share-link install in flight. A view
  * mounted while it runs follows the same outcome. `reads` counts Library
  * reads as they start. `running` keeps each target across a remount.
  * `committed` holds each committed install or update with that
  * count at its commit, so a read that started earlier cannot bring back the
  * version the update replaced; its `declared` is the reply record's (see
- * verifiedDeclared). `commonsAdded` holds it at a confirmed add,
- * so only a read that started later can say Commons was deleted since.
+ * verifiedDeclared).
  * @typedef {{
  *   busy: Record<string, string>,
  *   running: Map<string, {action:'install'|'update', uri:string|undefined}>,
@@ -31,19 +26,17 @@ import { matchesWords, searchWords } from './explore-order.js';
  *   installedId: Record<string, string|null>,
  *   notices: Record<string, string>,
  *   conflicts: Map<string, {token:number, versionId:string|null}>,
- *   commons: 'adding'|'unknown'|null,
  *   link: {address:string, outcome:Promise<LinkOutcome>}|null,
  *   committed: Map<string, {appId:string, version_id:string|null, seq:number, read:number, uri?:string, declared?:unknown}>,
  *   reads: number,
- *   commonsAdded: number|null,
  * }} DiscoverEffects
  */
-/** @typedef {'all'|'updates'|'contacts'|'included'} Pill */
+/** @typedef {'all'|'updates'|'contacts'} Pill */
 /** @typedef {{kind:'connected'|'looking'|'offline', linked:number}} NetworkState */
 /** @typedef {{ok?:boolean, featureLeases?:{leases?:{dweb?:{status?:string}}}}} ReadyReply */
 /** @typedef {{ok?:boolean, running?:unknown, linkedCount?:unknown}} InfoReply */
-/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown}}} CatalogRecord */
-/** @typedef {{id:string, name:string, toneKey:string}} LibraryApp */
+/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, thumbnail?:unknown, art?:unknown, starterKey?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown}}} CatalogRecord */
+/** @typedef {{id:string, name:string}} LibraryApp */
 /** @typedef {'start'|'looking'|'empty'|'grid'|'offline'} RootView */
 /** @typedef {'review'|'installing'|'installed'|'failed'|'unknown'} InstallState */
 /** @typedef {'current'|'pending'|'done'|'working'|'failed'|'unknown'} StepState */
@@ -51,8 +44,8 @@ import { matchesWords, searchWords } from './explore-order.js';
 /** A fresh, empty custody record. The section keeps one per page load.
  * @returns {DiscoverEffects} */
 export const createEffects = () => ({
-  busy: {}, running: new Map(), unconfirmed: new Map(), installedId: {}, notices: {}, conflicts: new Map(), commons: null, link: null,
-  committed: new Map(), reads: 0, commonsAdded: null,
+  busy: {}, running: new Map(), unconfirmed: new Map(), installedId: {}, notices: {}, conflicts: new Map(), link: null,
+  committed: new Map(), reads: 0,
 });
 
 const IN_FLIGHT = Object.freeze(['installing', 'updating']);
@@ -91,20 +84,10 @@ export const failureHint = (busy, action = 'install') => {
  * @param {'install'|'update'} action
  */
 export const unknownLines = (action) => ({
-  status: `peerd is not sure the ${action} finished. It may still finish by itself.`,
+  status: `Peerd is not sure the ${action} finished. It may still finish by itself.`,
   hint: `Check again before you try to ${action} it again.`,
 });
 
-// why these five tokens in this order: the shipped hex list hashed dwapp_ids
-// into cyan, red, amber, green, magenta. Same hash and order, so every app
-// keeps its colour, now from tokens instead of hex.
-export const TONES = Object.freeze(['--cyan', '--red', '--amber', '--green', '--magenta']);
-/** @param {string} [key] */
-export const toneOf = (key) => {
-  let h = 0;
-  for (const ch of String(key || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return TONES[h % TONES.length];
-};
 /** @param {string} [name] */
 export const letterOf = (name) => (Array.from(String(name ?? '').trim())[0] ?? '?').toUpperCase();
 
@@ -118,6 +101,7 @@ export const shortKey = (did) => (typeof did === 'string' ? did.slice(-8) : '???
 /** @param {unknown} size */
 export const kbLabel = (size) => {
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null;
+  if (size >= 1_000_000) return `${(size / 1_000_000).toFixed(1)} MB`;
   return `${Math.max(size > 0 ? 1 : 0, Math.round(size / 1000))} KB`;
 };
 /** @param {unknown} size */
@@ -132,6 +116,17 @@ export const wasmLabel = (includesWasm) => includesWasm === true ? 'Includes Web
 export const peerCountLabel = (n) => `Connected to ${n} ${n === 1 ? 'person' : 'people'}`;
 /** @param {number} n */
 export const appCountLabel = (n) => `${n} ${n === 1 ? 'app' : 'apps'} shared`;
+/**
+ * The status line of a network-on root. The browser shell shows one only when
+ * the user must act or wait: null while people are connected. Plain Chrome
+ * keeps the line with its counts.
+ * @param {{browser:boolean, offline:boolean, connected:boolean}} state
+ * @returns {'offline'|'looking'|'counts'|null}
+ */
+export const statusLine = ({ browser, offline, connected }) => offline ? 'offline'
+  : !browser ? 'counts' : connected ? null : 'looking';
+/** What a search found, for a screen reader. @param {number} n */
+export const resultCountLabel = (n) => `${n} ${n === 1 ? 'result' : 'results'}`;
 
 /**
  * The lease decides first: 'starting' is still looking, any other inactive
@@ -154,15 +149,13 @@ export const networkState = (ready, info) => {
 };
 
 /**
- * @param {{enabled:boolean, net:NetworkState|null, heardCount:number, loading:boolean, failed:boolean, included:boolean}} input
+ * @param {{enabled:boolean, net:NetworkState|null, heardCount:number, loading:boolean, failed:boolean}} input
  * @returns {RootView}
  */
-export const rootView = ({ enabled, net, heardCount, loading, failed, included }) => {
+export const rootView = ({ enabled, net, heardCount, loading, failed }) => {
   if (!enabled) return 'start';
   if (net?.kind === 'offline') return 'offline';
-  // why included: the Comes with peerd pill lists apps that come with peerd,
-  // so it needs no peer and no heard app.
-  if (heardCount > 0 || included) return 'grid';
+  if (heardCount > 0) return 'grid';
   // why: "No shared apps yet" is a claim. Make it only after a good read.
   return net?.kind === 'connected' && !loading && !failed ? 'empty' : 'looking';
 };
@@ -170,7 +163,7 @@ export const rootView = ({ enabled, net, heardCount, loading, failed, included }
 /**
  * The Library line on the root and the app page. Until one catalog read
  * lands, an installed app looks new, so Install stays off. The offline root
- * offers neither Install nor Surprise me, so its lines name what it shows.
+ * offers no Install, so its lines name what it shows.
  * why "Try again in a moment": the poll reads the Library again, and so does
  * a manual refresh. why "peerd tries again by itself" offline: that root has
  * no Refresh, and its one Try again starts the peer network, not a read.
@@ -180,11 +173,11 @@ export const rootView = ({ enabled, net, heardCount, loading, failed, included }
 export const libraryStatus = ({ ready, failed, offline = false }) => {
   if (!failed) return ready ? null : 'Checking your Library…';
   if (offline) {
-    return ready ? 'peerd could not refresh your Library. This list may be out of date. peerd tries again by itself.'
-      : 'peerd could not read your Library. peerd tries again by itself.';
+    return ready ? 'Peerd could not refresh your Library. This list may be out of date. Peerd tries again by itself.'
+      : 'Peerd could not read your Library. Peerd tries again by itself.';
   }
-  return ready ? 'peerd could not refresh your Library. Surprise me stays off until peerd can read it. Try again in a moment.'
-    : 'peerd could not read your Library. Install stays off until peerd can read it. Try again in a moment.';
+  return ready ? 'Peerd could not refresh your Library. This list may be out of date. Try again in a moment.'
+    : 'Peerd could not read your Library. Install stays off until Peerd can read it. Try again in a moment.';
 };
 
 /**
@@ -203,20 +196,7 @@ export const emptyBrowse = ({ pill, searching }) => {
       text: 'People you know are makers you added a name for. To add one, open an app and select who made it. '
         + 'Then open the menu on their page and choose Add a name.' };
   }
-  return { title: 'No matching apps', text: 'Try other words.' };
-};
-
-/**
- * Why Surprise me opened no page. A pill or a search can hide apps, so while
- * one is on, the line says to show all apps. why not "filters": the screen
- * never uses that word.
- * @param {{filtered:boolean, allInLibrary:boolean, recentMisses?:boolean}} grid
- * @returns {string}
- */
-export const noSuggestionNote = ({ filtered, allInLibrary, recentMisses = false }) => {
-  if (recentMisses) return 'No new suggestions right now. Recent attempts found no sharing peers. You can open an app to retry, or try Surprise me again shortly.';
-  if (filtered) return 'No new suggestions here. Show all apps, then try again.';
-  return allInLibrary ? 'No new suggestions. Every app here is already in your Library.' : 'No new suggestions.';
+  return { title: 'No matching apps', text: 'Try another name, person or activity.' };
 };
 
 /**
@@ -249,14 +229,14 @@ export const updateOffer = ({ installed, updatable, mine, incompatible }) => {
 // and a retry would send an update of the version the Library already holds.
 /**
  * First match wins. In-flight tiles carry text and no button; failed and
- * unknown tiles say "Look at it" because the app page carries that state.
+ * unknown tiles say "See app" because the app page carries that state.
  * @param {{incompatible:boolean, busy?:string, uncertain:boolean, installed:boolean, sameVersion:boolean, updatable:boolean, mine:boolean}} card
  * @returns {{kind:'status', text:string}|{kind:'update'|'open'|'review'}}
  */
 export const tileAction = (card) => {
   const { incompatible, busy, uncertain, installed, sameVersion } = card;
   if (incompatible && (!installed || sameVersion)) return { kind: 'status', text: 'This browser cannot run it' };
-  if (busy === 'installing') return { kind: 'status', text: 'Installing…' };
+  if (busy === 'installing') return { kind: 'status', text: 'Adding…' };
   if (busy === 'updating') return { kind: 'status', text: 'Updating…' };
   if (uncertain || (isFailure(busy) && !(installed && sameVersion))) return { kind: 'review' };
   if (updateOffer(card) === 'update') return { kind: 'update' };
@@ -280,10 +260,10 @@ export const pageState = ({ incompatible, conflict, busy, uncertain, installed, 
 
 const STEPS = Object.freeze([
   { title: 'Look at it', sub: 'You are here' },
-  { title: 'Install', sub: 'peerd checks every file, then adds the app to your Library' },
+  { title: 'Add', sub: 'Peerd checks every file, then adds the app to your Library' },
   { title: 'Open', sub: 'It opens in its own tab' },
 ]);
-const UPDATE_STEP = Object.freeze({ title: 'Update', sub: 'peerd checks every file, then updates the app in your Library' });
+const UPDATE_STEP = Object.freeze({ title: 'Update', sub: 'Peerd checks every file, then updates the app in your Library' });
 /** @type {Record<InstallState, StepState[]>} */
 const STEP_STATES = {
   review: ['current', 'pending', 'pending'],
@@ -302,11 +282,37 @@ export const installSteps = (state, action = 'install') => STEPS.map((step, i) =
   return { title, sub: stepState === 'done' ? null : sub, state: stepState };
 });
 
+// why hidden before the install in the browser shell: the page then shows
+// only the action. The steps are progress, so they show while an install or
+// update runs, fails or is not confirmed.
+// why none for the user's own installed app: they made it, so it never went
+// through the steps.
+/** @param {{browser:boolean, state:InstallState|'cant-run'|'conflict', mine:boolean}} page */
+export const stepsShown = ({ browser, state, mine }) => !(mine && state === 'installed')
+  && (!browser || state === 'installing' || state === 'failed' || state === 'unknown');
+
+/**
+ * The stats line of the app page: the count, then the size. No count part
+ * when the count is not known.
+ * @param {{count?:number|null, size?:string|null}} stats
+ * @returns {string|null}
+ */
+export const statsLine = ({ count, size }) => {
+  const people = count == null ? null : count ? `${count} ${count === 1 ? 'person' : 'people'} sharing` : 'Nobody sharing now';
+  return [people, size].filter(Boolean).join(' · ') || null;
+};
+
+export const SHARING_NOTE = 'People can get a copy from you after you add this app.';
+// why two lines: "below" must name a list that is on the page.
+/** @param {boolean} otherShared Compare versions shows another version that people share */
+export const nobodyNote = (otherShared) => otherShared ? 'No one is sharing this version now. Try another below.'
+  : 'You can add it when someone who has it is online.';
+
 /** @type {ReadonlyArray<[keyof Declared, string]>} */
 const SAYS = Object.freeze([
   ['dweb', 'Uses the peer network'],
-  ['instructions', 'Comes with instructions for peerd'],
-  ['observeAct', 'Lets peerd see and use it'],
+  ['instructions', 'Comes with instructions for Peerd'],
+  ['observeAct', 'Lets Peerd see and use it'],
 ]);
 
 /**
@@ -342,15 +348,15 @@ export const verifiedDeclared = (value, version) => {
 export const saysIt = ({ declared, checked, action = 'install', changed = null }) => {
   if (!checked) {
     return { kind: 'unknown', chips: [], note: null,
-      line: `Not known yet. peerd reads this from the app itself when it checks it. Paste its link or ${action} it, and peerd checks every file first.` };
+      line: `Not known yet. Peerd reads this from the app itself when it checks it. Paste its link or ${action} it, and Peerd checks every file first.` };
   }
   if (!declared || (checked !== 'link' && changed !== false)) return null;
   const chips = SAYS.filter(([key]) => declared[key]).map(([key, text]) => ({ text, strong: key === 'observeAct' }));
-  const note = `From the app’s own files, checked when peerd ${checked === 'link' ? 'looked at it'
+  const note = `From the app’s own files, checked when Peerd ${checked === 'link' ? 'looked at it'
     : checked === 'updated' ? 'updated it' : 'installed it'}.`;
   return chips.length
     ? { kind: 'checked', chips, line: null, note }
-    : { kind: 'nothing', chips, line: 'It does not use the peer network and has no instructions for peerd.', note };
+    : { kind: 'nothing', chips, line: 'It does not use the peer network and has no instructions for Peerd.', note };
 };
 
 /**
@@ -360,7 +366,6 @@ export const saysIt = ({ declared, checked, action = 'install', changed = null }
  * @param {{updatable:(app:T)=>boolean, pending:(app:T)=>boolean, contacts:ReadonlyMap<string,string>}} facts
  */
 export const pillFilter = (apps, pill, { updatable, pending, contacts }) => {
-  if (pill === 'included') return [];
   if (pill === 'all') return apps;
   return apps.filter(app => pending(app) || (pill === 'updates' ? updatable(app)
     : typeof app.publisher === 'string' && contacts.has(app.publisher)));
@@ -422,6 +427,22 @@ export const keptCards = (cache, latest, keep) => {
 export const descriptionLine = (description) => typeof description !== 'string' ? null
   : description ? { text: description, missing: false } : { text: 'No description from the maker.', missing: true };
 
+// why: Only show a local image for the exact copy. Never load an image from a peer URL.
+/** @param {ReadonlyArray<CatalogRecord>} records */
+export const libraryPreviews = records => {
+  /** @type {Map<string, string>} */ const images = new Map();
+  for (const { thumbnail, dweb } of records) {
+    if (typeof dweb?.uri === 'string' && typeof thumbnail === 'string'
+        && /^data:image\/(png|webp|jpeg);base64,[a-z0-9+/]+=*$/i.test(thumbnail)) images.set(dweb.uri, thumbnail);
+  }
+  /** @param {DwebApp} app */
+  return app => app.publisher && app.version_id && app.uri === `peerd://${app.publisher}/${app.version_id}`
+    ? images.get(app.uri) : undefined;
+};
+
+/** @param {CatalogRecord} app */
+export const builtIn = app => !!(app.starterKey || app.dweb?.seed);
+
 /**
  * Library records that came from peers, for the offline grid. The catalog
  * carries no description or size, so a card heard earlier this visit fills
@@ -433,7 +454,7 @@ export const descriptionLine = (description) => typeof description !== 'string' 
  */
 export const libraryPeerApps = (records, heard) => records.flatMap(record => {
   const dweb = record?.dweb;
-  if (typeof record?.id !== 'string' || typeof dweb?.uri !== 'string') return [];
+  if (typeof record?.id !== 'string' || builtIn(record) || typeof dweb?.uri !== 'string') return [];
   const latest = typeof dweb.dwapp_id === 'string' ? heard.get(dweb.dwapp_id) : undefined;
   const card = typeof dweb.version_id === 'string' && latest?.version_id === dweb.version_id ? latest : undefined;
   return [{
@@ -447,19 +468,6 @@ export const libraryPeerApps = (records, heard) => records.flatMap(record => {
   }];
 });
 
-/**
- * The search over the apps that come with peerd, by the words of the query
- * (see searchWords).
- * @template {{name?:string, description?:string}} T
- * @param {T[]} items @param {string} query
- */
-export const matchQuery = (items, query) => {
-  const words = searchWords(query);
-  return words.length ? items.filter(item => matchesWords(`${item.name ?? ''} ${item.description ?? ''}`, words)) : items;
-};
-
-// why a copy of the seed's own name: Home draws the tile before it loads the
-// dweb module.
 export const COMMONS_NAME = 'Chat rooms';
 // The names that Chat rooms had before. A Library copy from that time still
 // has one. peerd gave that name, not the user, so Discover shows the new one.
@@ -481,7 +489,7 @@ export const libraryName = (record) => {
 const addedAt = (record) => typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : null;
 
 /**
- * The "Your apps" row: the apps the Library holds, the most recently added
+ * The "Your apps" row lists Library apps except packaged copies, newest
  * first. A record with no time keeps its Library place after the dated ones.
  * `total` counts every app, so the row can link to the rest.
  * @param {ReadonlyArray<CatalogRecord>} records the 'apps/list' apps
@@ -490,21 +498,96 @@ const addedAt = (record) => typeof record.createdAt === 'number' && Number.isFin
  */
 export const yourApps = (records, max) => {
   /** @type {{record:CatalogRecord, id:string, at:number|null}[]} */
-  const rows = records.flatMap(record => typeof record?.id === 'string' && record.id
+  const rows = records.flatMap(record => typeof record?.id === 'string' && record.id && !builtIn(record)
     ? [{ record, id: record.id, at: addedAt(record) }] : []);
   // why no tie-break: the sort is stable, so ties and records with no time keep their Library order.
   rows.sort((a, b) => (a.at === null || b.at === null ? Number(a.at === null) - Number(b.at === null) : b.at - a.at));
   return {
     total: rows.length,
-    apps: rows.slice(0, max).map(({ record, id }) => {
-      const dweb = record.dweb;
-      // why this key: the tone matches the app's tile, which keys Commons by
-      // its seed and a peer app by its dwapp_id.
-      const key = [dweb?.seed, dweb?.dwapp_id, dweb?.uri].find(value => typeof value === 'string' && value);
-      return {
-        id, name: libraryName(record) || 'Unnamed app',
-        toneKey: typeof key === 'string' ? key : id,
-      };
-    }),
+    apps: rows.slice(0, max).map(({ record, id }) => ({ id, name: libraryName(record) || 'Unnamed app' })),
   };
 };
+
+/**
+ * The no-picture rule: a section draws picture areas only when one of its
+ * apps has a picture on this computer. Without one, every card is compact.
+ * @template T
+ * @param {ReadonlyArray<{art?:T|null}>} items the cards of one section
+ * @param {(art:T|null|undefined) => boolean} hasPicture
+ */
+export const sectionHasPictures = (items, hasPicture) => items.some(item => hasPicture(item.art));
+
+/** @type {Readonly<Record<Exclude<Pill, 'all'>, string>>} */
+export const PILL_TITLES = Object.freeze({ contacts: 'From people you know', updates: 'Updates' });
+export const CONTACTS_SHOWN = 4;
+
+/**
+ * Search separates Library apps from other shared apps.
+ * @template A
+ * @param {{pill:Pill, searching:boolean, offline:boolean, apps:A[],
+ *   known:(app:A)=>boolean, inLibrary:(app:A)=>boolean}} input
+ * @returns {{id:'library'|'shared'|'contacts'|'all'|'pill', title:string|null, apps:A[], seeAll:boolean}[]}
+ */
+export const browseSections = ({ pill, searching, offline, apps, known, inLibrary }) => {
+  /** @param {'library'|'shared'|'contacts'|'all'|'pill'} id @param {string|null} title @param {A[]} list @param {boolean} [seeAll] */
+  const shared = (id, title, list, seeAll = false) => ({ id, title, apps: list, seeAll });
+  const people = apps.filter(known);
+  const sections = searching ? [
+    shared('library', 'In your Library', apps.filter(inLibrary)),
+    shared('shared', 'Shared by people', apps.filter(app => !inLibrary(app))),
+  ] : pill !== 'all' ? [shared('pill', PILL_TITLES[pill], apps)]
+    : offline ? [shared('all', null, apps)]
+      : [shared('contacts', PILL_TITLES.contacts, people.slice(0, CONTACTS_SHOWN), people.length > CONTACTS_SHOWN),
+        shared('all', 'More shared apps', apps)];
+  return sections.filter(section => section.apps.length > 0);
+};
+
+/**
+ * The featured app and what "Show me another" does. Only an app with a
+ * picture on this computer can be featured. `turn` counts the clicks, so the
+ * next click shows the next app and the last one returns to the first.
+ * @template A
+ * @param {A[]} pictured the shown apps that have a picture, in grid order
+ * @param {number} turn
+ * @returns {{app:A, another:boolean}|null}
+ */
+export const featuredPick = (pictured, turn) => pictured.length
+  ? { app: pictured[turn % pictured.length], another: pictured.length > 1 } : null;
+
+/**
+ * The tab title of an app page: the app, then its maker. Only the app when
+ * no maker name is known: a short key is no name.
+ * @param {string} name @param {string|null} [maker]
+ */
+export const pageTitle = (name, maker) => maker ? `${name} \u00b7 ${maker}` : name;
+
+/** @typedef {'root'|'app'|'maker'|'link'} DiscoverPage */
+const ID_PAGES = Object.freeze(['app', 'maker']);
+
+/**
+ * The Discover page that a route tail names: '' is the root, 'app/<dwapp_id>',
+ * and 'maker/<did>' name one page each, and 'link' is the page
+ * of a shared link. The link is never in the tail. A tail that names nothing
+ * is the root.
+ * @param {unknown} tail
+ * @returns {{page:DiscoverPage, id:string}}
+ */
+export const parseDiscoverRoute = (tail) => {
+  const text = typeof tail === 'string' ? tail : '';
+  if (text === 'link') return { page: 'link', id: '' };
+  const cut = text.indexOf('/');
+  const page = /** @type {DiscoverPage} */ (text.slice(0, cut));
+  const rest = text.slice(cut + 1);
+  if (cut === -1 || !ID_PAGES.includes(page) || !rest || rest.includes('/')) return { page: 'root', id: '' };
+  try {
+    const id = decodeURIComponent(rest);
+    return id ? { page, id } : { page: 'root', id: '' };
+  } catch { return { page: 'root', id: '' }; }
+};
+
+/**
+ * The route tail of a Discover page, the reverse of parseDiscoverRoute.
+ * @param {{page:DiscoverPage, id?:string}} route
+ */
+export const discoverTail = ({ page, id = '' }) => page === 'link' ? 'link'
+  : ID_PAGES.includes(page) && id ? `${page}/${encodeURIComponent(id)}` : '';

@@ -110,7 +110,7 @@ describe('checkStores', () => {
     expect(memory?.mode).toBe('read-only');
     expect(memory?.versionClass).toBe('newer');
     expect(memory?.diagnosticId).toBe(`store-memory-newer-v${supported + 4}`);
-    expect(memory?.reason).toContain('newer than this peerd supports');
+    expect(memory?.reason).toContain('newer than this Peerd supports');
     // Independent versions (§11.1): the skew is memory's alone.
     expect(result.stores.find((s) => s.store === 'sessions')?.mode).toBe('read-write');
   });

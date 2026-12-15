@@ -132,13 +132,18 @@ describe('base network — the always-on lobby + sub-protocols', () => {
     await tick(60);
     const heard: Record<string, any[]> = {};
     peers.forEach((p, i) => { heard[i] = []; p.base.onDwappAnnounce((a: any) => heard[i].push(a)); });
+    const based_on = { publisher: peers[2].identity.did, dwapp_id: 'a'.repeat(64), version_id: 'v0' };
     const { dwapp_id } = await peers[0].base.publishMeta({
+      based_on, changes: 'Adds shortcuts.',
       slug: 'commons', name: 'commons', head: { version_id: 'v1', content_addr: 'peerd://pub/h', size: 1 },
     });
     await waitFor(() => [1, 2, 3].every((i) => heard[i]
       .some((a) => a.dwapp_id === dwapp_id)));
     for (let i = 1; i < 4; i++) expect(heard[i].some((a) => a.dwapp_id === dwapp_id)).toBe(true);
     expect((await peers[1].base.findDwapp(dwapp_id))?.value.name).toBe('commons');
+    expect(peers[1].base.heardDwapps()).toContainEqual(expect.objectContaining({
+      dwapp_id, based_on, changes: 'Adds shortcuts.',
+    }));
     for (const p of peers) p.base.close();
   });
 
@@ -184,6 +189,36 @@ describe('base network — the always-on lobby + sub-protocols', () => {
   });
 });
 
+
+test('Discover counts known online seeders for the exact version', async () => {
+  const blocked = new Set<string>();
+  const publisher = await spawn('publisher');
+  const seeder = await spawn('seeder');
+  const reader = await spawn('reader', { userBlocked: (did: string) => blocked.has(did) });
+  try {
+    await link(publisher, reader);
+    await link(seeder, reader);
+    const app = await publisher.base.publishApp({ name: 'Shared app', entry: 'index.html', files: { 'index.html': 'first version' } });
+    const other = await publisher.base.publishApp({ name: 'Shared app', entry: 'index.html', files: { 'index.html': 'second version' } });
+    const content = await publisher.base.fetchApp(app.uri);
+    await seeder.base.seedApp(content);
+    await publisher.base.announceProvider(app.uri);
+    await publisher.base.announceProvider(other.uri);
+    await seeder.base.announceProvider(app.uri);
+    expect(await reader.base.knownSeederCounts([app, other])).toEqual([2, 1]);
+    expect(await reader.base.knownSeederCounts([app, { uri: 'invalid' }])).toEqual([2, null]);
+    expect(await seeder.base.knownSeederCounts([app, other])).toEqual([1, 0]);
+    blocked.add(seeder.identity.did);
+    expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+    blocked.clear();
+    reader.mesh.removeLink(seeder.identity.did);
+    expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+    await seeder.base.unshareApp({ publisher: publisher.identity.did, hash: app.hash });
+    expect(await seeder.base.knownSeederCounts([app])).toEqual([0]);
+  } finally {
+    for (const peer of [publisher, seeder, reader]) peer.base.close();
+  }
+});
 
 describe('provider reachability and leases', () => {
   test('an unlinked newcomer fetches from a surviving seeder across publisher lease expiry', async () => {
@@ -387,7 +422,7 @@ test('publication classifies exact snapshot bytes and reseeding preserves immuta
     expect(first.includesWasm).toBe(true);
     const signed = await p.base.publishMeta({slug:'classification',name:'Module App',seq:1,
       head:publishedAppHead({...first,size:first.packedBytes})});
-    expect(signed.card.value.head).toMatchObject({version_id:first.hash,includes_wasm:true});
+    expect(signed.card.value.head).toMatchObject({version_id:first.hash,includes_wasm:true,created:123});
     expect(p.base.heardDwapps()[0]?.head.includes_wasm).toBe(true);
     const reseed = await p.base.publishApp({...options, expectedHash:first.hash});
     expect(reseed.hash).toBe(first.hash); expect(reseed.includesWasm).toBe(true);

@@ -22,7 +22,8 @@
 
 export const CONSENT_ARM_DELAY_MS = 1000;
 
-// A minimal monochrome consent bar follows the project color rule.
+// why classes: index.html styles the bar (.app-consent) with the page tokens,
+// so it follows the color scheme. The approve button is the one primary action.
 /**
  * @param {{ appName: string, detail: string, kind?: string, approveLabel?: string }} request
  * @param {{ armDelayMs?: number, inert?: HTMLElement }} [opts]
@@ -33,22 +34,17 @@ export const showConsentBar = ({ appName, detail, kind, approveLabel }, { armDel
   const bar = document.createElement('div');
   bar.setAttribute('role', 'alertdialog');
   bar.setAttribute('aria-modal', 'true');
-  bar.style.cssText = [
-    'position:fixed', 'top:0', 'left:0', 'right:0', 'z-index:50',
-    'display:flex', 'gap:12px', 'align-items:center', 'justify-content:center',
-    'padding:10px 16px', 'background:#111', 'color:#eee',
-    'font:13px/1.4 -apple-system, system-ui, sans-serif',
-    'border-bottom:1px solid #333',
-  ].join(';');
+  bar.className = 'app-consent';
   const text = document.createElement('span');
   text.id = `app-confirm-${Date.now()}`;
   bar.setAttribute('aria-labelledby', text.id);
   text.textContent = `“${appName}” wants to ${detail}${/[.?!]$/.test(detail) ? '' : '.'}`;
-  /** @param {string} label @param {boolean} val @param {boolean} solid */
-  const mkBtn = (label, val, solid) => {
+  /** @param {string} label @param {boolean} val */
+  const mkBtn = (label, val) => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = label;
-    b.style.cssText = `min-height:44px;padding:8px 16px;border:1px solid #555;border-radius:4px;cursor:pointer;background:${solid ? '#eee' : 'transparent'};color:${solid ? '#111' : '#eee'};font:inherit`;
+    b.className = val ? 'primary' : 'secondary';
     // why lift inert first: focus() on an inert element is a no-op.
     b.addEventListener('click', (event) => {
       // why: repeated clicks can continue past the arming delay.
@@ -58,8 +54,8 @@ export const showConsentBar = ({ appName, detail, kind, approveLabel }, { armDel
     return b;
   };
   const actionLabel = approveLabel ?? (kind === 'join' ? 'Join room' : kind === 'install' ? 'Install app' : 'Allow');
-  const allow = mkBtn(actionLabel, true, true);
-  const deny = mkBtn('Deny', false, false);
+  const allow = mkBtn(actionLabel, true);
+  const deny = mkBtn('Deny', false);
   // A disabled button drops real clicks, synthetic click() and Enter alike.
   allow.disabled = true;
   setTimeout(() => { allow.disabled = false; }, armDelayMs);

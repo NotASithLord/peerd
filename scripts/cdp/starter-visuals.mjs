@@ -20,13 +20,15 @@ import { evalIn, waitFor, openExtPage, openWidePage } from './e2e-harness.mjs';
 // Chat rooms). The probe reads the tree's starter catalog. `polish`: fixture
 // frames of the second plain-words and trust pass (an update that finished,
 // the user's own app offline or out of the Library, a changed copy on a
-// share-link page, Chat rooms added under a former name), and the checks of
-// what that pass changed on screens an older tree draws too.
+// share-link page), and the checks of
+// what that pass changed on screens an older tree draws too. `short`: the
+// starter descriptions without "all on your device". `coop`: the Co-op 06
+// Discover. The probe is its stylesheet.
 export const discoverSurface = () => {
   if (process.env.PEERD_VISUAL_BASE_RENDER !== '1') {
     return {
-      base: false, flow: true, phase2: true, says: true, blocks: true, mine: true, added: true, changed: true, plain: true, lines: true,
-      names: true, polish: true, tree: null,
+      base: false, versions: true, flow: true, phase2: true, says: true, blocks: true, mine: true, added: true, changed: true, plain: true, lines: true,
+      names: true, polish: true, short: true, coop: true, tree: null,
     };
   }
   const tree = process.argv.find(arg => arg.startsWith('--extension='))?.slice('--extension='.length);
@@ -40,14 +42,16 @@ export const discoverSurface = () => {
   /** @param {string} name @param {string} frame */
   const fixtureHas = (name, frame) => fixtureSources[name].includes(`'${frame}'`);
   const catalog = join(tree, 'shared/starter-catalog.js');
+  const catalogSource = existsSync(catalog) ? readFileSync(catalog, 'utf8') : '';
   return {
-    base: true, flow, phase2: source.includes('export const shareDialog'), says: source.includes('export const saysItSection'),
+    base: true, versions: source.includes('export const versionTable'), flow, phase2: source.includes('export const shareDialog'), says: source.includes('export const saysItSection'),
     blocks: source.includes('export const blockDialog'), mine: source.includes('You made this app.'),
     added: starters.includes("=== 'added'"),
     changed: source.includes('It changed on this device after you installed it.'), plain: source.includes('This is you.'),
     lines: fixtureHas('explore.js', 'share-copied') && fixtureHas('contacts.js', 'unblock-failed'),
-    names: existsSync(catalog) && readFileSync(catalog, 'utf8').includes("name: 'Tables and charts'"),
-    polish: fixtureHas('explore.js', 'update-done'), tree,
+    names: catalogSource.includes("name: 'Tables and charts'"),
+    polish: fixtureHas('explore.js', 'update-done'), short: catalogSource.includes("description: 'Turn a few numbers into a chart.'"),
+    coop: existsSync(join(tree, 'shared/coop.css')), tree,
   };
 };
 
@@ -58,9 +62,20 @@ const has = text => `document.body.textContent.includes(${JSON.stringify(text)})
 // why the tree's own words: changed screens also render on the merge-base
 // tree, in its words, and a check that took either would not prove the new ones.
 const PHASE2 = discoverSurface().phase2;
+const SHORT = discoverSurface().short;
+const STARTER_SAYS = {
+  'wasm-image': SHORT ? 'Make a picture gray or black and white.' : 'Make a picture gray, or black and white, all on your device.',
+};
 const NAMES = discoverSurface().names;
+const VERSIONS = discoverSurface().versions;
+const ADD_LABEL = VERSIONS ? 'Add to Library' : 'Install and share';
+const COOP = discoverSurface().coop;
 const byTree = (now, before) => has(PHASE2 ? now : before);
-const cards = n => `document.querySelectorAll('.disc-card').length === ${n}`;
+// why by tree: the Co-op 06 dialogs are native <dialog> elements and say "Peerd".
+const SHARE_DIALOG = COOP ? 'dialog.disc-share-dialog[open]' : '.disc-share[role="dialog"]';
+export const PRODUCT = COOP ? 'Peerd' : 'peerd';
+const SHARED_CARD = discoverSurface().base ? '.disc-card:not([data-key="commons"]):not([data-key^="starter:"])' : '.disc-card';
+const cards = n => `document.querySelectorAll('${SHARED_CARD}').length === ${n}`;
 const focused = selector => `!!document.activeElement?.matches(${JSON.stringify(selector)})`;
 const panelButtons = labels => `JSON.stringify([...document.querySelectorAll('.disc-panel button')]
   .map(button => button.textContent.trim())) === ${JSON.stringify(JSON.stringify(labels))}`;
@@ -86,7 +101,7 @@ const COPY_AGAIN = `(async () => {
 
 // [mode, ready on the one-flow Discover, ready on an older tree]
 const KEPT_READY = {
-  home: [byTree('Try an app that comes with peerd', 'Try an included app'), has('Add and open Commons')],
+  home: [COOP ? has('See apps other people share') : byTree(`Try an app that comes with ${PRODUCT}`, 'Try an included app'), has('Add and open Commons')],
   review: [byTree('Add to Library', 'Apply: add local copy'), has('Apply: add local copy')],
   empty: [byTree('Looking for people who share apps…', 'Apps show up as peers share them'), has('No peer Apps discovered yet')],
 };
@@ -99,7 +114,7 @@ const surpriseOpensPage = async (page, rec) => {
   if (!available) throw new Error('Surprise me control did not render');
   await clickSync(page, 'button', 'Surprise me');
   const opened = await waitFor(() => evalIn(page, `${focused('.disc-back')}
-    && [...document.querySelectorAll('.disc-page .disc-panel button')].some(button => button.textContent === 'Install and share')`),
+    && [...document.querySelectorAll('.disc-page .disc-panel button')].some(button => button.textContent === '${ADD_LABEL}')`),
   { budgetMs: 4000, pollMs: 50 });
   rec.check('Surprise me opens an app page without installing it', !!opened
     && await evalIn(page, `window.__exploreFixtureCalls.every(type => ${JSON.stringify(READS)}.includes(type))`));
@@ -160,14 +175,14 @@ const keptState = (mode, narrow) => ({
       rec.check('discovery surface fits narrow and wide viewport', await evalIn(page,`document.documentElement.scrollWidth <= innerWidth`));
       if (mode === 'home' || mode === 'review') rec.check('starter review has no install, run or network grant',await evalIn(page,`window.__starterFixtureCalls.every(type=>['apps/list','import/inspect'].includes(type))`));
       if (mode === 'home' && surface.flow) rec.check('network-off Discover sends no message', await evalIn(page, `window.__starterFixtureCalls.length === 0`));
-      // The apps that come with peerd go by their plain names.
-      if (mode === 'home' && NAMES) rec.check('the start row names Tables and charts in plain words', await evalIn(page,
-        `${has('Add the Tables and charts app to your Library, then open it from there.')} && ${has('Try Tables and charts')}`));
+      if (mode === 'home' && !surface.base) rec.check('Discover offers the network and shared links only', await evalIn(page,
+        `document.querySelectorAll('.disc-start-row').length === 2 && ${has('Open an app a friend sent you')}
+          && !/Made by Peerd|Tables and charts|Desaturator|Chat rooms/i.test(document.body.textContent)`));
       if (mode === 'review' && NAMES) rec.check('the page names Desaturator', await evalIn(page,
         `document.querySelector('.starter-review h3')?.textContent === 'Desaturator'`));
       // why the line under the name: "Desaturator" alone does not say what the app does.
       if (mode === 'review' && surface.polish) rec.check('the page says what the app does', await evalIn(page,
-        `document.querySelector('.starter-review h3 + p')?.textContent === 'Make a picture gray, or black and white, all on your device.'`));
+        `document.querySelector('.starter-review h3 + p')?.textContent === ${JSON.stringify(STARTER_SAYS['wasm-image'])}`));
       await rec.visualPage(`discovery-${mode}${narrow ? '-narrow' : ''}`,page);
     } finally { try { page.close(); } catch {} }
   },
@@ -187,6 +202,8 @@ const keptState = (mode, narrow) => ({
 // it; `again`: a script that draws a line that goes away by itself once more
 // before each shot.
 const FLOW_FRAMES = [
+  ['versions', 'versions', `!!document.querySelector('.disc-list .disc-child') && ${has('5 in Ana’s version')}`, [], { versions: true }],
+  ['nobody', 'nobody', `${has('No one is sharing this version now.')} && ${has('Try to add it')} && ${has('This one')}`, [], { versions: true }],
   ['share-link', 'share-off', `${byTree('Turn on the peer network first.', 'Join the peer network first.')}
     && document.querySelector('.disc-start-form input')?.value.startsWith('dwapp://')
     && document.querySelector('.disc-start-form button')?.disabled === true`, []],
@@ -199,28 +216,31 @@ const FLOW_FRAMES = [
   // why not the empty line: it claims what the Library holds, so it waits for a good read.
   ['offline-reading', 'offline-reading', `${has('Peer network is offline')} && ${has('Checking your Library…')}
     && !${has('You can still open the apps')} && !${has('Apps you install from peers')}`, []],
-  ['offline-failed', 'offline-failed', `${has('Peer network is offline')} && ${byTree('peerd could not read your Library.', 'Could not read your Library.')}
+  ['offline-failed', 'offline-failed', `${has('Peer network is offline')} && ${byTree(`${PRODUCT} could not read your Library.`, 'Could not read your Library.')}
     && !${has('You can still open the apps')} && !${has('Apps you install from peers')}`, []],
-  ['installing', 'installing', has('You can leave this page. The install keeps going.'), ['dweb/base/install']],
+  ['installing', 'installing', has('You can leave this page.'), ['dweb/base/install']],
   // why the status line: focus never lands on Open, which runs the app.
   ['installed', 'installed', `${focused('.disc-panel .disc-installed')} && ${byTree('is now in your Library.', 'In your Library.')}`,
-    ['dweb/base/install'], { narrow: true, newCheck: ['each done step says it is done in words, not only with its check', `(() => {
+    // why two checks: the Co-op 06 app page has no step list; its line says "Added." in words.
+    ['dweb/base/install'], { narrow: true, newCheck: COOP ? ['the line says the app was added, and the page has no step list',
+      `!document.querySelector('.disc-steps') && document.querySelector('.disc-panel .disc-installed strong')?.textContent === 'Added.'`]
+      : ['each done step says it is done in words, not only with its check', `(() => {
       const done = [...document.querySelectorAll('.disc-step.is-done')];
       return done.length === 2 && done.every(step => step.textContent.startsWith('Done: '))
-        && document.querySelector('.disc-steps')?.getAttribute('aria-label') === 'Install steps';
+        && document.querySelector('.disc-steps')?.getAttribute('aria-label') === '${VERSIONS ? 'Add steps' : 'Install steps'}';
     })()`] }],
   ['open-unknown', 'open-unknown', `[...document.querySelectorAll('.disc-panel [role="status"]')]
-    .some(line => line.textContent === ${JSON.stringify(PHASE2 ? 'peerd is not sure the app opened. Check your tabs.'
+    .some(line => line.textContent === ${JSON.stringify(PHASE2 ? `${PRODUCT} is not sure the app opened. Check your tabs.`
     : 'peerd could not confirm whether the app opened. Check your tabs.')} && !line.classList.contains('error'))`,
   ['dweb/base/install', 'apps/open']],
-  ['install-failed', 'failed', byTree('peerd could not install Field notes.', 'peerd could not install this app. Try again.'), ['dweb/base/install']],
-  ['install-unknown', 'unknown', byTree('peerd is not sure the install finished.', 'peerd could not confirm whether the install finished.'),
+  ['install-failed', 'failed', byTree(`${PRODUCT} could not install Field notes.`, 'peerd could not install this app. Try again.'), ['dweb/base/install']],
+  ['install-unknown', 'unknown', byTree(`${PRODUCT} is not sure the install finished.`, 'peerd could not confirm whether the install finished.'),
     ['dweb/base/install']],
   ['update-conflict', 'conflict', byTree('Changed on this device', 'Locally modified'), ['dweb/base/update-app']],
   // why Open too: the installed version still runs after a failed or unconfirmed update.
-  ['update-failed', 'update-failed', `${byTree('peerd could not update Field notes.', 'peerd could not update this app. Try again.')}
+  ['update-failed', 'update-failed', `${byTree(`${PRODUCT} could not update Field notes.`, 'peerd could not update this app. Try again.')}
     && ${panelButtons(['Try again', 'Open'])}`, ['dweb/base/update-app'], { narrow: true }],
-  ['update-unknown', 'update-unknown', PHASE2 ? `${has('peerd is not sure the update finished.')} && ${panelButtons(['Check again', 'Open'])}`
+  ['update-unknown', 'update-unknown', PHASE2 ? `${has(`${PRODUCT} is not sure the update finished.`)} && ${panelButtons(['Check again', 'Open'])}`
     : `${has('peerd could not confirm whether the update finished.')} && ${panelButtons(['Refresh', 'Open'])}`, ['dweb/base/update-app']],
   ['update-ready', 'update', `${focused('.disc-back')} && ${has('Update ready')}`, []],
   ['update-cant-run', 'update-cant-run', `${focused('.disc-back')}
@@ -231,14 +251,9 @@ const FLOW_FRAMES = [
   // The maker of a share link whose apps no peer shares.
   ['maker-empty', 'maker-empty', `${focused('.disc-back')} && ${byTree('This maker’s apps show up here when the people you are connected to share them.',
     'Apps from this maker appear here when your peers share them.')}`, ['dweb/base/inspect-address']],
-  // why the margins: the line sits in the 24px rhythm of the view, as every other line does.
-  ['commons-unknown', 'commons-unknown', `[...document.querySelectorAll('.disc-view > p')]
-    .some(line => line.textContent.startsWith(${JSON.stringify(NAMES ? 'peerd is not sure the Chat rooms app was added or opened.'
-    : PHASE2 ? 'peerd is not sure Commons was added or opened.' : 'Could not confirm whether Commons was added or opened.')})
-      && getComputedStyle(line).marginTop === '0px' && getComputedStyle(line).marginBottom === '0px')`, ['dweb/open-commons']],
   // The share dialog, open over an app page: focus is inside, on its action.
-  ['share', 'share', `!!document.querySelector('.disc-share[role="dialog"]') && ${focused('[data-share-copy]')}
-    && document.querySelector('.disc-share input')?.value.startsWith('dwapp://')`, [], { phase2: true, narrow: true }],
+  ['share', 'share', `!!document.querySelector('${SHARE_DIALOG}') && ${focused('[data-share-copy]')}
+    && document.querySelector('${SHARE_DIALOG} input')?.value.startsWith('dwapp://')`, [], { phase2: true, narrow: true }],
   // The Your apps row with more Library apps than it shows. On a narrow
   // column it stays one line that scrolls sideways, so browsing starts near the top.
   ['your-apps', 'yours', `document.querySelectorAll('.disc-yours-item').length === 6 && ${has('See all in Library')} && ${cards(3)}`, [],
@@ -249,43 +264,44 @@ const FLOW_FRAMES = [
     })()`] }],
   // The app says it: an app peerd only heard about, a share link it checked
   // (every fact, the strongest last), and an installed version that asks for none.
-  ['says-unknown', 'says-unknown', `${focused('.disc-back')} && ${has('Not known yet. peerd reads this from the app itself when it checks it.')}`,
+  ['says-unknown', 'says-unknown', `${focused('.disc-back')} && ${has(`Not known yet. ${PRODUCT} reads this from the app itself when it checks it.`)}`,
     [], { says: true }],
   ['says-checked', 'says-checked', `${focused('.disc-back')} && document.querySelectorAll('.disc-says li').length === 3
-    && document.querySelector('.disc-says li:last-child')?.classList.contains('is-strong') && ${has('checked when peerd looked at it.')}`,
+    && document.querySelector('.disc-says li:last-child')?.classList.contains('is-strong') && ${has(`checked when ${PRODUCT} looked at it.`)}`,
   ['dweb/base/inspect-address'], { says: true, narrow: true }],
-  ['says-nothing', 'says-nothing', `${focused('.disc-back')} && ${has('It does not use the peer network and has no instructions for peerd.')}
-    && ${has('From the app’s own files, checked when peerd installed it.')}`, [], { says: true }],
+  ['says-nothing', 'says-nothing', `${focused('.disc-back')} && ${has(`It does not use the peer network and has no instructions for ${PRODUCT}.`)}
+    && ${has(`From the app’s own files, checked when ${PRODUCT} installed it.`)}`, [], { says: true }],
   // The same installed version after an edit on this device: the head and
   // What to know say so, and none of the facts peerd checked at the install show.
   ['says-changed', 'says-changed', `${focused('.disc-back')} && ${has('It changed on this device after you installed it.')}
     && ${has('Changed on this device')} && !document.querySelector('.disc-says')`, [], { changed: true,
-    newCheck: ['the panel says peers get the version peerd checked, not the changes', has('They do not get your changes.')] }],
+    newCheck: ['the panel says peers get the version Peerd checked, not the changes', has('They do not get your changes.')] }],
   // The user's own app, made and shared from their Library: What to know says
   // they made it, never that an install checked it against its maker.
-  ['mine', 'mine', `${focused('.disc-back')} && ${has('You made this app.')} && !${has('peerd checked')}`, [], { mine: true, narrow: true,
+  ['mine', 'mine', `${focused('.disc-back')} && ${has('You made this app.')} && !${has(`${PRODUCT} checked`)}`, [], { mine: true, narrow: true,
     newCheck: ['the panel of an app the user made has no install steps', `!document.querySelector('.disc-steps')
       && !!document.querySelector('.disc-panel .disc-installed')`] }],
   // Block a maker: the maker menu open, its confirm open on Cancel, and the
   // maker page after the block, with focus on the line that says so.
   ['maker-menu', 'maker-menu', `${focused('.disc-menu [role="menuitem"]')}
     && document.querySelectorAll('.disc-menu [role="menuitem"]').length === 2`, [], { blocks: true }],
-  ['block-confirm', 'block-confirm', `!!document.querySelector('.disc-block[role="dialog"]') && ${focused('[data-block-cancel]')}`,
+  ['block-confirm', 'block-confirm', `!!document.querySelector('${COOP ? 'dialog.disc-block-dialog[open]' : '.disc-block[role="dialog"]'}')
+    && ${focused('[data-block-cancel]')}`,
     [], { blocks: true, narrow: true }],
   ['blocked', 'blocked', `${focused('.disc-blocked')} && ${has('Ana is blocked. You can undo this in Contacts.')}`,
     ['dweb/peer-block'], { blocks: true }],
   // A block whose reply was lost: neutral words, and Check again in place of Block.
   ['block-unknown', 'block-unknown', `${focused('[data-block-check]')}
-    && ${has('peerd is not sure Ana is blocked. Check again before you try again.')}`, ['dweb/peer-block'], { blocks: true }],
+    && ${has(`${PRODUCT} is not sure Ana is blocked. Check again before you try again.`)}`, ['dweb/peer-block'], { blocks: true }],
   // Rename from the maker menu: the form opens with the saved name and focus in it.
   ['maker-rename', 'maker-rename', `${focused('.disc-rename input')} && document.querySelector('.disc-rename input')?.value === 'Ana'`,
     [], { blocks: true, narrow: true }],
   // Offline from the start, so peerd heard no card: a Library tile claims no description.
-  ['offline-fresh', 'offline-fresh', `${has('Peer network is offline')} && ${cards(1)} && !document.querySelector('.disc-tile-desc')`,
+  ['offline-fresh', 'offline-fresh', `${has('Peer network is offline')} && ${cards(1)} && !document.querySelector('${SHARED_CARD} .disc-tile-desc')`,
     [], { plain: true, narrow: true }],
   // An update that could not stop sharing the old version says so in plain words.
   ['update-cleanup', 'update-cleanup', `!!document.querySelector('.disc-panel .disc-installed')
-    && ${has('peerd still shares the old version. Sharing stops the next time you update or remove this app.')}`,
+    && ${has(`${PRODUCT} still shares the old version. Sharing stops the next time you update or remove this app.`)}`,
   ['dweb/base/update-app'], { plain: true, narrow: true }],
   // An update that runs names its step Update, as its line does.
   ['updating', 'updating', `${has('You can leave this page. The update keeps going.')}
@@ -294,14 +310,15 @@ const FLOW_FRAMES = [
   ['dweb/base/update-app'], { plain: true, narrow: true }],
   // Library errors say what failed, what stays off, then what to do: after a
   // refresh online and offline, and on an app page before any read.
-  ['refresh-failed', 'refresh-failed', `${has('peerd could not refresh your Library. Surprise me stays off until peerd can read it.')}
+  ['refresh-failed', 'refresh-failed', COOP ? has(`${PRODUCT} could not refresh your Library. This list may be out of date. Try again in a moment.`)
+    : `${has('peerd could not refresh your Library. Surprise me stays off until peerd can read it.')}
     && [...document.querySelectorAll('button')].some(button => button.textContent === 'Surprise me' && button.disabled)`,
   [], { plain: true, narrow: true }],
   ['offline-refresh-failed', 'offline-refresh-failed', `${has('Peer network is offline')}
-    && ${has('peerd could not refresh your Library. This list may be out of date. peerd tries again by itself.')}`, [], { plain: true, narrow: true }],
+    && ${has(`${PRODUCT} could not refresh your Library. This list may be out of date. ${PRODUCT} tries again by itself.`)}`, [], { plain: true, narrow: true }],
   ['library-failed', 'library-failed', `${focused('.disc-back')}
-    && ${has('peerd could not read your Library. Install stays off until peerd can read it. Try again in a moment.')}
-    && [...document.querySelectorAll('.disc-panel button')].some(button => button.textContent === 'Install and share' && button.disabled)`,
+    && ${has(`${PRODUCT} could not read your Library. Install stays off until ${PRODUCT} can read it. Try again in a moment.`)}
+    && [...document.querySelectorAll('.disc-panel button')].some(button => button.textContent === '${ADD_LABEL}' && button.disabled)`,
   [], { plain: true, narrow: true }],
   // An empty pill says why it is empty and what to do.
   ['pill-updates', 'pill-updates', `${has('No updates right now')} && ${cards(0)}`, [], { plain: true, narrow: true }],
@@ -311,7 +328,7 @@ const FLOW_FRAMES = [
   ['mine-maker', 'mine-maker', `${focused('.disc-back')} && ${has('This is you.')}
     && document.querySelector('.disc-person-head h2')?.textContent === 'You' && !document.querySelector('.disc-person-head h2 .type-code')
     && ${has('Apps you made')} && !${has('Apps from')}`, [], { plain: true, narrow: true }],
-  ['mine-link', 'mine-link', `${focused('.disc-back')} && ${has('Made by you')} && ${has('You made this app.')}
+  ['mine-link', 'mine-link', `${focused('.disc-back')} && ${has(VERSIONS ? 'By you' : 'Made by you')} && ${has('You made this app.')}
     && !document.querySelector('.disc-steps')`,
     ['dweb/base/inspect-address'], { plain: true, narrow: true }],
   // Peers share an app the user made, and the user's Library no longer holds it: its tile says Made by you.
@@ -321,28 +338,28 @@ const FLOW_FRAMES = [
   // saved; a block that failed; an Open in Your apps that failed, or may not
   // have opened; a copy of the share link that worked or failed; and a maker
   // blocked in another tab, as an install and a link check say it.
-  ['rename-failed', 'rename-failed', `${focused('.disc-rename button[type="submit"]')} && ${has('peerd could not save the name. Try again.')}`,
+  ['rename-failed', 'rename-failed', `${focused('.disc-rename button[type="submit"]')} && ${has(`${PRODUCT} could not save the name. Try again.`)}`,
     ['contacts/set'], { lines: true, narrow: true }],
   ['rename-unknown', 'rename-unknown', `${focused('[data-maker-menu]')}
-    && ${has('peerd is not sure the name was saved. Check Contacts before you try again.')}`, ['contacts/set'], { lines: true, narrow: true }],
-  ['block-failed', 'block-failed', `${focused('[data-block-confirm]')} && ${has('peerd could not block Ana. Try again.')}`,
+    && ${has(`${PRODUCT} is not sure the name was saved. Check Contacts before you try again.`)}`, ['contacts/set'], { lines: true, narrow: true }],
+  ['block-failed', 'block-failed', `${focused('[data-block-confirm]')} && ${has(`${PRODUCT} could not block Ana. Try again.`)}`,
     ['dweb/peer-block'], { lines: true, narrow: true }],
   // why Open at the item's end: the line under it widens the item.
   ['yours-open-failed', 'yours-open-failed', `[...document.querySelectorAll('.disc-yours-item [role="alert"]')]
-    .some(line => line.textContent === 'peerd could not open this app. Try again.') && (() => {
+    .some(line => line.textContent === '${PRODUCT} could not open this app. Try again.') && (() => {
       const item = document.querySelector('.disc-yours-item [role="alert"]')?.closest('.disc-yours-item');
       const open = item?.querySelector('.disc-yours-open');
       return !!item && !!open && item.getBoundingClientRect().right - open.getBoundingClientRect().right <= 16;
     })()`, ['apps/open'], { lines: true, narrow: true }],
   ['yours-open-unknown', 'yours-open-unknown', `[...document.querySelectorAll('.disc-yours-item [role="status"]')]
-    .some(line => line.textContent === 'peerd is not sure the app opened. Check your tabs.' && !line.classList.contains('error'))`,
+    .some(line => line.textContent === '${PRODUCT} is not sure the app opened. Check your tabs.' && !line.classList.contains('error'))`,
   ['apps/open'], { lines: true, narrow: true }],
   ['share-copied', 'share-copied', `${focused('[data-share-copy]')} && document.querySelector('.disc-share-status')?.textContent === 'Link copied.'`,
     [], { lines: true, again: COPY_AGAIN }],
   ['share-copy-failed', 'share-copy-failed', `${focused('[data-share-copy]')} && document.querySelector('.disc-share-status')?.textContent
-    === 'peerd could not copy the link. Select it and copy it yourself.'`, [], { lines: true, narrow: true }],
+    === '${PRODUCT} could not copy the link. Select it and copy it yourself.'`, [], { lines: true, narrow: true }],
   // why no Try again: only an unblock in Contacts helps, and the hint says so.
-  ['install-blocked', 'install-blocked', `${has('peerd could not install Field notes.')}
+  ['install-blocked', 'install-blocked', `${has(`${PRODUCT} could not install Field notes.`)}
     && ${has('You blocked the maker of this app. To install it, unblock them in Contacts.')}
     && !document.querySelector('.disc-panel button')`, ['dweb/base/install'], { lines: true, narrow: true }],
   ['link-blocked', 'link-blocked', has('You blocked the maker of this app. To look at it, unblock them in Contacts.'),
@@ -352,11 +369,11 @@ const FLOW_FRAMES = [
     && document.querySelector('.disc-tile-desc.is-missing')?.textContent === 'No description from the maker.'`, [], { lines: true }],
   // The user's own shared app while the peer network is off: the Library says
   // the user made it, so its page speaks to them and claims no check.
-  ['mine-offline', 'mine-offline', `${focused('.disc-back')} && ${has('Made by you')} && ${has('You made this app.')}
-    && !${has('peerd checked')} && !document.querySelector('.disc-steps')`, [], { polish: true }],
+  ['mine-offline', 'mine-offline', `${focused('.disc-back')} && ${has(VERSIONS ? 'By you' : 'Made by you')} && ${has('You made this app.')}
+    && !${has(`${PRODUCT} checked`)} && !document.querySelector('.disc-steps')`, [], { polish: true }],
   // Peers share an app the user made, and their Library no longer holds it.
   ['mine-not-installed', 'mine-not-installed', `${focused('.disc-back')} && ${has('You made this app. It is not in your Library now.')}
-    && ${panelButtons(['Install and share'])}`, [], { polish: true, narrow: true }],
+    && ${panelButtons([ADD_LABEL])}`, [], { polish: true, narrow: true }],
   // The share dialog of the user's own app: the update is theirs to make.
   ['mine-share', 'mine-share', `${focused('[data-share-copy]')}
     && ${has('If you update the app later, your friend still gets the version you shared.')}`, [], { polish: true }],
@@ -364,27 +381,16 @@ const FLOW_FRAMES = [
   // update. why the focus: the Update button is gone, as after an install.
   ['update-done', 'update-done', `${focused('.disc-panel .disc-installed')} && ${has('Field notes in your Library is now the new version.')}
     && [...document.querySelectorAll('.disc-step-title')].map(title => title.textContent).join() === 'Look at it,Update,Open'
-    && ${has('When you updated it, peerd checked that it was exactly the app')}`, ['dweb/base/update-app'], { polish: true, narrow: true }],
+    && ${has(`When you updated it, ${PRODUCT} checked that it was exactly the app`)}`, ['dweb/base/update-app'], { polish: true, narrow: true }],
   // A share link to an installed copy that changed on this device: the head and
   // What to know say so, and the link's facts do not stand for the copy Open runs.
   ['link-changed', 'link-changed', `${focused('.disc-back')} && ${has('Changed on this device')}
     && ${has('It changed on this device after you installed it.')} && !document.querySelector('.disc-says')
     && ${has('They do not get your changes.')}`, ['dweb/base/inspect-address'], { polish: true, narrow: true }],
-  // An earlier add of Chat rooms under a former name: the tile, with Open, and Your apps show the name it has now.
-  ['commons-renamed', 'commons-renamed', `[...document.querySelectorAll('.disc-tile-name, .disc-yours-name')]
-    .filter(name => name.textContent === 'Chat rooms').length === 2 && !${has('Peerd-to-Peerd Commons')}
-    && !${has('Add and open Chat rooms')}`, [], { polish: true }],
-  // A search on All finds the app that comes with peerd that its words match, in the same grid.
-  ['search-included', 'search-included', `${cards(1)} && document.querySelector('.disc-tile-name')?.textContent === 'Chat rooms'
-    && document.querySelector('.disc-pill[aria-pressed="true"]')?.textContent === 'All' && !${has('No matching apps')}`, [],
-  { polish: true }],
-  // Surprise me on a pill with nothing to suggest says what to do in the screen's own words.
-  ['surprise-filtered', 'surprise-filtered', `${has('No new suggestions here. Show all apps, then try again.')} && !${has('filters')}`,
-    [], { polish: true, narrow: true }],
 ];
 
 const frameState = ([mode, frame, ready, effects, {
-  phase2 = false, says = false, blocks = false, mine = false, changed = false, plain = false, lines = false, polish = false,
+  versions = false, phase2 = false, says = false, blocks = false, mine = false, changed = false, plain = false, lines = false, polish = false,
   narrowCheck = null, newCheck = null, again = null,
 } = {}], narrow = false) => ({
   name: `discovery-${mode}${narrow ? '-narrow' : ''}`, kind:'visual', phase:'post-unlock', responder:null,
@@ -392,7 +398,7 @@ const frameState = ([mode, frame, ready, effects, {
     const surface = discoverSurface();
     // why three reasons: a screen this branch adds, one an older tree does not
     // draw, and one an older tree draws but its fixture cannot reach.
-    const reason = changed && !surface.changed ? 'this Discover screen was introduced on this branch'
+    const reason = (versions && !surface.versions) || (changed && !surface.changed) ? 'this Discover screen was introduced on this branch'
       : !surface.flow || (phase2 && !surface.phase2) || (says && !surface.says) || (blocks && !surface.blocks) || (mine && !surface.mine)
         ? 'the merge-base tree does not draw this screen'
         : (plain && !surface.plain) || (lines && !surface.lines) || (polish && !surface.polish)
@@ -441,13 +447,13 @@ const CONTACT_FRAMES = [
   // An unblock that failed says so in its row; one whose reply was lost stays
   // neutral and offers Check again; a list that cannot load says so, with
   // Try again; and the last unblock leaves nobody in the list.
-  ['unblock-failed', 'unblock-failed', `${focused('[data-unblock]')} && ${has('peerd could not unblock Ana. Try again.')}`,
+  ['unblock-failed', 'unblock-failed', `${focused('[data-unblock]')} && ${has(`${PRODUCT} could not unblock Ana. Try again.`)}`,
     ['dweb/peer-unblock'], { narrow: true, lines: true }],
   // why one "Blocked." only: the row whose unblock may be done claims neither outcome.
   ['unblock-unknown', 'unblock-unknown', `${focused('[data-unblock]')}
-    && ${has('peerd is not sure Ana is unblocked. Check again before you try again.')}
+    && ${has(`${PRODUCT} is not sure Ana is unblocked. Check again before you try again.`)}
     && document.querySelectorAll('.contacts-blocked-meta').length === 1`, ['dweb/peer-unblock'], { narrow: true, lines: true }],
-  ['load-failed', 'load-failed', `${has('peerd could not load your blocked makers. Try again.')}
+  ['load-failed', 'load-failed', `${has(`${PRODUCT} could not load your blocked makers. Try again.`)}
     && !!document.querySelector('.contacts-blocked-retry')`, [], { narrow: true, lines: true }],
   ['unblocked-last', 'unblocked-last', `${focused('.contacts-unblocked')} && ${has('Nobody is blocked now.')}
     && !${has('Their apps are hidden')}`, ['dweb/peer-unblock'], { lines: true }],
@@ -477,30 +483,21 @@ const contactsState = ([mode, frame, ready, effects, { plain = false, lines = fa
   },
 });
 
-// The page Discover's Try opens, in the real Settings shell. The starter
-// fixture draws its section alone, so only this capture shows the title.
-// why the tree's own label: the merge-base tree renders its own words.
-const tryPage = {
+// Old bookmarks must not open an add dialog.
+const starterBookmark = {
   name: 'options-starter', kind:'visual', phase:'post-unlock', responder:null,
   async run(ctx, rec) {
     const page = await openWidePage(ctx, 'options/options.html#!/transfer?starter=csv-lab');
     try {
-      const ready = await waitFor(() => evalIn(page, `[...document.querySelectorAll('.starter-review button')]
-        .some(button => button.textContent === ${JSON.stringify(PHASE2 ? 'Add to Library' : 'Apply: add local copy')})`), {budgetMs:15000,pollMs:80});
-      if (!ready) throw new Error('The starter page did not render');
-      rec.check('the page Try opens is titled for what it does', await evalIn(page,
-        `document.querySelector('.options-page > h2')?.textContent === ${JSON.stringify(PHASE2 ? 'Try an app' : 'Backup & restore')}`));
-      if (NAMES) rec.check('the page names Tables and charts', await evalIn(page,
-        `document.querySelector('.starter-review h3')?.textContent === 'Tables and charts'`));
-      // why: the page is Try an app, not Backup & restore, and its buttons must not touch.
-      if (discoverSurface().polish) {
-        rec.check('the page says what the app does, and the Settings list marks no other page as this one', await evalIn(page, `(() => {
-          const [add, library] = document.querySelectorAll('.starter-review > button');
-          return document.querySelector('.starter-review h3 + p')?.textContent === 'Explore tables, numbers and a chart, all on your device.'
-            && !document.querySelector('.options-nav-item.is-active, .options-nav-item[aria-current]')
-            && !!add && !!library && library.getBoundingClientRect().left - add.getBoundingClientRect().right >= 7.5;
-        })()`));
-      }
+      const base = discoverSurface().base;
+      const ready = await waitFor(() => evalIn(page, base
+        ? `!!document.querySelector('.starter-review, #exppass')` : `!!document.querySelector('#exppass')`),
+      { budgetMs: 15000, pollMs: 80 });
+      if (!ready) throw new Error('Settings did not render');
+      if (!base) rec.check('an old starter link opens Backup & restore without offering an app', await evalIn(page,
+        `document.querySelector('.options-page > h2')?.textContent === 'Backup & restore'
+          && document.querySelector('.options-nav-item.is-active[aria-current="page"]')?.textContent === 'Backup & restore'
+          && !document.querySelector('.starter-review') && !${has('Add to Library')}`));
       await rec.visualPage('options-starter', page);
     } finally { try { page.close(); } catch {} }
   },
@@ -555,29 +552,6 @@ const starterAppState = (key, status) => ({
   },
 });
 
-const recentMissState = (narrow) => ({
-  name: `discovery-recent-misses${narrow ? '-narrow' : ''}`, kind: 'visual', phase: 'post-unlock', responder: null,
-  async run(ctx, rec) {
-    const surface = discoverSurface();
-    if (surface.base && !readFileSync(join(surface.tree, 'home/explore-order.js'), 'utf8').includes('recentRetrievalMiss')) {
-      rec.observe('merge-base surface', { present: false, reason: 'Recent retrieval history was introduced on this branch' });
-      return;
-    }
-    const page = await openExtPage(ctx, 'tests/fixtures/explore.html?state=recent-misses');
-    try {
-      await page.send('Emulation.setDeviceMetricsOverride', {width:narrow?320:960,height:narrow?1450:900,deviceScaleFactor:1,mobile:false});
-      if (!await waitFor(() => evalIn(page, `${cards(3)} && [...document.querySelectorAll('button')].some(b => b.textContent === 'Surprise me' && !b.disabled)`), {budgetMs:8000,pollMs:50})) throw new Error('Discovery not ready');
-      await clickSync(page, 'button', 'Surprise me');
-      rec.check('recent misses explain retry without opening a suggestion', await evalIn(page, `${has('Recent attempts found no sharing peers.')} && !document.querySelector('.disc-page')`));
-      rec.check('retry explanation fits viewport', await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
-      await rec.visualPage(`discovery-recent-misses${narrow ? '-narrow' : ''}`, page);
-      await clickSync(page, '.disc-tile-open', 'Field notes');
-      rec.check('direct retry remains available', !!await waitFor(() => evalIn(page, `!!document.querySelector('.disc-page') && [...document.querySelectorAll('button')].some(b => b.textContent === 'Install and share' && !b.disabled)`), {budgetMs:4000,pollMs:50}));
-      rec.check('selection and direct review perform no network fetch or install', await evalIn(page, `window.__exploreFixtureCalls.every(type => ${JSON.stringify(READS)}.includes(type))`));
-    } finally { try { page.close(); } catch {} }
-  },
-});
-
 const installControlState = (mode, narrow) => ({
   name: `discovery-install-${mode}${narrow ? '-narrow' : ''}`, kind: 'visual', phase: 'post-unlock', responder: null,
   async run(ctx, rec) {
@@ -603,11 +577,11 @@ const installControlState = (mode, narrow) => ({
 
 export const STARTER_VISUAL_STATES = [
   ...['progress', 'committing', 'cancelled'].flatMap(mode => [installControlState(mode, false), installControlState(mode, true)]),
-  recentMissState(false), recentMissState(true),
-  ...[false, true].flatMap(narrow => ['home', 'review', 'empty', 'no-results', 'publisher', 'suggestion'].map(mode => keptState(mode, narrow))),
+  // why no suggestion state on the Co-op 06 tree: Surprise me is gone.
+  ...[false, true].flatMap(narrow => ['home', 'review', 'empty', 'no-results', 'publisher', ...COOP ? [] : ['suggestion']].map(mode => keptState(mode, narrow))),
   ...FLOW_FRAMES.flatMap(row => [frameState(row), ...row[4]?.narrow ? [frameState(row, true)] : []]),
   ...CONTACT_FRAMES.flatMap(row => [contactsState(row), ...row[4]?.narrow ? [contactsState(row, true)] : []]),
-  tryPage, starterAdded,
+  starterBookmark, starterAdded,
   starterAppState('wasm-image', 'Done. The picture is now black and white.'),
   starterAppState('csv-lab', 'The table has 5 rows and 3 columns.'),
 ];

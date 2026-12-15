@@ -14,7 +14,7 @@ import { base64ByteLength, fromBase64, toBase64 } from '/shared/bundle/bytes.js'
 import { APP_DATA_PATH_RE } from '/shared/app-dweb-identity.js';
 export { appReleaseDescriptorMatches } from '/shared/app-dweb-identity.js';
 
-export const APP_TAB_GROUP_TITLE = 'peerd';
+export const APP_TAB_GROUP_TITLE = 'Peerd';
 
 // why: Enforce storage limits at the OPFS boundary for every caller.
 export const MAX_APP_TOTAL_BYTES = 50_000_000;
@@ -239,11 +239,14 @@ const opfsForApp = (appId, beforeMutation = () => {}) =>
  * @param {(ownerSessionId:string,record:any)=>Promise<string>} [deps.resolveOwnerRoot]
  * @param {ReturnType<typeof import('/peerd-engine/repository.js').createRepositoryService>} deps.repositories
  * @param {Pick<typeof import('/peerd-egress/background.js').idb, 'del'>} [deps.idb]
+ * @param {import('./app-art-client.js').AppArtHost} [deps.art]
+ *   the art checks, the art store and the relay to the keyless decode context
+ *   (background/app-art-client.js makeAppArtHost); without it no app has art
  */
 export const createAppClient = ({
   registry, tracker, beforeOpfsMutation = () => {}, onManifestMutation = () => {},
   resolveOwnerRoot = async (ownerSessionId) => ownerSessionId, repositories, idb,
-  opfsForApp: openAppOpfs = opfsForApp,
+  opfsForApp: openAppOpfs = opfsForApp, art: artHost,
 }) => {
   if (typeof repositories?.coordinate !== 'function') {
     // why: every App byte mutation must share the repository transaction lane;
@@ -393,6 +396,132 @@ export const createAppClient = ({
     throw appRollbackCompleted(cause, 'App mutation failed; rollback completed');
   };
 
+  // why injected: this file is in the kernel cold graph and may not import at
+  // run time. The art checks and the art store come in with the host.
+  /** @type {Map<string, Set<string>>} */
+  const artPaths = new Map();
+
+  /** @param {Record<string, unknown>} files @returns {{icon:string|null, preview:string|null}} */
+  const declaredArtPaths = (files) => {
+    try {
+      const raw = Object.hasOwn(files, 'peerd.json') ? files['peerd.json'] : null;
+      const contract = /** @type {{icon?:string, preview?:string}} */ (parseAppManifest(
+        typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(/** @type {Uint8Array} */ (raw)),
+      ));
+      return { icon: contract.icon ?? null, preview: contract.preview ?? null };
+    } catch { return { icon: null, preview: null }; }
+  };
+
+  /**
+   * The one place that sets an app's art. It reads the declaration from the
+   * app's own files, checks each declared file, sends it to the keyless
+   * decode context and ALWAYS overwrites the art row and the record digests,
+   * so a kind that is absent or fails is cleared. Nothing is fetched. A
+   * failure never reaches the caller: the app keeps the letter mark.
+   * @param {string} appId
+   * @param {Record<string, unknown>} files peerd.json and the declared art files
+   * @param {unknown} [heardArt] the art field of the signed card this version came with
+   * @returns {Promise<import('/peerd-engine/app-registry.js').AppRecord|null>}
+   */
+  const deriveAppArt = async (appId, files, heardArt) => {
+    if (!artHost) return null;
+    try {
+      const { checks: art, store, sanitize } = artHost;
+      const declared = declaredArtPaths(files);
+      artPaths.set(appId, new Set(Object.values(declared).filter((path) => typeof path === 'string')));
+      const heard = art.cardArtWellFormed(heardArt) ? heardArt : null;
+      /** @type {{icon?:string, preview?:string}} */
+      const next = {};
+      for (const kind of art.ART_KINDS) {
+        const path = declared[kind];
+        const bytes = path && Object.hasOwn(files, path) ? files[path] : null;
+        if (!(bytes instanceof Uint8Array) || !art.checkArtFile(bytes, kind).ok) continue;
+        const claim = heard?.[kind];
+        // why: the signed card and the verified bundle must name the same file.
+        if (claim && (claim.size !== bytes.length || claim.sha256 !== await art.artDigest(bytes))) continue;
+        const uri = art.safeImageDataUri(await sanitize(bytes, kind), kind);
+        if (uri) next[kind] = uri;
+      }
+      const stored = await store.set(appId, next);
+      /** @type {{icon?:string, preview?:string}} */
+      const digests = {};
+      for (const kind of art.ART_KINDS) {
+        const uri = stored[kind];
+        if (uri) digests[kind] = await art.artDigest(uri);
+      }
+      const record = await registry.get(appId);
+      if (!record) {
+        await store.delete(appId);
+        return null;
+      }
+      if (JSON.stringify(record.art ?? {}) === JSON.stringify(digests)) return record;
+      return await registry.update(appId, { art: digests }) ?? record;
+    } catch { return null; }
+  };
+
+  /** Read only peerd.json and the declared art files, each within its size limit.
+   * @param {string} appId @param {unknown} [heardArt] */
+  const refreshArtNow = async (appId, heardArt) => {
+    if (!artHost) return null;
+    try {
+      const art = artHost.checks;
+      const opfs = guardedOpfsForApp(appId);
+      const sizes = await currentFileSizes(opfs);
+      /** @type {Record<string, Uint8Array>} */
+      const files = Object.create(null);
+      if ((sizes.get('peerd.json') ?? Infinity) <= art.ART_LIMITS.preview.bytes) {
+        files['peerd.json'] = await opfs.readBytes('peerd.json');
+        const declared = declaredArtPaths(files);
+        for (const kind of art.ART_KINDS) {
+          const path = declared[kind];
+          if (path && (sizes.get(path) ?? Infinity) <= art.ART_LIMITS[kind].bytes) {
+            files[path] = await opfs.readBytes(path);
+          }
+        }
+      }
+      return await deriveAppArt(appId, files, heardArt);
+    } catch { return null; }
+  };
+
+  /** @type {Map<string, Promise<unknown>>} */
+  const artRuns = new Map();
+  // why one at a time for each app: two runs that cross can leave the art row
+  // of one and the record digests of the other, and then no picture shows.
+  /** @param {string} appId @param {unknown} [heardArt]
+   * @returns {ReturnType<typeof refreshArtNow>} */
+  const refreshArt = (appId, heardArt) => {
+    const run = (artRuns.get(appId) ?? Promise.resolve()).then(() => refreshArtNow(appId, heardArt));
+    artRuns.set(appId, run);
+    run.then(() => { if (artRuns.get(appId) === run) artRuns.delete(appId); });
+    return run;
+  };
+
+  /** Derive again when a write changed peerd.json or a declared art file.
+   * @param {string} appId @param {string} path */
+  const refreshArtAfterWrite = async (appId, path) => {
+    if (!artHost) return;
+    if (path !== 'peerd.json') {
+      if (APP_DATA_PATH_RE.test(path)) return;
+      let paths = artPaths.get(appId);
+      if (!paths) {
+        try {
+          paths = new Set(Object.values(declaredArtPaths({
+            'peerd.json': await guardedOpfsForApp(appId).readBytes('peerd.json'),
+          })).filter((declared) => typeof declared === 'string'));
+          artPaths.set(appId, paths);
+        } catch { return; }
+      }
+      if (!paths.has(path)) return;
+    }
+    await refreshArt(appId);
+  };
+
+  /** The stored pictures of the named apps. @param {readonly string[]} appIds */
+  const readArt = async (appIds) => await artHost?.store.get(appIds) ?? {};
+
+  /** @param {{local?:boolean, art?:unknown}|undefined} dweb the card art of a version from another maker */
+  const heardArtOf = (dweb) => (dweb && dweb.local !== true ? dweb.art : undefined);
+
   /** @param {{ sessionId?: string, appId?: string }} [opts] @returns {Promise<string>} */
   const resolveId = async ({ sessionId, appId } = {}) => {
     if (appId) {
@@ -412,11 +541,12 @@ export const createAppClient = ({
    * compat with the single-file model the agent used to assume).
    * @param {{ appId?: string, name?: string, files?: Record<string, unknown>, html?: string,
    *   tags?: string[], entryFile?: string, sessionId?: string,
-   *   dweb?: import('/peerd-engine/app-registry.js').AppDwebMeta, source?: string,
-   *   fileKinds?: Record<string, unknown>, syncContentHash?: string }} [opts]
+   *   dweb?: import('/peerd-engine/app-registry.js').AppDwebMeta, allowDweb?: boolean, source?: string,
+   *   fileKinds?: Record<string, unknown>, syncContentHash?: string, starterKey?: string }} [opts]
    */
   const create = async ({
     appId, name, files, html, tags, entryFile, sessionId, dweb, source, fileKinds, syncContentHash,
+    starterKey, allowDweb = false,
   } = {}) => {
     if (typeof name !== 'string' || !name.trim()) throw new Error('name required');
 
@@ -456,8 +586,10 @@ export const createAppClient = ({
       source,
       entryFile: entry,
       ownerSessionId: sessionId ?? null,
-      dweb,
+      dweb: dweb ?? (allowDweb && contract.capabilities.includes('dweb')
+        ? { uri: null, publisher: null, hash: null, local: true } : undefined),
       syncContentHash,
+      starterKey,
       fileKinds: normalized.fileKinds,
     });
 
@@ -479,7 +611,12 @@ export const createAppClient = ({
       ]);
       throwAppRollbackResult(error, cleanup);
     }
-    return record;
+    /** @type {Record<string, unknown>} */
+    const storedFiles = Object.create(null);
+    for (const { path, stored } of normalized.files) storedFiles[path] = stored;
+    return await deriveAppArt(
+      record.id, storedFiles, heardArtOf(/** @type {{local?:boolean, art?:unknown}|undefined} */ (dweb)),
+    ) ?? record;
   };
 
   /** Clone a repository and instantiate the validated peerd.json contract.
@@ -537,7 +674,7 @@ export const createAppClient = ({
         ...(dwapp ? { dweb: dwapp } : {}),
       });
       if (sessionId) await registry.setDefaultForSession(sessionId, record.id);
-      return { record: updated, repository, contract };
+      return { record: await refreshArt(record.id) ?? updated, repository, contract };
     } catch (error) {
       const cleanup = await Promise.allSettled([
         repositories.destroy({ kind: 'app', id: record.id }, { worktree: true }),
@@ -611,6 +748,7 @@ export const createAppClient = ({
     if (!updated) return null;
     if (sessionId) await registry.setDefaultForSession(sessionId, id);
     if (path === 'peerd.json') await onManifestMutation(id);
+    if (typeof path === 'string' && content !== undefined) await refreshArtAfterWrite(id, path);
     await tracker.reloadTab(id).catch(() => {});
     return updated;
   };
@@ -646,6 +784,7 @@ export const createAppClient = ({
     const id = await resolveId({ sessionId, appId });
     const result = await withMutation(id, () => writeFileUnlocked(id, path, content, signal), invalidateDweb);
     if (path === 'peerd.json') await onManifestMutation(id);
+    await refreshArtAfterWrite(id, path);
     // why: a following actor write must not invalidate a document still
     // reloading. Wait outside the consent/repository lanes so attach can finish.
     if (reload) await tracker.reloadTab(id).catch(() => {});
@@ -690,6 +829,7 @@ export const createAppClient = ({
     });
     if (result.ok) {
       if (path === 'peerd.json') await onManifestMutation(id);
+      await refreshArtAfterWrite(id, path);
       // why: preserve the same settled reload boundary as an ordinary write.
       if (reload) await tracker.reloadTab(id).catch(() => {});
     }
@@ -769,8 +909,9 @@ export const createAppClient = ({
       }
     });
     await onManifestMutation(id);
+    const withArt = await refreshArt(id);
     await tracker.reloadTab(id).catch(() => {});
-    return updated;
+    return withArt ?? updated;
   };
 
   /** Caller holds the App lane so version checks, bytes, Git, and metadata stay atomic.
@@ -844,8 +985,9 @@ export const createAppClient = ({
       await onManifestMutation(id);
       if (!isCurrent()) throw new Error('dweb-custody-changed');
       await afterCommit(updated);
+      const withArt = await refreshArt(id, heardArtOf(updated.dweb));
       tracker.reloadTab(id).catch(() => {});
-      return { record: updated, oid: committed.oid ?? null, created: committed.created === true };
+      return { record: withArt ?? updated, oid: committed.oid ?? null, created: committed.created === true };
     } catch (cause) {
       /** @type {unknown[]} */
       const rollbackFailures = [];
@@ -940,6 +1082,7 @@ export const createAppClient = ({
       }
     }, invalidateDweb);
     if (path === 'peerd.json') await onManifestMutation(id);
+    await refreshArtAfterWrite(id, path);
     if (reload) await tracker.reloadTab(id).catch(() => {});
   };
 
@@ -959,8 +1102,8 @@ export const createAppClient = ({
     // why focus: a USER opening an App (Library → Open) brings its tab to the
     // foreground so they see it (DECISIONS #20). The AGENT opening one
     // (focus:false) opens in the BACKGROUND — the tracker drops a "go there" card
-    // in the chat instead of stealing focus (DESIGN-12). ensureTab early-returns
-    // for a live tab, so re-opening an existing App tab doesn't yank the user back.
+    // in the chat instead of stealing focus (DESIGN-12). For a live tab,
+    // ensureTab selects it on a user open and leaves it alone on an agent open.
     // Isolation failures and readiness timeouts both propagate. why: claiming
     // a background App opened when its host is not runnable leaves the model
     // and user with a dead card and hides a security-floor failure.
@@ -994,6 +1137,9 @@ export const createAppClient = ({
       await guardedOpfsForApp(appId).nuke();
       // why: Signed seed bytes must leave with their App.
       await idb?.del('apps', `dweb-seed:${appId}`);
+      // why: The art row is not in the catalog, so it must leave here.
+      await idb?.del('apps', `app-art:${appId}`);
+      artPaths.delete(appId);
       await registry.delete(appId);
     });
     return true;
@@ -1005,6 +1151,7 @@ export const createAppClient = ({
     const id = await resolveId({ appId, sessionId });
     const result = await withMutation(id, () => repositories.restoreApp(id, { to }));
     await onManifestMutation(id);
+    await refreshArt(id);
     await tracker.reloadTab(id).catch(() => {});
     return result;
   };
@@ -1015,6 +1162,7 @@ export const createAppClient = ({
     const id = await resolveId({ appId, sessionId });
     const result = await withMutation(id, () => repositories.checkout({ kind: 'app', id }, { name }));
     await onManifestMutation(id);
+    await refreshArt(id);
     await tracker.reloadTab(id).catch(() => {});
     return result;
   };
@@ -1072,6 +1220,8 @@ export const createAppClient = ({
     snapshotFiles, snapshotFilesBase64,
     open,
     delete: deleteApp,
+    deriveArt: refreshArt,
+    readArt,
     restoreVersion,
     checkoutBranch,
     search,
@@ -1079,4 +1229,66 @@ export const createAppClient = ({
     withWriteLock,
     repositories,
   };
+};
+
+/** @typedef {Pick<ReturnType<typeof createAppClient>, 'create'|'delete'|'opfsForApp'>} AppClient */
+
+
+/** @param {AppClient} appClient @param {{id?:string}|null} fork @param {unknown} cause */
+export const throwAfterForkRollback = async (appClient, fork, cause) => {
+  if (!fork?.id) throw cause;
+  try {
+    if (await appClient.delete(fork.id) !== true) throw new Error('fork cleanup refused');
+  } catch (cleanupCause) {
+    throw Object.assign(new AggregateError(
+      [cause, cleanupCause], 'Could not remove the local copy after a failure',
+    ), {
+      code: 'dweb-update-fork-rollback-incomplete',
+      performed: true, outcomeKnown: false,
+      outcomeKind: 'host-lost', retryable: false,
+    });
+  }
+  throw cause;
+};
+
+/**
+ * The caller holds the source app's write lock.
+ * @param {AppClient} appClient
+ * @param {Pick<ReturnType<typeof createAppClient>['repositories'], 'fork'>} repositories
+ * @param {import('/peerd-engine/app-registry.js').AppRecord} record
+ * @param {string} name
+ * @param {'based_on'|'forked_from'} field
+ * @param {()=>boolean} isCurrent
+ */
+export const forkApp = async (appClient, repositories, record, name, field, isCurrent) => {
+  const opfs = appClient.opfsForApp(record.id);
+  /** @type {Record<string, Uint8Array>} */
+  const files = Object.create(null);
+  for (const file of await opfs.list()) {
+    const path = file.path.replace(/^\/+/, '');
+    files[path] = await opfs.readBytes(path);
+  }
+  if (!isCurrent()) return null;
+  let fork = null;
+  try {
+    fork = await appClient.create({
+      name, files, fileKinds: record.fileKinds ?? {}, entryFile: record.entryFile,
+      tags: [...new Set([...(record.tags ?? []), 'fork'])],
+      // why: A local copy must leave the publisher's update stream.
+      dweb: {
+        uri: null, publisher: null, hash: null, local: true,
+        // why: An app that was never shared has no origin that others can find.
+        ...(record.dweb?.publisher && record.dweb?.dwapp_id ? { [field]: {
+          publisher: record.dweb.publisher,
+          dwapp_id: record.dweb.dwapp_id,
+          version_id: record.dweb.version_id ?? null,
+        } } : {}),
+      },
+      source: 'local',
+    });
+    await repositories.fork({ kind: 'app', id: record.id }, { kind: 'app', id: fork.id });
+    return fork;
+  } catch (cause) {
+    return throwAfterForkRollback(appClient, fork, cause);
+  }
 };

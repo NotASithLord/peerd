@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { discoveredAppFromRow } from '../../extension/offscreen/install-card-identity.js';
 import { createAppRoomAuthority, AppRoomAuthorityChangedError } from '../../extension/offscreen/app-room-authority.js';
 import { publishFailureError } from '../../extension/shared/publish-transaction.js';
 import { generateIdentity } from '../../extension/peerd-distributed/identity/keypair.js';
@@ -70,16 +71,23 @@ test('offscreen update carries exact conflict and publication receipts and trust
     appId: 'a', strategy: 'replace', conflictToken: 7, publicationGeneration: 11,
     previousHash: 'forged-old', pendingHashes: ['forged-pending'],
   };
+  const withHeardArt = new Function(`${section('const withHeardArt =', '\n});', source)}\n});\nreturn withHeardArt;`)();
+  const heardArt = { icon: { sha256: 'c'.repeat(64), size: 40, type: 'image/png' } };
   const boundary = new Function('msg', 'swEffectCall', 'publishFailureError', 'manifest', 'payload', 'appSeedHandoff', 'prepared',
+    'withHeardArt', 'identity',
     'let cleanupHashes = []; return { announce: ' + callback + ', cleanup: () => cleanupHashes };',
   )(message, async (type: string, args: any) => { calls.push({ type, ...args }); return reply; },
-    publishFailureError, manifest, payload, appSeedHandoff, app);
+    publishFailureError, manifest, payload, appSeedHandoff, app, withHeardArt, { art: heardArt });
   await boundary.announce();
+  // The art hashes of the heard card ride the dweb record; no picture bytes do.
+  expect(calls[0].dweb.art).toEqual(heardArt);
+  expect(calls[0].dweb.hash).toBe(app.dweb.hash);
+  expect(withHeardArt({ dweb: { hash: 'h' } }, null).dweb).toEqual({ hash: 'h', art: null });
   expect(calls[0]).toMatchObject({
     type: 'dweb/app-update', appId: 'a', strategy: 'replace',
     conflictToken: 7, publicationGeneration: 11,
   });
-  expect(calls[0].dweb).toEqual(app.dweb);
+  expect(calls[0].dweb).toEqual({ ...app.dweb, art: heardArt });
   expect(calls[0].files).toBeUndefined();
   expect(calls[0].seedBundle.manifest).toEqual(manifest);
   expect(fromBase64(calls[0].seedBundle.payload)).toEqual(payload);
@@ -121,10 +129,11 @@ test('retired reseed compensates through the network, not its host wrapper', asy
   await invoke(null);
   expect(removed).toEqual([{ slug: 'app-slug', publisher: 'publisher' }]);
   const previous = { name: 'App', description: '', seq: 6,
+    based_on: { publisher: 'did:key:source', dwapp_id: 'b'.repeat(64) }, changes: 'Original note',
     head: { version_id: 'old-hash', content_addr: 'peerd://old-hash', size: 12 } };
   await invoke(previous);
   expect(published).toHaveLength(1);
-  expect(published[0].head).toEqual(previous.head);
+  expect(published[0]).toMatchObject({ head: previous.head, based_on: previous.based_on, changes: previous.changes });
   expect(published[0].seq).toBeGreaterThan(7);
   expect(released).toEqual(['new-hash', 'new-hash']);
 });
@@ -147,4 +156,24 @@ test('worker adoption retains the existing mesh without arming a duplicate resee
   expect(notices[0]).toMatchObject({ hostEpoch: 'retained-host-epoch', meshGeneration: 1 });
   await activate({ hostEpoch: 'replacement-host-epoch' });
   expect(notices).toHaveLength(2);
+});
+
+test('heard keeps zero and reports unknown counts when the provider lookup fails', async () => {
+  const hash = 'a'.repeat(64);
+  const heard = new Function('handle', 'discoveredAppFromRow', 'sendResponse', 'needsBrowsingHandle', 'ensureBrowsingHandle',
+    `return (async () => { switch ('dweb/base-host/heard') {
+      ${section("case 'dweb/base-host/heard':", "case 'dweb/base-host/rotate-app-authority':")}
+    } })();`);
+  for (const count of [0, 3, null]) {
+    const base = {
+      heardDwapps: () => [{ head: { version_id: hash, content_addr: `peerd://${hash}` } }],
+      knownSeederCounts: async () => {
+        if (count === null) throw new Error('unavailable');
+        return [count];
+      },
+    };
+    const replies: unknown[] = [];
+    await heard({ base }, discoveredAppFromRow, (reply: unknown) => replies.push(reply), () => false, async () => null);
+    expect(replies).toMatchObject([{ ok: true, apps: [{ peopleSharing: count }] }]);
+  }
 });

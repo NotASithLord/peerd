@@ -94,7 +94,7 @@ export const VaultSection = {
           ui.prfUncertain = isUnknownMutationOutcome(reply);
           ui.prfError = mutationFailureCopy(reply, {
             action: 'adding the passkey', fallback: 'The passkey could not be added.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           });
         }
       } catch (e) {
@@ -180,7 +180,7 @@ export const VaultSection = {
           ui.recoveryError = mutationFailureCopy(reply, {
             action: 'saving the recovery passphrase',
             fallback: 'The recovery passphrase could not be saved.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           });
         }
       } finally {
@@ -224,14 +224,14 @@ export const VaultSection = {
           // (copy above explains why).
           : (prfPlan
               ? prfPlan.paths.map((flavor, i) =>
-                  m(i === 0 ? 'button' : 'button.secondary', {
+                  m(i === 0 ? 'button.primary' : 'button.secondary', {
                     type: 'button',
                     disabled: ui.prfBusy || ui.prfUncertain,
                     onclick: () => enrollPasskey(flavor),
                   }, ui.prfBusy ? '…'
                     : flavor === 'platform' ? `Add ${platformLabel ?? 'a passkey (this device)'}`
                     : 'Add a security key (YubiKey or other FIDO2 key)'))
-              : [m('button', { type: 'button', disabled: ui.prfBusy || ui.prfUncertain, onclick: () => enrollPasskey(undefined) },
+              : [m('button.primary', { type: 'button', disabled: ui.prfBusy || ui.prfUncertain, onclick: () => enrollPasskey(undefined) },
                   ui.prfBusy ? '…' : 'Add passkey')])
       ) : null,
       // why "recent" and no version trivia: PRF via Windows Hello
@@ -273,7 +273,7 @@ export const VaultSection = {
           }),
         ]),
         m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
-          m('button', { type: 'submit', disabled: ui.recoveryBusy || ui.recoveryUncertain },
+          m('button.primary', { type: 'submit', disabled: ui.recoveryBusy || ui.recoveryUncertain },
             ui.recoveryBusy ? '…' : hasRecovery ? 'Update recovery passphrase' : 'Set recovery passphrase'),
         ]),
         ui.recoveryError   ? m('p.error', ui.recoveryError) : null,
@@ -282,7 +282,7 @@ export const VaultSection = {
 
       m('.settings-divider'),
       m('h3', 'Auto-lock'),
-      m('p', 'Lock the vault after a period of inactivity. While unlocked, your decrypted key is held in memory; auto-lock bounds that window. Re-unlocking is a single tap with a passkey — in the peerd panel.'),
+      m('p', 'Lock the vault after a period of inactivity. While unlocked, your decrypted key is held in memory; auto-lock bounds that window. Re-unlocking is a single tap with a passkey - in the Peerd panel.'),
       m('.input-row', [
         m('label', { for: 'autolock' }, 'Lock when idle for'),
         m('select', {

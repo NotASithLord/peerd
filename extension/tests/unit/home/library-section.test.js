@@ -1,6 +1,8 @@
 // @ts-check
 import m from '/vendor/mithril/mithril.js';
 import { describe, it, expect } from '../../framework.js';
+import { encodeDidKey } from '/shared/address/did.js';
+import { StartSection } from '/home/start-section.js';
 import { LibrarySection } from '/home/library-section.js';
 
 // Two apps, one favorited, distinct updatedAt so sort order is stable.
@@ -65,7 +67,9 @@ const focusedAction = (action) => () =>
 
 /**
  * @param {FakeSend} send
- * @param {{ dweb?: boolean }} [attrs]
+ * @param {{ dweb?: boolean, vaultLocked?: boolean, onRequireUnlock?: (scope?: 'agent'|'share'|'remove') => void,
+ *   onDiscover?: () => void, onDetails?: (id: string) => void,
+ *   manageId?: string | null, onManageShown?: () => void }} [attrs]
  */
 const mountView = async (send, attrs = {}) => {
   const root = document.createElement('div');
@@ -104,6 +108,24 @@ const need = (root, sel, _ctor) => {
   return /** @type {T} */ (el);
 };
 
+// Open the Manage app dialog of the first card (or of one app).
+/**
+ * @param {ParentNode} root
+ * @param {string} [appId]
+ */
+const openManage = async (root, appId) => {
+  need(root, appId ? `[data-app-id="${appId}"] .library-kebab` : '.library-kebab').click();
+  await flush();
+};
+
+/** @param {ParentNode} root */
+const rowLabels = (root) => [...root.querySelectorAll('.library-manage .pd-menu-row')].map((row) => row.textContent);
+
+const toastText = () => {
+  const toast = document.getElementById('pd-toast');
+  return toast && !toast.hidden ? toast.textContent : '';
+};
+
 // byText + click, asserting presence — mirrors the old `.find(...).click()`.
 /**
  * @param {ParentNode} root
@@ -124,6 +146,68 @@ describe('home.library', () => {
       expect(names(root)).toEqual(['Snake Game', 'Calculator']);
     } finally { unmount(); }
   });
+  it('shows the offline count, one overflow button and the maker in the browser', async () => {
+    const page = document.documentElement;
+    const previous = page.dataset.shell;
+    const send = makeSend();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      page.dataset.shell = 'browser';
+      m.mount(root, { view: () => m(LibrarySection, { send }) });
+      await flush();
+      expect(need(root, '.library-heading p').textContent).toBe('2 apps available offline');
+      expect(need(root, '.library-meta').textContent).toBe('You made this');
+      expect(need(root, '.library-more').getAttribute('aria-label')).toBe('More actions');
+      expect(root.querySelector('.library-refresh')).toBeFalsy();
+      expect(root.querySelectorAll('.library-header button').length).toBe(1);
+      let discovered = false;
+      m.mount(root, { view: () => m(StartSection, { send, onDiscover: () => { discovered = true; } }) });
+      await flush();
+      expect(need(root, 'svg.start-wordmark').getAttribute('aria-label')).toBe('Peerd');
+      expect(need(root, '.new-search').textContent).toBe('Search apps');
+      expect(root.querySelector('input')).toBeFalsy();
+      clickText(root, '.start-tile:last-child', 'Discover apps');
+      expect(discovered).toBe(true);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+      if (previous === undefined) delete page.dataset.shell;
+      else page.dataset.shell = previous;
+    }
+  });
+
+  it('rows show no star, no tag and no colored letter tile', async () => {
+    const { root, unmount } = await mountView(makeSend());
+    try {
+      expect(root.querySelector('.library-star')).toBeFalsy();
+      expect(root.querySelector('.library-tag')).toBeFalsy();
+      expect(root.querySelector('.library-avatar')).toBeFalsy();
+      expect(root.querySelectorAll('.library-card .app-mark--letter').length).toBe(2);
+      expect(root.querySelector('.library-card')?.textContent?.includes('game')).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('the overflow menu holds file import, Git import and the favorites filter', async () => {
+    const { root, unmount } = await mountView(makeSend());
+    try {
+      const trigger = need(root, '.library-more', HTMLButtonElement);
+      trigger.focus();
+      trigger.click();
+      await flush();
+      const items = [...root.querySelectorAll('.library-menu button')];
+      expect(items.map((item) => item.textContent)).toEqual(['Add from a file', 'Import from Git', 'Show favorites only']);
+      expect(items.map((item) => item.getAttribute('role'))).toEqual(['menuitem', 'menuitem', 'menuitemcheckbox']);
+      expect(document.activeElement?.textContent).toBe('Add from a file');
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(document.activeElement?.textContent).toBe('Import from Git');
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush();
+      await focusSettles(() => document.activeElement === trigger);
+      expect(root.querySelector('.library-menu')).toBeFalsy();
+      expect(document.activeElement).toBe(trigger);
+    } finally { unmount(); }
+  });
 
   it('imports a GitHub App from a discoverable Library form', async () => {
     const send = makeSend({
@@ -135,11 +219,13 @@ describe('home.library', () => {
     });
     const { root, unmount } = await mountView(send);
     try {
-      clickText(root, 'button', 'Import Git');
+      need(root, '.library-more').click();
+      await flush();
+      clickText(root, '.library-menu button', 'Import from Git');
       await flush();
       const url = need(root, 'input[aria-label="Git repository URL"]', HTMLInputElement);
       const ref = need(root, 'input[aria-label="Git branch or tag"]', HTMLInputElement);
-      const name = need(root, 'input[aria-label="Imported App display name"]', HTMLInputElement);
+      const name = need(root, 'input[aria-label="Name for the imported app"]', HTMLInputElement);
       url.value = 'https://github.com/example/notes';
       ref.value = 'release';
       name.value = 'Shared Notes';
@@ -147,7 +233,7 @@ describe('home.library', () => {
       ref.dispatchEvent(new Event('input'));
       name.dispatchEvent(new Event('input'));
       await flush();
-      clickText(root, 'button', 'Clone App');
+      clickText(root, 'button', 'Import');
       await flush();
       expect(send.calls.find((call) => call.type === 'apps/import-git')).toEqual({
         type: 'apps/import-git',
@@ -155,83 +241,164 @@ describe('home.library', () => {
         ref: 'release',
         name: 'Shared Notes',
       });
-      expect(root.textContent).toContain('opened it with its bound actor');
+      expect(root.textContent).toContain('Imported Shared Notes from Git and opened it.');
     } finally { unmount(); }
   });
-
   it('favorites-only filter hides non-favorites', async () => {
     const { root, unmount } = await mountView(makeSend());
     try {
-      const filter = need(root, 'button[title="Show favorites only"]');
-      expect(filter.getAttribute('aria-label')).toBe('Show favorites only');
-      expect(filter.getAttribute('aria-pressed')).toBe('false');
-      filter.click();
+      const filter = async () => {
+        need(root, '.library-more').click();
+        await flush();
+        return /** @type {HTMLElement} */ (byText(root, '.library-menu button', 'Show favorites only'));
+      };
+      const off = await filter();
+      expect(off.getAttribute('aria-checked')).toBe('false');
+      off.click();
       await flush();
       expect(names(root)).toEqual(['Snake Game']);
-      expect(filter.getAttribute('aria-label')).toBe('Show favorites only');
-      expect(filter.getAttribute('aria-pressed')).toBe('true');
-      expect(filter.getAttribute('title')).toBe('Show all apps');
-      filter.click();
+      expect(root.querySelector('.library-menu')).toBeFalsy();
+      const on = await filter();
+      expect(on.getAttribute('aria-checked')).toBe('true');
+      on.click();
       await flush();
       expect(names(root)).toEqual(['Snake Game', 'Calculator']);
-      expect(filter.getAttribute('aria-pressed')).toBe('false');
     } finally { unmount(); }
   });
 
-  it('moves focus through the actions menu and returns it on Escape', async () => {
-    const { root, unmount } = await mountView(makeSend());
+  it('the favorites filter with no favorite offers the full list', async () => {
+    const plain = FIXTURE.map((app) => ({ ...app, favorite: false }));
+    const { root, unmount } = await mountView(makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(plain) }) }));
+    try {
+      need(root, '.library-more').click();
+      await flush();
+      clickText(root, '.library-menu button', 'Show favorites only');
+      await flush();
+      expect(need(root, '.empty-state h2').textContent).toBe('No favorites yet');
+      clickText(root, '.empty-state button', 'Show all apps');
+      await flush();
+      expect(names(root).length).toBe(2);
+    } finally { unmount(); }
+  });
+
+  it('the row button opens Manage app with every action for an app the user made', async () => {
+    const { root, unmount } = await mountView(makeSend(), { dweb: true });
     try {
       const trigger = need(root, '.library-kebab', HTMLButtonElement);
       expect(trigger.getAttribute('aria-label')).toBe('More actions for Snake Game');
-      expect(trigger.title).toBe('More actions');
       trigger.focus();
       trigger.click();
       await flush();
-      expect(document.activeElement?.textContent).toBe('Rename');
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-      expect(document.activeElement?.textContent).toBe('History & Git');
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const dialog = need(root, 'dialog.library-manage', HTMLDialogElement);
+      expect(dialog.open).toBe(true);
+      expect(need(dialog, '.pd-dialog-title').textContent).toBe('Manage app');
+      expect(need(dialog, '.library-manage-id > div').textContent).toBe('Snake GameYou made this');
+      expect(rowLabels(root)).toEqual(['Share', 'Rename', 'History & Git', 'Export', 'Remove from favorites', 'Remove from Library']);
+      expect(need(dialog, '.pd-menu-row--danger').textContent).toBe('Remove from Library');
+      expect(root.querySelector('.pd-switch')).toBeFalsy();
+      const done = need(dialog, '.pd-dialog-foot button.primary');
+      expect(done.textContent).toBe('Done');
+      done.click();
       await flush();
-      await focusSettles(() => document.activeElement === trigger);
-      expect(root.querySelector('.library-menu')).toBeFalsy();
+      expect(root.querySelector('dialog.library-manage')).toBeFalsy();
       expect(document.activeElement).toBe(trigger);
     } finally { unmount(); }
   });
 
-  it('tapping a star dispatches apps/favorite', async () => {
-    const send = makeSend();
-    const { root, unmount } = await mountView(send);
+  it('Manage app follows the app kind: details, share link, own version and size', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'a'.repeat(64);
+    const dwapp_id = 'b'.repeat(64);
+    const apps = [
+      { ...FIXTURE[0], id: 'added', name: 'Notes', source: 'dweb', size: 4096,
+        dweb: { dwapp_id, publisher, version_id, uri: `peerd://${publisher}/${version_id}` } },
+      { ...FIXTURE[1], id: 'builtin', name: 'Charts', favorite: false, starterKey: 'csv-lab' },
+    ];
+    /** @type {string[]} */
+    const opened = [];
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: structuredClone(apps) }),
+      'contacts/list': () => ({ ok: true, contacts: [{ did: publisher, saved: true, name: 'Sam' }] }),
+    });
+    const { root, unmount } = await mountView(send, { dweb: true, onDetails: (id) => { opened.push(id); } });
     try {
-      // Calculator is not a favorite → its card star is titled "Favorite".
-      const star = need(root, 'button[title="Favorite"]');
-      expect(star.getAttribute('aria-label')).toBe('Favorite Calculator');
-      expect(star.getAttribute('aria-pressed')).toBe('false');
-      star.click();
+      await openManage(root, 'added');
+      expect(need(root, '.library-manage-id > div').textContent).toBe('NotesBy Sam \u00b7 Sharing \u00b7 4 KB');
+      expect(rowLabels(root)).toEqual(['App details', 'Share link', 'Rename', 'Make your own version',
+        'History & Git', 'Export', 'Add to favorites', 'Remove from Library']);
+      clickText(root, '.pd-menu-row', 'App details');
       await flush();
-      expect(star.getAttribute('aria-label')).toBe('Favorite Calculator');
-      expect(star.getAttribute('aria-pressed')).toBe('true');
-      expect(star.getAttribute('title')).toBe('Unfavorite');
-      expect(send.calls.find((c) => c.type === 'apps/favorite'))
-        .toEqual({ type: 'apps/favorite', appId: 'app-1', favorite: true });
+      expect(opened).toEqual([dwapp_id]);
+      expect(root.querySelector('dialog.library-manage')).toBeFalsy();
+      await openManage(root, 'builtin');
+      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsBy Peerd');
+      expect(rowLabels(root).includes('App details')).toBe(false);
+      expect(rowLabels(root).includes('Make your own version')).toBe(false);
+      need(root, '.pd-dialog-close').click();
+      await flush();
+      // The name opens the app page when the app has one, else the Manage dialog.
+      need(root, '[data-app-id="added"] .library-identity').click();
+      await flush();
+      expect(opened).toEqual([dwapp_id, dwapp_id]);
+      expect(root.querySelector('dialog.library-manage')).toBeFalsy();
+      need(root, '[data-app-id="builtin"] .library-identity').click();
+      await flush();
+      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsBy Peerd');
     } finally { unmount(); }
   });
 
-  it('delete arms then confirms before dispatching apps/delete', async () => {
+  it('a named app opens its Manage dialog one time and tells the owner', async () => {
+    let shown = 0;
+    const { root, unmount } = await mountView(makeSend(), { manageId: 'app-1', onManageShown: () => { shown += 1; } });
+    try {
+      await flush();
+      expect(need(root, '.library-manage-id > div').textContent).toBe('CalculatorYou made this');
+      expect(shown).toBe(1);
+      clickText(root, '.pd-dialog-foot button', 'Done');
+      await flush();
+      await flush();
+      expect(root.querySelector('dialog.library-manage')).toBeFalsy();
+      expect(shown).toBe(1);
+    } finally { unmount(); }
+  });
+
+  it('Add to favorites dispatches apps/favorite and confirms with a toast', async () => {
     const send = makeSend();
     const { root, unmount } = await mountView(send);
     try {
-      // Secondary actions live behind the kebab now; Delete arms in-menu.
-      need(root, '.library-kebab').click();
+      await openManage(root, 'app-1');
+      clickText(root, '.pd-menu-row', 'Add to favorites');
       await flush();
-      clickText(root, '.library-menu-item', 'Delete');   // arms
+      expect(send.calls.find((c) => c.type === 'apps/favorite'))
+        .toEqual({ type: 'apps/favorite', appId: 'app-1', favorite: true });
+      expect(toastText()).toBe('Added Calculator to favorites');
+      await openManage(root, 'app-1');
+      expect(rowLabels(root).includes('Remove from favorites')).toBe(true);
+    } finally { unmount(); }
+  });
+
+  it('remove asks in a dialog, then dispatches apps/delete and shows a toast', async () => {
+    const send = makeSend();
+    const { root, unmount } = await mountView(send);
+    try {
+      const trigger = need(root, '.library-kebab', HTMLButtonElement);
+      trigger.focus();
+      trigger.click();
       await flush();
+      clickText(root, '.pd-menu-row', 'Remove from Library');
+      await flush();
+      expect(root.querySelector('dialog.library-manage')).toBeFalsy();
+      const dialog = need(root, 'dialog.library-remove', HTMLDialogElement);
+      expect(need(dialog, '.pd-dialog-title').textContent).toBe('Remove Snake Game?');
+      expect(need(dialog, '.pd-dialog-body').textContent).toBe('This removes the app from this computer.');
+      expect([...dialog.querySelectorAll('.pd-dialog-foot button')].map((b) => `${b.className}:${b.textContent}`))
+        .toEqual(['secondary:Cancel', 'primary:Remove']);
       expect(send.calls.some((c) => c.type === 'apps/delete')).toBe(false);
-      const confirm = /** @type {HTMLElement} */ (byText(root, '.library-menu-item', 'Delete?'));
-      confirm.focus();
-      confirm.click();                                  // confirms
+      clickText(dialog, '.pd-dialog-foot button', 'Remove');
       await flush();
       await focusSettles(focusedAction('open'));
-      expect(send.calls.some((c) => c.type === 'apps/delete')).toBe(true);
+      expect(send.calls.some((c) => c.type === 'apps/delete' && c.appId === 'app-2')).toBe(true);
+      expect(toastText()).toBe('Removed Snake Game');
       expect(document.activeElement?.getAttribute('data-library-action')).toBe('open');
       expect(document.activeElement?.closest('.library-card')?.textContent).toContain('Calculator');
     } finally { unmount(); }
@@ -242,89 +409,313 @@ describe('home.library', () => {
       'apps/delete': () => ({
         ok: false,
         code: 'dweb-unshare-failed',
-        error: 'Could not stop sharing, so your local App was kept. Try again when the dweb is available.',
+        error: 'Could not stop sharing, so your Your copy is still on this computer. Try again when the dweb is available.',
       }),
     });
     const { root, unmount } = await mountView(send);
     try {
-      need(root, '.library-kebab').click();
+      const trigger = need(root, '.library-kebab', HTMLButtonElement);
+      trigger.focus();
+      trigger.click();
       await flush();
-      clickText(root, '.library-menu-item', 'Delete');
+      clickText(root, '.pd-menu-row', 'Remove from Library');
       await flush();
-      const confirm = /** @type {HTMLElement} */ (byText(root, '.library-menu-item', 'Delete?'));
-      confirm.focus();
-      confirm.click();
+      clickText(root, '.library-remove .pd-dialog-foot button', 'Remove');
       await flush();
       await focusSettles(focusedAction('more'));
-      expect(root.querySelector('[role="alert"]')?.textContent).toContain('local App was kept');
+      expect(root.querySelector('[role="alert"]')?.textContent).toContain('Your copy is still on this computer');
       expect(document.activeElement?.getAttribute('data-library-action')).toBe('more');
       expect(document.activeElement?.closest('.library-card')?.textContent).toContain('Snake Game');
     } finally { unmount(); }
   });
 
-  it('a seeded (shared/dwapp) app warns about seeding in the delete confirm', async () => {
+  it('a shared app says that the remove also stops sharing', async () => {
     const seeded = [{ id: 'app-9', name: 'Ping Pong', tags: ['dweb'], entryFile: 'index.html',
       favorite: false, source: 'local', thumbnail: null, updatedAt: 3000, shared: true }];
     const send = makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(seeded) }) });
     const { root, unmount } = await mountView(send);
     try {
-      need(root, '.library-kebab').click();
+      await openManage(root);
+      clickText(root, '.pd-menu-row', 'Remove from Library');
       await flush();
-      clickText(root, '.library-menu-item', 'Delete');   // arms
-      await flush();
-      // The confirm names the seeding consequence and the armed label changes.
-      expect(root.textContent).toContain('seeding this app to peers');
-      expect(byText(root, '.library-menu-item', 'Stop sharing & delete?')).toBeTruthy();
-      expect(byText(root, '.library-menu-item', 'Delete?')).toBeFalsy();
-      clickText(root, '.library-menu-item', 'Stop sharing & delete?');
+      expect(need(root, '.library-remove .pd-dialog-body').textContent)
+        .toBe('This removes the app from this computer and stops sharing it. Other people keep their copies.');
+      clickText(root, '.library-remove .pd-dialog-foot button', 'Remove');
       await flush();
       expect(send.calls.some((c) => c.type === 'apps/delete' && c.appId === 'app-9')).toBe(true);
     } finally { unmount(); }
   });
 
-  it('Share opens the namespace dialog and shares with the chosen slug', async () => {
+  it('Cancel and Escape close the remove dialog, send nothing and return focus', async () => {
+    const send = makeSend();
+    const { root, unmount } = await mountView(send);
+    try {
+      const trigger = need(root, '.library-kebab', HTMLButtonElement);
+      for (const leave of ['cancel', 'escape']) {
+        trigger.focus();
+        trigger.click();
+        await flush();
+        clickText(root, '.pd-menu-row', 'Remove from Library');
+        await flush();
+        if (leave === 'cancel') clickText(root, '.library-remove .pd-dialog-foot button', 'Cancel');
+        else need(root, 'dialog.library-remove').dispatchEvent(new Event('cancel', { cancelable: true }));
+        await flush();
+        expect(root.querySelector('dialog.library-remove')).toBeFalsy();
+        expect(document.activeElement).toBe(trigger);
+      }
+      expect(send.calls.some((c) => c.type === 'apps/delete')).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('Share renames the app and uses the new name for the address', async () => {
     const send = makeSend();
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      clickText(root, 'button', 'Share');   // opens the dialog (no dispatch yet)
+      need(root, '.library-kebab').click();
+      await flush();
+      clickText(root, '.pd-menu-row', 'Share');
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      expect(root.textContent).toContain('including data/*.json');
+      expect(root.textContent).toContain('People get everything saved in this app.');
       const input = need(root, '.library-share input', HTMLInputElement);
       expect(input).toBeTruthy();
       expect(input.disabled).toBe(false);        // editable on first share
+      expect(need(root, '.library-share .pd-dialog-title').textContent).toBe('Share Snake Game');
+      expect(root.querySelector('.library-share .library-share-id')).toBeFalsy();
       input.value = 'My Cool App!';
       input.dispatchEvent(new Event('input'));
       await flush();
       clickText(root, '.library-share button', 'Share');
       await flush();
-      await focusSettles(focusedAction('share'));
+      await focusSettles(focusedAction('more'));
       const call = send.calls.find((c) => c.type === 'dweb/base/share-app');
       expect(call?.slug).toBe('my-cool-app');    // slugified
-      expect(document.activeElement?.getAttribute('data-library-action')).toBe('share');
+      expect(document.activeElement?.getAttribute('data-library-action')).toBe('more');
     } finally { unmount(); }
   });
-
-  it('reshare locks the namespace and publishes an update', async () => {
-    const seeded = [{ id: 'app-9', name: 'Ping Pong', tags: ['dweb'], entryFile: 'index.html',
-      favorite: false, source: 'local', thumbnail: null, updatedAt: 3000, shared: true,
-      dweb: { slug: 'ping-pong', publisher: 'did:key:zABCDEFGH', version_id: 'v1', dwapp_id: 'D', seq: 1, local: true } }];
-    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(seeded) }) });
+  it('an unconfirmed rename stops sharing and blocks further changes', async () => {
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: FIXTURE.map((app) => ({ ...app, lastOpenedAt: app.updatedAt })) }),
+      'apps/rename': () => ({ ok: false, outcomeKnown: false }),
+    });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      clickText(root, 'button', 'Reshare');   // shared app → "Reshare", not "Share"
+      need(root, '.library-kebab').click();
+      await flush();
+      clickText(root, '.pd-menu-row', 'Share');
       await flush();
       const input = need(root, '.library-share input', HTMLInputElement);
-      expect(input.disabled).toBe(true);           // locked on reshare
-      expect(input.value).toBe('ping-pong');
-      clickText(root, '.library-share button', 'Publish update');
+      input.value = 'New name';
+      input.dispatchEvent(new Event('input'));
+      await flush();
+      clickText(root, '.library-share button', 'Share');
+      await flush();
+      expect(send.calls.some(call => call.type === 'dweb/base/share-app')).toBe(false);
+      expect(need(root, '.library-card .library-open', HTMLButtonElement).disabled).toBe(true);
+      expect(need(root, '.library-preview[aria-label="Open Snake Game"]', HTMLButtonElement).disabled).toBe(true);
+    } finally { unmount(); }
+  });
+  it('shares an update only after a file change and keeps the original address', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'a'.repeat(64);
+    const seeded = [{ ...FIXTURE[0], shared: true, dweb: {
+      slug: 'ping-pong', publisher, version_id, local: true, uri: `peerd://${publisher}/${version_id}`,
+    } }];
+    let changed = false;
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: structuredClone(seeded) }),
+      'dweb/app-local-changes': () => ({ ok: true, changed }),
+    });
+    const { root, unmount } = await mountView(send, { dweb: true });
+    try {
+      for (const value of [false, true]) {
+        changed = value;
+        need(root, '.library-kebab').click();
+        await flush();
+        clickText(root, '.pd-menu-row', 'Share');
+        await flush();
+        const input = need(root, '.library-share input', HTMLInputElement);
+        expect(input.readOnly).toBe(true);
+        expect(need(root, '.library-share-id > div').textContent).toBe('CalculatorYou made this \u00b7 Sharing');
+        expect(input.value).toBe(`dwapp://content/${publisher.slice(8)}/${version_id}`);
+        expect(!!byText(root, 'button', 'Share an update')).toBe(value);
+        if (!changed) { need(root, '.library-share [aria-label="Close"]').click(); await flush(); }
+      }
+      clickText(root, '.library-share button', 'Share an update');
       await flush();
       const call = send.calls.find((c) => c.type === 'dweb/base/share-app');
       expect(call?.slug).toBe('ping-pong');
     } finally { unmount(); }
   });
+  it('copies an installed app, opens the version, then renames it before sharing', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'a'.repeat(64);
+    const based_on = { dwapp_id: 'b'.repeat(64), publisher, version_id };
+    const installed = { ...FIXTURE[0], source: 'dweb', shared: true,
+      dweb: { ...based_on, uri: `peerd://${publisher}/${version_id}` } };
+    const version = { ...FIXTURE[0], id: 'copy', name: 'My app', dweb: { local: true, based_on } };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [installed] }),
+      'contacts/list': () => ({ ok: true, contacts: [{ did: publisher, saved: true, name: 'Sam' }] }),
+      'apps/make-version': () => ({ ok: true, app: version }),
+    });
+    const { root, unmount } = await mountView(send, { dweb: true });
+    try {
+      expect(need(root, '.library-meta').textContent).toBe('By Sam \u00b7 Sharing');
+      need(root, '.library-kebab').click();
+      await flush();
+      clickText(root, '.pd-menu-row', 'Share link');
+      await flush();
+      expect(need(root, '.library-share .pd-dialog-foot button.primary').textContent).toBe('Copy link');
+      expect(root.querySelector('.library-share button[type=submit]')).toBeFalsy();
+      need(root, '.library-share [aria-label="Close"]').click();
+      await flush();
+      need(root, '.library-kebab').click();
+      await flush();
+      clickText(root, '.pd-menu-row', 'Make your own version');
+      await flush();
+      expect(send.calls.at(-1)).toEqual({ type: 'apps/open', appId: 'copy' });
+      expect(root.textContent).toContain('Your version of Calculator');
+      need(root, '[data-app-id="copy"] .library-kebab').click();
+      await flush();
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
+      expect(root.textContent).toContain('Based on Calculator by Sam');
+      const submit = need(root, '.library-share button[type=submit]', HTMLButtonElement);
+      expect(submit.disabled).toBe(true);
+      const name = need(root, '.library-share input', HTMLInputElement);
+      expect(name.value).toBe('My app');
+      name.value = 'New name';
+      name.dispatchEvent(new Event('input'));
+      const changes = need(root, '.library-share input[maxlength="280"]', HTMLInputElement);
+      changes.value = 'Added a graph';
+      changes.dispatchEvent(new Event('input'));
+      await flush();
+      submit.click();
+      await flush();
+      expect(send.calls.slice(-2)).toEqual([
+        { type: 'apps/rename', appId: 'copy', name: 'New name' },
+        { type: 'dweb/base/share-app', appId: 'copy', changes: 'Added a graph' },
+      ]);
+    } finally { unmount(); }
+  });
+  it('Start opens the latest apps and offers Discover with or without apps', async () => {
+    const many = Array.from({ length: 7 }, (_, index) => ({ ...FIXTURE[0], id: `app-${index}`, name: `App ${index}`, updatedAt: index }));
+    const copies = [
+      { id: 'csv', name: 'Charts', starterKey: 'csv-lab', updatedAt: 10 },
+      { id: 'image', name: 'Desaturator', starterKey: 'wasm-image', updatedAt: 11 },
+      { id: 'rooms', name: 'Chat rooms', dweb: { seed: 'commons' }, updatedAt: 12 },
+    ];
+    for (const apps of [many, [], copies, [...copies, ...many]]) {
+      const send = makeSend({ 'apps/list': () => ({ ok: true, apps }) });
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      let discovered = false;
+      try {
+        m.mount(root, { view: () => m(StartSection, { send, onDiscover: () => { discovered = true; } }) });
+        await flush();
+        expect(root.querySelector('input')).toBeFalsy();
+        const tiles = [...root.querySelectorAll('.start-tile')].map((tile) => tile.textContent);
+        if (apps.length >= many.length) {
+          expect(tiles).toEqual(['AApp 6', 'AApp 5', 'AApp 4', 'AApp 3', 'AApp 2', 'Discover apps']);
+          need(root, '.start-tile').click();
+          await flush();
+          expect(send.calls.at(-1)).toEqual({ type: 'apps/open', appId: 'app-6' });
+          expect(need(root, '.start-tile', HTMLButtonElement).disabled).toBe(false);
+        } else {
+          expect(tiles).toEqual(['Discover apps']);
+          expect(need(root, '.start-empty').textContent).toBe('Apps you add show up here.');
+        }
+        expect(root.querySelector('button.primary, .library-primary')).toBeFalsy();
+        clickText(root, '.start-tile', 'Discover apps');
+        expect(discovered).toBe(true);
+      } finally { m.mount(root, null); root.remove(); }
+    }
+  });
+  it('Start keeps the error line and Try again when the apps do not load', async () => {
+    let fail = true;
+    const send = makeSend({ 'apps/list': () => (fail ? { ok: false } : { ok: true, apps: [] }) });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, { view: () => m(StartSection, { send }) });
+      await flush();
+      expect(need(root, 'p.error').textContent).toBe('Could not load your apps.');
+      fail = false;
+      clickText(root, 'button', 'Try again');
+      await flush();
+      expect(root.querySelector('p.error')).toBeFalsy();
+      expect(root.querySelector('.start-tile')).toBeFalsy();
+    } finally { m.mount(root, null); root.remove(); }
+  });
+  it('the find dialog opens an app, a page, a Discover search and a shared link', async () => {
+    const link = `dwapp://content/${encodeDidKey(new Uint8Array(32)).slice(8)}/${'a'.repeat(64)}`;
+    /** @type {unknown[]} */
+    const seen = [];
+    let networkOn = true;
+    const send = makeSend();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const rows = () => [...root.querySelectorAll('.find-row')].map((row) => row.textContent);
+    /** @param {string} text */
+    const find = async (text) => {
+      if (!root.querySelector('dialog.find-dialog')) { need(root, '.new-search').click(); await flush(); }
+      const input = need(root, '.find-dialog input', HTMLInputElement);
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      await flush();
+      return input;
+    };
+    /** @param {HTMLElement} target @param {string} key */
+    const press = async (target, key) => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      await flush();
+    };
+    try {
+      m.mount(root, { view: () => m(StartSection, {
+        send, dwebBuild: true, networkOn, onNavigate: (/** @type {string} */ view) => { seen.push(view); },
+        onDiscoverHandoff: (/** @type {unknown} */ handoff) => { seen.push(handoff); },
+      }) });
+      await flush();
+      expect(need(root, '.new-search').textContent).toBe('Search apps or open a shared link');
+      const input = await find('');
+      expect(need(root, '.pd-dialog-title').textContent).toBe('Find an app or page');
+      expect(input.placeholder).toBe('App name or shared link');
+      expect(document.activeElement).toBe(input);
+      expect(rows()).toEqual(['Discover', 'Library', 'SSnake GameOpen', 'CCalculatorOpen']);
+      await press(input, 'ArrowDown');
+      expect(document.activeElement?.textContent).toBe('Discover');
+      await press(/** @type {HTMLElement} */ (document.activeElement), 'ArrowDown');
+      expect(document.activeElement?.textContent).toBe('Library');
 
-  it('an available update shows a badge and Update pulls the new version', async () => {
+      await press(await find('snake'), 'Enter');
+      expect(send.calls.at(-1)).toEqual({ type: 'apps/open', appId: 'app-2' });
+      expect(root.querySelector('dialog.find-dialog')).toBeFalsy();
+
+      await press(await find('lib'), 'Enter');
+      await find('charts');
+      expect(rows()).toEqual(['Search Discover for "charts"']);
+      need(root, '.find-row').click();
+      await flush();
+      await find(` ${link} `);
+      expect(rows()).toEqual(['View app']);
+      need(root, '.find-row').click();
+      await flush();
+      expect(seen).toEqual(['library', { query: 'charts' }, { link }]);
+
+      networkOn = false;
+      await find(link);
+      expect(need(root, '.find-row', HTMLButtonElement).disabled).toBe(true);
+      expect(need(root, '.find-rows [role="status"]').textContent).toBe('Turn on the peer network first.');
+      await press(need(root, '.find-dialog input'), 'Enter');
+      await find('zzz');
+      expect(rows()).toEqual([]);
+      expect(need(root, '.find-rows [role="status"]').textContent).toBe('No matching page or app.');
+      expect(seen.length).toBe(3);
+      expect(location.href.includes('dwapp')).toBe(false);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+  it('Update ready installs the new release', async () => {
     const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
       favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
       dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
@@ -335,8 +726,8 @@ describe('home.library', () => {
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
       await flush();                               // let refreshUpdates resolve
-      expect(root.textContent).toContain('new version available');
-      clickText(root, 'button', 'Update');
+      expect(root.textContent).toContain('Update ready');
+      clickText(root, 'button', 'Update ready');
       await flush();
       await focusSettles(focusedAction('open'));
       const call = send.calls.find((c) => c.type === 'dweb/base/update-app');
@@ -345,7 +736,6 @@ describe('home.library', () => {
       expect(document.activeElement?.getAttribute('data-library-action')).toBe('open');
     } finally { unmount(); }
   });
-
   it('reports a committed update cleanup warning without calling the update failed', async () => {
     const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
       favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
@@ -363,13 +753,12 @@ describe('home.library', () => {
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
       await flush();
-      clickText(root, 'button', 'Update');
+      clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('The update was installed. Older shared bytes will be cleaned up');
       expect(root.textContent.includes('update failed')).toBe(false);
     } finally { unmount(); }
   });
-
   it('reports both audit and cleanup warnings after a committed update', async () => {
     const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
       favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
@@ -388,13 +777,12 @@ describe('home.library', () => {
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
       await flush();
-      clickText(root, 'button', 'Update');
+      clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('security audit entry could not be written');
       expect(root.textContent).toContain('Older shared bytes will be cleaned up');
     } finally { unmount(); }
   });
-
   it('an update never overwrites local work without a fork-or-replace choice', async () => {
     const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
       favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
@@ -410,12 +798,12 @@ describe('home.library', () => {
     try {
       await flush();
       expect(root.textContent).toContain('Improve sync');
-      clickText(root, 'button', 'Update');
+      clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('will not overwrite');
       window.dispatchEvent(new Event('focus'));
       await flush();
-      clickText(root, 'button', 'Keep a fork & update');
+      clickText(root, 'button', 'Keep a copy and update');
       await flush();
       const calls = send.calls.filter((c) => c.type === 'dweb/base/update-app');
       expect(calls.at(-1)?.strategy).toBe('fork');
@@ -423,7 +811,6 @@ describe('home.library', () => {
       expect(root.textContent).toContain('Kept your local work');
     } finally { unmount(); }
   });
-
   it('History & Git shows status/log and restore requires a second click', async () => {
     const send = makeSend({
       'apps/repository/status': () => ({ ok: true, status: { oid: 'abcdef123456', branch: 'main', dirty: true, changed: [{ path: 'index.html', status: 'modified' }] }, remote: { url: 'https://github.com/me/app.git', host: 'github.com' } }),
@@ -436,7 +823,7 @@ describe('home.library', () => {
       const trigger = need(root, '.library-kebab', HTMLButtonElement);
       trigger.click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       expect(need(root, '.library-card').classList.contains('is-expanded')).toBe(true);
       expect(need(root, '.library-repository', HTMLElement).getAttribute('role')).toBe('region');
@@ -498,7 +885,6 @@ describe('home.library', () => {
       expect(kebabFocused()).toBe(true);
     } finally { unmount(); }
   });
-
   it('invalidates a cached commit diff when repository state refreshes', async () => {
     let diffRead = 0;
     const send = makeSend({
@@ -511,7 +897,7 @@ describe('home.library', () => {
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       clickText(root, '.library-commit button', 'Diff');
       await flush();
@@ -526,7 +912,6 @@ describe('home.library', () => {
       expect(send.calls.filter((call) => call.type === 'apps/repository/diff').length).toBe(2);
     } finally { unmount(); }
   });
-
   it('uses a developer-supplied checkpoint message', async () => {
     const send = makeSend({
       'apps/repository/status': () => ({ ok: true, status: { oid: 'abcdef123456', branch: 'main', dirty: true, changed: [{ path: 'script.js', status: 'modified' }] }, remote: null }),
@@ -537,7 +922,7 @@ describe('home.library', () => {
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       const input = need(root, '.library-repository-dirty input', HTMLInputElement);
       input.value = 'Explain the renderer fix';
@@ -547,7 +932,6 @@ describe('home.library', () => {
       expect(send.calls.some((c) => c.type === 'apps/repository/commit' && c.message === 'Explain the renderer fix')).toBe(true);
     } finally { unmount(); }
   });
-
   it('keeps an unknown Git mutation fenced until an explicit human acknowledgement', async () => {
     const send = makeSend({
       'apps/repository/status': () => ({ ok: true, status: { oid: 'abcdef123456', branch: 'main', dirty: true, changed: [{ path: 'script.js', status: 'modified' }] }, remote: null }),
@@ -558,12 +942,12 @@ describe('home.library', () => {
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       clickText(root, '.library-repository-dirty button', 'Checkpoint');
       await flush();
       expect(root.textContent).toContain('could not confirm whether save this checkpoint finished');
-      expect(root.textContent).toContain('Recheck Git, inspect the result');
+      expect(root.textContent).toContain('Recheck Git, look at the result');
       expect(root.textContent?.includes('controller-channel-closed')).toBe(false);
       const checkpoint = need(root, '.library-repository-dirty button', HTMLButtonElement);
       expect(checkpoint.disabled).toBe(true);
@@ -573,12 +957,11 @@ describe('home.library', () => {
       clickText(root, '.library-repository-head button', 'Recheck Git');
       await flush();
       expect(need(root, '.library-repository-dirty button', HTMLButtonElement).disabled).toBe(true);
-      clickText(root, '.library-repository-warning button', 'I checked Git; allow changes');
+      clickText(root, '.library-repository-warning button', 'I checked Git. Allow changes');
       await flush();
       expect(need(root, '.library-repository-dirty button', HTMLButtonElement).disabled).toBe(false);
     } finally { unmount(); }
   });
-
   it('treats a rejected Git mutation transport as unknown after Firefox discard', async () => {
     const send = makeSend({
       'apps/repository/status': () => ({ ok: true, status: { oid: 'abcdef123456', branch: 'main', dirty: true, changed: [{ path: 'script.js', status: 'modified' }] }, remote: null }),
@@ -589,19 +972,18 @@ describe('home.library', () => {
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       clickText(root, '.library-repository-dirty button', 'Checkpoint');
       await flush();
       expect(root.textContent).toContain('could not confirm whether save this checkpoint finished');
-      expect(root.textContent).toContain('Recheck Git, inspect the result');
+      expect(root.textContent).toContain('Recheck Git, look at the result');
       expect(root.textContent?.includes('message channel closed')).toBe(false);
       expect(need(root, '.library-repository-dirty button', HTMLButtonElement).disabled).toBe(true);
       expect(root.textContent).toContain('Recheck Git');
       expect(send.calls.filter((call) => call.type === 'apps/repository/commit').length).toBe(1);
     } finally { unmount(); }
   });
-
   it('shows bounded Retry and Close controls when a Git read transport disappears', async () => {
     const send = makeSend({
       'apps/repository/status': () => Promise.reject(new Error('raw-worker-port-error')),
@@ -611,18 +993,17 @@ describe('home.library', () => {
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'History & Git');
+      clickText(root, '.pd-menu-row', 'History & Git');
       await flush();
       expect(root.textContent).toContain('Git took too long to respond');
       expect(root.textContent?.includes('raw-worker-port-error')).toBe(false);
-      expect(root.textContent?.includes('Loading repository')).toBe(false);
+      expect(root.textContent?.includes('Loading history')).toBe(false);
       expect(byText(root, 'button', 'Retry')).toBeTruthy();
       clickText(root, 'button', 'Close');
       await flush();
       expect(root.querySelector('.library-repository')).toBeFalsy();
     } finally { unmount(); }
   });
-
   it('Open dispatches apps/open with the app id', async () => {
     const send = makeSend();
     const { root, unmount } = await mountView(send);
@@ -632,11 +1013,124 @@ describe('home.library', () => {
       expect(send.calls.some((c) => c.type === 'apps/open' && typeof c.appId === 'string')).toBe(true);
     } finally { unmount(); }
   });
-
-  it('empty catalog shows the build-one hint', async () => {
-    const { root, unmount } = await mountView(makeSend({ 'apps/list': () => ({ ok: true, apps: [] }) }));
+  it('an empty Library keeps its heading and offers Discover and file import', async () => {
+    let discovered = false;
+    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: [] }) });
+    const { root, unmount } = await mountView(send, { onDiscover: () => { discovered = true; } });
     try {
-      expect(root.textContent).toContain('No apps yet');
+      expect(need(root, '.library-heading h1').textContent).toBe('Library');
+      expect(root.querySelector('.library-heading p')).toBeFalsy();
+      expect(root.querySelector('.library-find')).toBeFalsy();
+      expect(need(root, '.empty-state h2').textContent).toBe('Your Library is empty');
+      expect(need(root, '.empty-state p').textContent).toBe('Apps you add stay here and open offline.');
+      expect(root.querySelector('.empty-state svg')).toBeFalsy();
+      expect([...root.querySelectorAll('.empty-state button')].map((b) => b.textContent))
+        .toEqual(['Discover apps', 'Add from a file']);
+      expect(need(root, '.empty-state button').classList.contains('primary')).toBe(true);
+      clickText(root, '.empty-state button', 'Discover apps');
+      expect(discovered).toBe(true);
+    } finally { unmount(); }
+    const plain = await mountView(send);
+    try {
+      expect([...plain.root.querySelectorAll('.empty-state button')].map((b) => b.textContent)).toEqual(['Add from a file']);
+    } finally { plain.unmount(); }
+  });
+
+  it('search has a clear button, a result status and a no-match state', async () => {
+    const { root, unmount } = await mountView(makeSend());
+    try {
+      const input = need(root, '.library-search', HTMLInputElement);
+      expect(input.type).toBe('text');
+      expect(root.querySelector('.library-clear')).toBeFalsy();
+      expect(need(root, '[role="status"].sr-only').textContent).toBe('');
+      /** @param {string} value */
+      const type = async (value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await flush();
+      };
+      // Tags still match, but they do not show.
+      await type('math');
+      expect(names(root)).toEqual(['Calculator']);
+      expect(need(root, '.library-page > section > h2').textContent).toBe('Results');
+      expect(need(root, '[role="status"].sr-only').textContent).toBe('1 app found');
+      const clear = need(root, '.library-clear');
+      expect(clear.getAttribute('aria-label')).toBe('Clear search');
+      clear.click();
+      await flush();
+      expect(names(root).length).toBe(2);
+      await type('zzz');
+      expect(need(root, '.empty-state h2').textContent).toBe('No matching apps');
+      expect(need(root, '.empty-state p').textContent).toBe('Try a different name.');
+      expect(need(root, '[role="status"].sr-only').textContent).toBe('No matching apps');
+      const reset = need(root, '.empty-state button.primary');
+      expect(reset.textContent).toBe('Clear search');
+      reset.click();
+      await flush();
+      expect(names(root).length).toBe(2);
+      await type('snake');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flush();
+      expect(need(root, '.library-search', HTMLInputElement).value).toBe('');
+      expect(names(root).length).toBe(2);
+    } finally { unmount(); }
+  });
+
+  it('the slash key focuses search only when no field has focus', async () => {
+    const { root, unmount } = await mountView(makeSend());
+    try {
+      const input = need(root, '.library-search', HTMLInputElement);
+      const press = () => {
+        const event = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+        (document.activeElement ?? document.body).dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      need(root, '.library-open', HTMLButtonElement).focus();
+      expect(press()).toBe(true);
+      expect(document.activeElement).toBe(input);
+      expect(press()).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('Recent shows only opened apps, newest first, as compact cards with no pictures', async () => {
+    const opened = [
+      { ...FIXTURE[0], lastOpenedAt: 10 },
+      { ...FIXTURE[1], lastOpenedAt: 30 },
+      { ...FIXTURE[0], id: 'app-3', name: 'Timer', lastOpenedAt: 20 },
+      { ...FIXTURE[0], id: 'app-4', name: 'Oldest', lastOpenedAt: 5 },
+      { ...FIXTURE[0], id: 'app-5', name: 'Never opened' },
+    ];
+    const { root, unmount } = await mountView(makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(opened) }) }));
+    try {
+      const recent = need(root, '.library-recent');
+      expect([...recent.querySelectorAll('.library-caption strong')].map((n) => n.textContent))
+        .toEqual(['Snake Game', 'Timer', 'Calculator']);
+      expect(recent.classList.contains('is-compact')).toBe(true);
+      expect(recent.querySelector('.app-picture')).toBeFalsy();
+      expect(recent.querySelectorAll('.app-mark').length).toBe(3);
+      expect(need(recent, '.library-caption > span:last-child').textContent).toBe('You made this');
+      const input = need(root, '.library-search', HTMLInputElement);
+      input.value = 'timer';
+      input.dispatchEvent(new Event('input'));
+      await flush();
+      expect(root.querySelector('.library-recent')).toBeFalsy();
+    } finally { unmount(); }
+    const never = await mountView(makeSend());
+    try {
+      expect(never.root.querySelector('.library-recent')).toBeFalsy();
+      expect(never.root.textContent?.includes('Recent')).toBe(false);
+    } finally { never.unmount(); }
+  });
+
+  it('Recent shows the picture area when an opened app has a picture', async () => {
+    const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const apps = [{ ...FIXTURE[0], lastOpenedAt: 10, thumbnail: pixel }, { ...FIXTURE[1], lastOpenedAt: 5 }];
+    const { root, unmount } = await mountView(makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(apps) }) }));
+    try {
+      const recent = need(root, '.library-recent');
+      expect(recent.classList.contains('is-compact')).toBe(false);
+      expect(recent.querySelectorAll('.app-picture').length).toBe(2);
+      expect(recent.querySelectorAll('.app-picture > img').length).toBe(1);
     } finally { unmount(); }
   });
 
@@ -644,10 +1138,10 @@ describe('home.library', () => {
     const send = makeSend();
     const { root, unmount } = await mountView(send);
     try {
-      // Snake Game (favorite) sorts first. Rename lives behind the kebab now.
+      // Snake Game (favorite) sorts first. Rename is a row of the Manage dialog.
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'Rename');
+      clickText(root, '.pd-menu-row', 'Rename');
       await flush();
       const input = need(root, '.library-card input', HTMLInputElement);
       // The field is named for assistive tech and opens with the whole name
@@ -667,14 +1161,13 @@ describe('home.library', () => {
       expect(focusedAction('more')()).toBe(true);
     } finally { unmount(); }
   });
-
   it('rename: Escape cancels without dispatching (the commit guard)', async () => {
     const send = makeSend();
     const { root, unmount } = await mountView(send);
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'Rename');
+      clickText(root, '.pd-menu-row', 'Rename');
       await flush();
       const input = need(root, '.library-card input', HTMLInputElement);
       input.value = 'ShouldNotStick';
@@ -687,39 +1180,18 @@ describe('home.library', () => {
       expect(focusedAction('more')()).toBe(true);
     } finally { unmount(); }
   });
-
-  it('delete: dismissing the menu disarms without dispatching', async () => {
-    const send = makeSend();
-    const { root, unmount } = await mountView(send);
-    try {
-      need(root, '.library-kebab').click();
-      await flush();
-      clickText(root, '.library-menu-item', 'Delete');   // arms
-      await flush();
-      // Dismiss via an outside mousedown — the section-level closer disarms.
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      await flush();
-      expect(send.calls.some((c) => c.type === 'apps/delete')).toBe(false);
-      // Re-open: Delete is disarmed again ('Delete', not 'Delete?').
-      need(root, '.library-kebab').click();
-      await flush();
-      expect(byText(root, '.library-menu-item', 'Delete?')).toBeFalsy();
-      expect(byText(root, '.library-menu-item', 'Delete')).toBeTruthy();
-    } finally { unmount(); }
-  });
-
-  it('favorite failure reverts the star and shows an inline error (grid stays)', async () => {
+  it('favorite failure reverts the choice and shows an inline error (grid stays)', async () => {
     const send = makeSend({ 'apps/favorite': () => ({ ok: false, error: 'nope' }) });
     const { root, unmount } = await mountView(send);
     try {
-      need(root, 'button[title="Favorite"]').click();   // Calculator (not fav)
+      await openManage(root, 'app-1');
+      clickText(root, '.pd-menu-row', 'Add to favorites');
       await flush();
-      // Grid still rendered (inline banner, not a full error screen) and
-      // the optimistic star reverted to outline (title back to 'Favorite').
-      expect(root.querySelector('button[title="Favorite"]')).toBeTruthy();
       expect(names(root).length).toBe(2);
       expect(root.textContent).toContain('Peerd could not update this favorite. Try again.');
       expect(root.textContent.includes('nope')).toBe(false);
+      await openManage(root, 'app-1');
+      expect(rowLabels(root).includes('Add to favorites')).toBe(true);
     } finally { unmount(); }
   });
 
@@ -732,38 +1204,85 @@ describe('home.library', () => {
     });
     const { root, unmount } = await mountView(send);
     try {
-      const star = need(root, 'button[title="Favorite"]', HTMLButtonElement);
-      star.click();
+      /** @returns {Promise<HTMLButtonElement>} */
+      const favoriteRow = async () => {
+        await openManage(root, 'app-1');
+        return /** @type {HTMLButtonElement} */ (byText(root, '.pd-menu-row', 'Add to favorites'));
+      };
+      (await favoriteRow()).click();
       await flush();
       expect(root.textContent).toContain('could not confirm whether update this favorite finished');
       expect(root.textContent.includes('raw private transport text')).toBe(false);
-      expect(star.disabled).toBe(true);
-      star.click();
+      const fenced = await favoriteRow();
+      expect(fenced.disabled).toBe(true);
+      fenced.click();
       await flush();
       expect(send.calls.filter((call) => call.type === 'apps/favorite').length).toBe(1);
-      need(root, 'button[title="Refresh"]').click();
+      need(root, '.pd-dialog-close').click();
       await flush();
-      expect(need(root, 'button[title="Favorite"]', HTMLButtonElement).disabled).toBe(true);
-      clickText(root, 'button', 'I checked this App; allow changes');
+      need(root, 'button[aria-label="Refresh"]').click();
       await flush();
-      expect(need(root, 'button[title="Favorite"]', HTMLButtonElement).disabled).toBe(false);
+      const still = await favoriteRow();
+      expect(still.disabled).toBe(true);
+      need(root, '.pd-dialog-close').click();
+      await flush();
+      clickText(root, 'button', 'I checked. Allow changes');
+      await flush();
+      expect((await favoriteRow()).disabled).toBe(false);
     } finally { unmount(); }
   });
 
   it('export dispatches export/artifact for the app', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origClick = HTMLAnchorElement.prototype.click;
+    /** @type {string[]} */
+    const downloads = [];
+    URL.createObjectURL = () => 'blob:test-export';
+    URL.revokeObjectURL = () => {};
+    HTMLAnchorElement.prototype.click = function click() {
+      downloads.push(this.download);
+    };
     const send = makeSend({ 'export/artifact': () => ({ ok: true, filename: 'x.peerd', envelope: { v: 1 } }) });
     const { root, unmount } = await mountView(send);
     try {
       need(root, '.library-kebab').click();
       await flush();
-      clickText(root, '.library-menu-item', 'Export');
+      clickText(root, '.pd-menu-row', 'Export');
       await flush();
       expect(send.calls.find((c) => c.type === 'export/artifact'))
         .toEqual({ type: 'export/artifact', kind: 'app', id: 'app-2' });
-    } finally { unmount(); }
+      expect(downloads).toEqual(['x.peerd']);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      HTMLAnchorElement.prototype.click = origClick;
+      unmount();
+    }
   });
 
-  it('a load failure shows an error screen that Refresh recovers', async () => {
+  it('removing a shared app while locked requests the remove unlock prompt scope', async () => {
+    /** @type {Array<string | undefined>} */
+    const scopes = [];
+    const send = makeSend({
+      'apps/delete': () => ({ ok: false, error: 'vault-locked' }),
+    });
+    const { root, unmount } = await mountView(send, {
+      vaultLocked: true,
+      onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope); },
+    });
+    try {
+      await openManage(root, 'app-2');
+      clickText(root, '.pd-menu-row', 'Remove from Library');
+      await flush();
+      need(root, '.library-remove button.primary').click();
+      await flush();
+      expect(scopes).toEqual(['remove']);
+    } finally {
+      unmount();
+    }
+  });
+  it('a load failure shows an error screen that Try again recovers', async () => {
     let firstCall = true;
     const send = makeSend({
       'apps/list': () => {
@@ -773,10 +1292,9 @@ describe('home.library', () => {
     });
     const { root, unmount } = await mountView(send);
     try {
-      expect(root.textContent).toContain('boom');
-      const refresh = need(root, 'button[title="Refresh"]');
-      expect(refresh.getAttribute('aria-label')).toBe('Refresh');
-      refresh.click();
+      expect(need(root, '[role="alert"]').textContent).toBe('Could not load your apps.');
+      expect(root.querySelector('.library-more')).toBeFalsy();
+      clickText(root, 'button', 'Try again');
       await flush();
       // Recovered: grid shows and the error cleared (refresh resets it).
       expect(names(root)).toEqual(['Snake Game', 'Calculator']);

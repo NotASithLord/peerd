@@ -9,13 +9,14 @@
 // mount this shell directly (the same constraint that forced logs-view
 // into a try/catch around m.route.param, solved structurally here).
 //
-// Brand rule: monochrome shell; the wordmark in the nav rail (and on
-// the gate) is the only color carrier. Error red stays the lone
-// semantic exception.
+// Brand rule: the wordmark drawing takes the text color. No part of the
+// shell carries a brand color.
 
 import m from '/vendor/mithril/mithril.js';
 import { CHANNEL, DWEB_ENABLED } from '/shared/channel-config.js';
 import { openHome } from '/shared/open-home.js';
+import { wordmark } from '/shared/peerd-logo.js';
+import { icon } from '/shared/icons.js';
 // Reused-in-place management surfaces (sidepanel/ is chassis, not a
 // peerd-* module, so no import boundary applies).
 import { SkillsView } from '/sidepanel/components/skills-view.js';
@@ -24,6 +25,7 @@ import { DenylistView } from '/sidepanel/components/denylist-view.js';
 import { LearnedOriginsView } from '/sidepanel/components/learned-origins-view.js';
 import { PacedOriginsView } from '/sidepanel/components/paced-origins-view.js';
 import { ActorIsolationBanner } from '/sidepanel/components/actor-isolation-banner.js';
+import { VaultGate } from '/sidepanel/components/vault-gate-lazy.js';
 import { ProvidersSection } from '../sections/providers.js';
 import { BehaviorSection } from '../sections/behavior.js';
 import { VoiceSection } from '../sections/voice.js';
@@ -85,61 +87,36 @@ const NAV = [
 ];
 
 const SECTION_TITLES = Object.fromEntries(NAV.flatMap((g) => g.items));
+// Settings sections that read or write secrets, credentials, memory, chat
+// history, or agent-only config prompt for the passcode in place.
+const LOCKED_SECTIONS = new Set([
+  'providers', 'behavior', 'voice', 'skills', 'hooks',
+  'memory', 'costs', 'contributor-metrics', 'vault',
+  'api-integrations', 'denylist', 'learned-sites', 'paced-sites', 'activity',
+]);
 
-// Five-block wordmark: same construction as the panel TopBar's. It plays the
-// type→colorize render-in every time this tab becomes visible: the first open
-// AND each time you switch back to it (the "swapback" that mirrors the panel
-// hiding its mark while options is foregrounded).
-//
-// Why a visibilitychange listener + reflow rather than Mithril state/redraw: a
-// plain tab switch doesn't reload this page, and a hidden (background) tab is
-// throttled: rAF is paused, so a redraw-driven replay never fires while
-// hidden and the away→back transition is missed. So we restart the CSS
-// animation directly: toggle the class off, force a reflow, toggle it back on.
-// The intro CSS lives in the panel's styles.css, which this page links first.
-// Local copy on purpose (importing app.js would drag the whole panel view
-// graph in).
-const Wordmark = () => {
-  /** @type {HTMLElement | null} */
-  let el = null;
-  const replay = () => {
-    if (document.hidden || !el) return;
-    el.classList.remove('wordmark--intro');
-    void el.offsetWidth;                       // reflow so re-adding restarts it
-    el.classList.add('wordmark--intro');
-    // re-fade the adjacent preview badge in step with the logo
-    const badge = /** @type {HTMLElement | null} */ (el.parentElement?.querySelector('.channel-badge') ?? null);
-    if (badge) {
-      badge.classList.remove('channel-badge--in');
-      void badge.offsetWidth;
-      badge.classList.add('channel-badge--in');
-    }
-  };
-  return {
-    oncreate: (/** @type {{ dom: HTMLElement }} */ v) => { el = v.dom; document.addEventListener('visibilitychange', replay); },
-    onremove: () => document.removeEventListener('visibilitychange', replay),
-    view: () => m('.wordmark.wordmark--intro', {
-      'aria-label': 'peerd: back to home', role: 'link', tabindex: '0',
-      title: 'Back to peerd home', style: 'cursor: pointer',
-      onclick: () => openHome(),
-      onkeydown: (/** @type {KeyboardEvent} */ e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openHome(); } },
-    }, [
-      m('.block.b-p', 'p'),
-      m('.block.b-e', 'e'),
-      m('.block.b-e2', 'e'),
-      m('.block.b-r', 'r'),
-      m('.block.b-d', 'd'),
-      m('.wordmark-cursor', { 'aria-hidden': 'true' }),
-    ]),
-  };
+// why a link role on the nav mark: it opens Home, and the drawing inside is
+// hidden from assistive tech so the link has one name.
+const openHomeOnKey = (/** @type {KeyboardEvent} */ event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  openHome();
 };
+const navWordmark = () => m('.options-wordmark', {
+  'aria-label': 'Peerd: back to home', role: 'link', tabindex: '0',
+  onclick: () => openHome(),
+  onkeydown: openHomeOnKey,
+}, wordmark({ clipId: 'peerd-wm-options-nav', role: null, 'aria-label': null, 'aria-hidden': 'true' }));
+// why attributes: the gate card rules belong to the first-run work, and an
+// svg with no size fills its row.
+const gateWordmark = () => wordmark({ clipId: 'peerd-wm-options-gate', width: 180, height: 36 });
 
 /**
  * @param {string | null} heading
  * @param {string} copy
  */
 const gate = (heading, copy) => m('.options-gate', m('.options-gate-card', [
-  m(Wordmark),
+  gateWordmark(),
   heading ? m('h2', heading) : null,
   m('p', copy),
 ]));
@@ -168,7 +145,10 @@ const OptionsApp = {
 
   /** @param {{state:any,attrs:{state:any,send:Send}}} vnode @param {{attrs:{state:any}}} old */
   onbeforeupdate(vnode, old) {
-    if (!old.attrs.state && vnode.attrs.state) OptionsApp.refreshSuggestions(vnode);
+    const wasUnlocked = old.attrs.state?.vault?.initialized && !old.attrs.state?.vault?.locked;
+    const isUnlocked = vnode.attrs.state?.vault?.initialized && !vnode.attrs.state?.vault?.locked;
+    if (!wasUnlocked && isUnlocked) OptionsApp.refreshSuggestions(vnode);
+    if (wasUnlocked && !isUnlocked) vnode.state.suggestionsCount = null;
     return true;
   },
 
@@ -179,7 +159,8 @@ const OptionsApp = {
 
   /** @param {{ state: any, attrs: { state: any, send: Send } }} vnode */
   refreshSuggestions(vnode) {
-    if (!vnode.attrs.state) return;
+    const s = vnode.attrs.state;
+    if (!s || !s.vault?.initialized || s.vault.locked) return;
     vnode.attrs.send({ type: 'memory/suggestions' }).then((/** @type {any} */ r) => {
       vnode.state.suggestionsCount = r?.ok ? (r.suggestions?.length ?? 0) : 0;
       m.redraw();
@@ -187,6 +168,21 @@ const OptionsApp = {
       vnode.state.suggestionsCount = 0;
       m.redraw();
     });
+  },
+
+  // why no fold here: the page entry reads the state again after a lock, and
+  // the locked state replaces this page with the gate.
+  /** @param {{ state: { lockBusy?: boolean, lockFailed?: boolean }, attrs: { send: Send } }} vnode */
+  async lock(vnode) {
+    const ui = vnode.state;
+    if (ui.lockBusy) return;
+    ui.lockBusy = true;
+    ui.lockFailed = false;
+    try {
+      const reply = await vnode.attrs.send({ type: 'vault/lock' });
+      ui.lockFailed = reply?.ok !== true;
+    } catch { ui.lockFailed = true; }
+    finally { ui.lockBusy = false; m.redraw(); }
   },
 
   /** @param {{ state: any, attrs: { state: any, send: Send, section: string,
@@ -203,10 +199,10 @@ const OptionsApp = {
     if (!state) {
       if (vnode.attrs.stateLoadFailed) {
         return m('.options-gate', m('.options-gate-card', [
-          m(Wordmark),
+          gateWordmark(),
           m('h2', 'Peerd is restarting'),
           m('p', 'Peerd did not finish starting this page.'),
-          m('button', {
+          m('button.primary', {
             type: 'button',
             onclick: () => vnode.attrs.retryState?.(),
           }, 'Retry'),
@@ -214,29 +210,18 @@ const OptionsApp = {
       }
       return gate(null, 'Loading…');
     }
-    if (!state.vault?.initialized) {
-      return gate('Set up peerd first',
-        'There’s no vault yet. Open the peerd panel from the extension '
-        + 'icon to set up peerd: this page picks the new state up when '
-        + 'you return.');
-    }
-    if (state.vault.locked) {
-      return gate('Vault locked',
-        'Unlock peerd in the peerd panel, then come back: this page '
-        + 'refreshes when it regains focus.');
-    }
+    const vaultLocked = !state.vault?.initialized || state.vault.locked === true;
+    if (vaultLocked) ui.suggestionsCount = null;
+    const gateSection = vaultLocked && LOCKED_SECTIONS.has(section);
 
     const count = ui.suggestionsCount ?? 0;
-    // why Backup & restore is not current on the page Discover's Try opens:
-    // that page is titled Try an app, and only adds the app.
-    const trying = section === 'transfer' && m.route.param('starter') !== undefined;
     /** @param {[string, string]} entry */
     const navItem = ([id, label]) => m('a.options-nav-item', {
       href: `#!/${id}`,
-      class: section === id && !trying ? 'is-active' : '',
+      class: section === id ? 'is-active' : '',
       // why aria-current: the class alone marks the active entry visually;
       // a screen reader needs the programmatic current-page state.
-      'aria-current': section === id && !trying ? 'page' : undefined,
+      'aria-current': section === id ? 'page' : undefined,
     }, [
       label,
       // Memory carries the pending-suggestions badge so proposals are
@@ -250,28 +235,34 @@ const OptionsApp = {
 
     return m('.options-shell', [
       m('nav.options-nav', { 'aria-label': 'Settings sections' }, [
-        m(Wordmark),
-        CHANNEL === 'preview'
-          ? m('span.channel-badge.channel-badge--in', { title: 'peerd preview: dweb preview package' }, 'preview')
-          : null,
+        navWordmark(),
         NAV.flatMap((group) => [
           m('.options-nav-group', group.label),
           ...group.items.map(navItem),
         ]),
+        // why plain text: the store build is the normal state and shows no line.
+        CHANNEL === 'preview' || CHANNEL === 'dev' ? m('p.options-nav-channel', `Channel: ${CHANNEL}`) : null,
       ]),
       m('main.options-content', m('.options-page', [
-        // why its own title: Discover's Try opens Backup & restore with a
-        // starter, and that page only adds the app to the Library.
-        m('h2', trying ? 'Try an app' : SECTION_TITLES[section] ?? 'Settings'),
-        m(ActorIsolationBanner, { capability: state.capabilities?.actorExecution, send }),
-        OptionsApp.section(vnode),
+        // why before the title: the button floats to the end of the title line.
+        !vaultLocked ? m('button.secondary.options-lock', {
+          type: 'button',
+          disabled: ui.lockBusy === true,
+          onclick: () => OptionsApp.lock(vnode),
+        }, [icon('lock', 16), 'Lock']) : null,
+        m('h2', SECTION_TITLES[section] ?? 'Settings'),
+        ui.lockFailed ? m('p.error', { role: 'alert' }, 'Peerd could not lock the vault. Try again.') : null,
+        !vaultLocked ? m(ActorIsolationBanner, { capability: state.capabilities?.actorExecution, send }) : null,
+        gateSection
+          ? m('.vault-inline-section', m(VaultGate, { state, send, promptScope: 'agent' }))
+          : OptionsApp.section(vnode),
       ])),
     ]);
   },
 
-  /** @param {{ attrs: { state: any, send: Send, section: string }, state: any }} vnode */
+  /** @param {{ attrs: { state: any, send: Send, section: string, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} vnode */
   section(vnode) {
-    const { state, send, section } = vnode.attrs;
+    const { state, send, section, getVaultSnapshot } = vnode.attrs;
     switch (section) {
       case 'providers': return m(ProvidersSection, { state, send });
       case 'behavior':  return m(BehaviorSection, { state, send });
@@ -287,7 +278,7 @@ const OptionsApp = {
         onSuggestionsChanged: () => OptionsApp.refreshSuggestions(vnode),
       });
       case 'costs':     return m(CostsSection, { state, send });
-      case 'transfer':  return m.fragment({}, [m(TransferSection, { send, starter: m.route.param('starter'), key: m.route.param('starter') ?? 'transfer' })]);
+      case 'transfer':  return m(TransferSection, { state, send, getVaultSnapshot });
       case 'contributor-metrics': return CONTRIBUTOR_METRICS_ENABLED
         ? m(ContributorMetricsSection, { send }) : null;
       case 'vault':     return m(VaultSection, { state, send });

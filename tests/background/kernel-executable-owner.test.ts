@@ -12,6 +12,7 @@ import {
   makeKernelDwebAdmission,
   makeKernelExecutableAdmission,
 } from '../../extension/background/kernel-executable-owner.js';
+import { makeKernelDemandRoutes } from '../../extension/background/kernel-demand-routes.js';
 
 const runtimeModule = (onTransfer = (_authorization: symbol) => {}) => ({
   createKernelExecutableRuntime: () => ({
@@ -124,7 +125,8 @@ describe('kernel executable owner', () => {
       ['pod/cancel-io', 'pod'], ['pod/get-meta', 'pod'], ['pod/git', 'pod'],
       ['pod/web-fetch', 'pod'], ['sw/web-fetch', 'webFetch'],
       ['sw/web-fetch-abort', 'webFetch'], ['export/artifact', 'artifactExport'],
-      ['import/inspect', 'options'], ['import/apply', 'options'], ['apps/delete', 'home'],
+      ['import/inspect', 'options'], ['import/apply', 'options'], ['apps/delete', 'home'], ['apps/make-version', 'home'],
+      ['starters/inspect', 'home'], ['starters/add', 'home'],
       ['app/actor-chat', 'app'], ['actors/call', 'relay'],
       ['site-fetch/call', 'relay'], ['script/model-call', 'relay'],
       ['script-run/abort', 'relay'], ['a2a/call', 'relay'],
@@ -136,6 +138,31 @@ describe('kernel executable owner', () => {
       called.length = 0;
       expect(admit(route, {}, sender)).toBe(true);
       expect(called).toEqual([owner]);
+    }
+    // Home reads art for any app it lists. An app tab reads only its own.
+    called.length = 0;
+    expect(admit('apps/art', { appIds: ['app-1', 'app-2'] }, sender)).toBe(true);
+    expect(called).toEqual(['home']);
+    const seen: unknown[] = [];
+    const tabOnly = makeKernelExecutableAdmission({
+      home: () => false,
+      app: (_sender: unknown, message: { appId?: string }) => { seen.push(message); return message.appId === 'app-1'; },
+    });
+    expect(tabOnly('apps/art', { appIds: ['app-1'] }, sender)).toBe(true);
+    expect(seen).toEqual([{ appId: 'app-1' }]);
+    for (const message of [{ appIds: ['app-2'] }, { appIds: ['app-1', 'app-2'] }, { appIds: [] }, { appIds: 'app-1' }, { appId: 'app-1' }, {}]) {
+      expect(tabOnly('apps/art', message, sender)).toBe(false);
+    }
+    // Only the Home page reaches the key-only starter routes.
+    const notHome = makeKernelExecutableAdmission({
+      pod: gate('pod'), webFetch: gate('webFetch'), artifactExport: gate('artifactExport'),
+      options: gate('options'), home: () => false, app: gate('app'), relay: gate('relay'),
+      engine: gate('engine'),
+    });
+    for (const route of ['starters/inspect', 'starters/add']) {
+      called.length = 0;
+      expect(notHome(route, { key: 'csv-lab' }, sender)).toBe(false);
+      expect(called).toEqual([]);
     }
     expect(admit('legacy/semantic-route', {}, sender)).toBe(false);
     expect(admit('actor/spawn', {}, sender)).toBe(false);
@@ -430,5 +457,56 @@ describe('kernel executable owner', () => {
     expect(offers[0].transfer[0]).toBe(channel.port2);
     channel.port1.close();
     channel.port2.close();
+  });
+
+  test('app/actor-chat is captured at demand entry and never runs after a later unlock during route load', async () => {
+    const kernelSrc = readFileSync(join(import.meta.dir, '../../extension/background/vault-kernel.js'), 'utf8');
+    const captureMatch = /captureContext:\s*\(n\)\s*=>\s*(\/(?:\\.|[^/\n])+\/)\.test\(n\)/.exec(kernelSrc);
+    expect(captureMatch).not.toBeNull();
+    const captureRegex = new RegExp(captureMatch![1].slice(1, -1));
+    expect(captureRegex.test('app/actor-chat')).toBe(true);
+
+    let locked = true;
+    let chatCalls = 0;
+    let markLoadStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+    let releaseDemandLoad!: () => void;
+    const demandGate = new Promise<void>((resolve) => { releaseDemandLoad = resolve; });
+    const owner = createKernelExecutableOwner({
+      admit: () => true,
+      captureUnlockAuthority: () => {
+        const wasLocked = locked;
+        return () => !wasLocked;
+      },
+      runtime: {},
+      createRuntime: () => ({
+        routes: Object.fromEntries(KERNEL_EXECUTABLE_ROUTE_NAMES.map((name) => [name,
+          async () => {
+            if (name === 'app/actor-chat') chatCalls += 1;
+            return { ok: true, name };
+          }])),
+        makeTransferRoutes: () => Object.fromEntries(KERNEL_TRANSFER_ROUTE_NAMES.map((name) => [name, () => ({ ok: true })])),
+      }),
+    });
+    const demandRoutes = makeKernelDemandRoutes({
+      names: ['app/actor-chat'],
+      captureContext: (name) => captureRegex.test(name) ? { unlockedAtEntry: !locked } : undefined,
+      load: async () => {
+        markLoadStarted();
+        await demandGate;
+        return owner.routes;
+      },
+    });
+    const pendingLocked = demandRoutes['app/actor-chat']({ type: 'app/actor-chat', appId: 'app-1', message: 'hi' }, {});
+    await loadStarted;
+    // Unlock BEFORE the demand route loader resolves!
+    locked = false;
+    releaseDemandLoad();
+    expect(await pendingLocked).toEqual({ ok: false, error: 'vault-locked', outcomeKnown: true });
+    expect(chatCalls).toBe(0);
+    // A new request entered after unlock succeeds.
+    expect(await demandRoutes['app/actor-chat']({ type: 'app/actor-chat', appId: 'app-1', message: 'hi' }, {}))
+      .toEqual({ ok: true, name: 'app/actor-chat' });
+    expect(chatCalls).toBe(1);
   });
 });

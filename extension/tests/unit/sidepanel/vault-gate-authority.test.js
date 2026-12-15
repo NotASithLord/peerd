@@ -43,24 +43,123 @@ const mountGate = (state, send) => {
 };
 
 describe('sidepanel.vault-gate cleanup posture', () => {
-  for (const cleanup of ['pending', 'unconfirmed', 'restart-required']) it(`keeps unlock unavailable while cleanup is ${cleanup}`, async () => {
-    const state = stateFor({ initialized: true, prfEnrolled: false });
-    state.vault.hasRecovery = true;
-    state.vault.lockCleanup = cleanup;
-    /** @type {Message[]} */ const sent = [];
-    const { root, unmount } = mountGate(state, async message => { sent.push(message); return { ok: true }; });
+  for (const initialized of [true, false]) {
+    for (const cleanup of ['pending', 'unconfirmed', 'restart-required']) {
+      it(`keeps ${initialized ? 'unlock' : 'setup'} unavailable while cleanup is ${cleanup}`, async () => {
+        const state = stateFor({ initialized, prfEnrolled: false });
+        state.vault.hasRecovery = initialized;
+        state.vault.lockCleanup = cleanup;
+        /** @type {Message[]} */ const sent = [];
+        const { root, unmount } = mountGate(state, async message => {
+          sent.push(message);
+          return { ok: false, error: 'vault-cleanup-unconfirmed' };
+        });
+        try {
+          expect(root.textContent).toContain('Vault locked.');
+          expect(root.querySelector('input[type="password"]')).toBe(null);
+          expect(!!root.querySelector('[role="status"]')).toBe(true);
+          const retry = root.querySelector('button');
+          if (cleanup === 'unconfirmed') {
+            expect(retry?.textContent).toBe('Retry shutdown');
+            retry?.click();
+            await waitFor(() => root.querySelector('#vault-error') !== null);
+            expect(sent).toEqual([{ type: 'vault/lock' }]);
+            expect(root.querySelector('#vault-error')?.textContent).toContain('Quit and restart Peerd');
+          } else expect(retry).toBe(null);
+          if (cleanup === 'restart-required') expect(root.textContent).toContain('Fully quit and restart your browser');
+        } finally { unmount(); }
+      });
+    }
+  }
+});
+
+// why: a host with no WebAuthn goes straight to the passphrase paths.
+const HAVE_WEBAUTHN = typeof PublicKeyCredential !== 'undefined'
+  && typeof navigator.credentials?.create === 'function';
+
+describe('sidepanel.vault-gate look and copy', () => {
+  /** @param {ParentNode} root */
+  const openPassphraseSetup = (root) => {
+    if (!HAVE_WEBAUTHN) return;
+    const link = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Use a passphrase instead');
+    if (!link) throw new Error('passphrase path missing');
+    link.click();
+    m.redraw.sync();
+  };
+  /** @param {ParentNode} root */
+  const texts = (root) => [...root.querySelectorAll('button')].map((button) => button.textContent);
+  /** @param {ParentNode} root */
+  const noOldBrand = (root) => {
+    expect(root.querySelectorAll('.vault-brand svg[aria-label="Peerd"]').length).toBe(1);
+    expect(root.querySelector('.vault-lockmark, .brand-version, .brand-tagline, .wordmark, .block, canvas')).toBe(null);
+    expect(root.querySelector('[style*="font-size"]')).toBe(null);
+    expect((root.textContent ?? '').includes('Your browser. Your AI.')).toBe(false);
+  };
+
+  it('setup shows the wordmark, the plain heading and both vault paths', () => {
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), async () => ({ ok: true }));
     try {
-      expect(root.textContent).toContain('Vault locked.');
-      expect(root.querySelector('input[type="password"]')).toBe(null);
-      expect(!!root.querySelector('[role="status"]')).toBe(true);
-      const retry = root.querySelector('button');
-      if (cleanup === 'unconfirmed') {
-        expect(retry?.textContent).toBe('Retry shutdown');
-        retry?.click();
-        await Promise.resolve();
-        expect(sent).toEqual([{ type: 'vault/lock' }]);
-      } else expect(retry).toBe(null);
-      if (cleanup === 'restart-required') expect(root.textContent).toContain('Fully quit and restart your browser');
+      noOldBrand(root);
+      if (HAVE_WEBAUTHN) {
+        expect(root.querySelector('h2')?.textContent).toBe('Set up Peerd');
+        expect(root.textContent).toContain('Create a vault with a passkey or a security key. '
+          + 'It encrypts your keys and secrets on this computer. There is no password to remember.');
+        expect(root.querySelector('.auth-actions button')?.classList.contains('primary')).toBe(true);
+      }
+      openPassphraseSetup(root);
+      noOldBrand(root);
+      expect(root.querySelector('h2')?.textContent).toBe('Set a passphrase');
+      expect(root.textContent).toContain('We cannot recover it for you.');
+      expect(root.querySelector('.passphrase-floor-hint')?.textContent).toBe('At least 8 characters');
+      expect([...root.querySelectorAll('label')].map((label) => label.textContent)).toEqual(['Passphrase', 'Confirm passphrase']);
+      expect(root.querySelector('button[type="submit"]')?.classList.contains('primary')).toBe(true);
+      expect(texts(root)).toEqual(HAVE_WEBAUTHN ? ['Create vault', 'Use a passkey instead'] : ['Create vault']);
+      // The floor is a told rule: a short passphrase marks the hint and sends nothing.
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).requestSubmit();
+      m.redraw.sync();
+      expect(root.querySelector('.passphrase-floor-hint')?.classList.contains('is-violated')).toBe(true);
+    } finally { unmount(); }
+  });
+
+  it('passphrase setup still sends vault/initialize', async () => {
+    /** @type {Message[]} */ const sent = [];
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }),
+      async message => { sent.push(message); return { ok: true }; });
+    try {
+      openPassphraseSetup(root);
+      for (const id of ['#pass', '#pass2']) {
+        const field = /** @type {HTMLInputElement} */ (root.querySelector(id));
+        field.value = 'fixture passphrase';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).requestSubmit();
+      await waitFor(() => sent.some(({ type }) => type === 'vault/initialize'));
+      expect(sent.filter(({ type }) => type === 'vault/initialize'))
+        .toEqual([{ type: 'vault/initialize', passphrase: 'fixture passphrase' }]);
+    } finally { unmount(); }
+  });
+
+  it('the locked gate names the state and keeps each unlock path', () => {
+    const passkey = stateFor({ initialized: true, prfEnrolled: true });
+    passkey.vault.hasRecovery = true;
+    passkey.vault.lockReason = 'idle';
+    passkey.settings.vaultAutoLockMs = 15 * 60_000;
+    const { root, unmount } = mountGate(passkey, async () => ({ ok: true }));
+    try {
+      noOldBrand(root);
+      expect(root.querySelector('h2')?.textContent).toBe('Peerd is locked');
+      expect(root.querySelector('.gate-lock-note')?.textContent)
+        .toBe('Locked after 15 minutes without use. Your apps and chats are still here.');
+      if (HAVE_WEBAUTHN) {
+        expect(texts(root)).toEqual(['Unlock with passkey', 'Use recovery passphrase']);
+        expect(root.querySelector('button')?.classList.contains('primary')).toBe(true);
+        /** @type {HTMLButtonElement} */ (root.querySelectorAll('button')[1]).click();
+        m.redraw.sync();
+      }
+      expect(root.querySelector('h2')?.textContent).toBe('Peerd is locked');
+      expect(root.querySelector('label')?.textContent).toBe('Recovery passphrase');
+      expect(texts(root)).toEqual(HAVE_WEBAUTHN ? ['Unlock', 'Use passkey'] : ['Unlock']);
+      expect(root.querySelector('button[type="submit"]')?.classList.contains('primary')).toBe(true);
     } finally { unmount(); }
   });
 });
@@ -210,7 +309,7 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
       expect(typeof commits[0].credentialId).toBe('string');
       expect(typeof commits[0].prfSalt).toBe('string');
       expect(typeof commits[0].prfOutput).toBe('string');
-      expect(root.textContent).toContain('Wait a moment while peerd reconciles');
+      expect(root.textContent).toContain('Wait a moment while Peerd reconciles');
     } finally { unmount(); }
   });
 
@@ -241,7 +340,7 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
         'did not confirm whether that finished') === true);
       expect(sends.filter(({ type }) => type === 'vault/prfStatus').length).toBe(1);
       expect(sends.filter(({ type }) => type === 'vault/unlockPrf').length).toBe(1);
-      expect(root.textContent).toContain('Wait a moment while peerd reconciles');
+      expect(root.textContent).toContain('Wait a moment while Peerd reconciles');
     } finally { unmount(); }
   });
 });

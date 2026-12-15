@@ -20,6 +20,7 @@ import { applyFetchExtract } from '/shared/fetch-extract.js';
 import { bytesToBase64 } from '/shared/cold-util.js';
 import { normalizeApiOrigin } from '/shared/api-origin.js';
 import { needsWebWriteConfirm } from '/peerd-engine/authority.js';
+import { makeAppArtHost } from './app-art-client.js';
 import { createAppClient } from './app-client.js';
 import { createAppQuiescence } from './app-quiescence.js';
 import { createAppTabTracker } from './app-tab-tracker.js';
@@ -95,10 +96,23 @@ export const createKernelEngineLive = async (deps) => {
     tracker: podTabTracker,
     sendTabMessage: deps.browser.tabs.sendMessage.bind(deps.browser.tabs),
   });
+  // why Chrome only: the decode runs in the keyless offscreen document. The
+  // Firefox background page holds the vault key, so it never decodes a picture
+  // and each app keeps its letter mark there.
+  const appArt = !deps.firefox && typeof deps.withDomLease === 'function'
+    ? makeAppArtHost({
+      idb: deps.idb,
+      ensureHost: deps.ensureOffscreen,
+      sendMessage: (/** @type {object} */ message) => deps.withDomLease(
+        () => deps.browser.runtime.sendMessage(message),
+      ),
+    })
+    : undefined;
   const appClient = createAppClient({
     registry: appRegistry,
     tracker: appTabTracker,
     idb: deps.idb,
+    art: appArt,
     beforeOpfsMutation: () => deps.canWrite('app-manifests'),
     onManifestMutation: deps.onAppManifestMutation,
     resolveOwnerRoot: deps.resolveAppOwnerRoot,
@@ -224,6 +238,7 @@ export const createKernelEngineLive = async (deps) => {
     getCurrentSessionId: () => deps.sessionCache.sessionGet('currentSessionId'),
     onAppDeleted: deps.onAppDeleted,
     canWrite: () => deps.canWrite('engine-registries'),
+    captureUnlockAuthority: deps.captureUnlockAuthority,
   });
 };
 

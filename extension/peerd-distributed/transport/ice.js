@@ -30,7 +30,7 @@ export class DirectPathUnavailableError extends Error {
     const tail = llOnly ? 'and only LINK-LOCAL IPv6 (fe80::, does not route across networks).' : 'with no global IPv6 path.';
     super(
       `no direct path between peers — local[${fmt(local)}] remote[${fmt(remote)}]. `
-      + `peerd ships no TURN relay (NORTH-STAR D-5): no routable path — symmetric-NAT IPv4 ${tail} `
+      + `Peerd ships no TURN relay (NORTH-STAR D-5): no routable path - symmetric-NAT IPv4 ${tail} `
       + 'This failure is surfaced, not silently relayed.',
     );
     this.name = 'DirectPathUnavailableError';

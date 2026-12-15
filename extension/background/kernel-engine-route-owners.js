@@ -61,8 +61,10 @@ export const makeKernelArtifactRoutes = (deps) => {
   );
   const load = makeKernelLazyOwner(deps, (live) => live);
   const write = makeSerialLane();
-  const apply = async (/** @type {any} */ message = {}, /** @type {any} */ sender = undefined) => {
-    if (!deps.isAllowed('import/apply', message, sender)) {
+  const apply = (/** @type {'import/apply'|'starters/add'} */ name) => async (
+    /** @type {any} */ message = {}, /** @type {any} */ sender = undefined,
+  ) => {
+    if (!deps.isAllowed(name, message, sender)) {
       return { ok: false, error: 'artifact-route-unauthorized', outcomeKnown: true };
     }
     return write(async () => {
@@ -106,24 +108,32 @@ export const makeKernelArtifactRoutes = (deps) => {
       };
       const route = makeEngineRoutes({
         ...live, appClient, jsRegistry, vmRegistry, browser, opfsHelpers, pushState,
-      })['import/apply'];
+      })[name];
       return settleKernelEffect(
         () => route(message, sender), state, 'artifact-import-outcome-unknown', true,
       );
     });
   };
-  return Object.freeze({ ...read, 'import/apply': apply });
+  return Object.freeze({
+    ...read, 'import/apply': apply('import/apply'), 'starters/add': apply('starters/add'),
+  });
 };
 
-/** @param {Record<string,any>} deps */
-export const makeKernelAppDeleteRoutes = (deps) => {
+/** @param {Record<string,any>} deps
+ * @returns {Readonly<Record<string,(message?:any,sender?:any)=>Promise<any>>>} */
+export const makeKernelAppMutationRoutes = (deps) => {
   const load = makeKernelLazyOwner(deps, (live) => live);
   const write = makeSerialLane();
   return Object.freeze({
-    'apps/delete': async (/** @type {any} */ message = {}, /** @type {any} */ sender = undefined) => {
+    ...makeOwner(deps, ['apps/make-version'], 'app-version-unauthorized', deps.isAllowed),
+    ...makeOwner(deps, ['apps/art'], 'app-art-unauthorized', deps.isAllowed),
+    'apps/delete': async (/** @type {any} */ message = {}, /** @type {any} */ sender = undefined, /** @type {any} */ context = undefined) => {
       if (!deps.isAllowed('apps/delete', message, sender)) {
         return { ok: false, error: 'app-delete-unauthorized', outcomeKnown: true };
       }
+      const unlockedAtEntry = typeof context?.unlockedAtEntry === 'boolean'
+        ? context.unlockedAtEntry
+        : (typeof deps.captureUnlockAuthority === 'function' ? deps.captureUnlockAuthority()() : undefined);
       return write(async () => {
         const live = await load();
         const state = makeKernelEffectState();
@@ -154,7 +164,8 @@ export const makeKernelAppDeleteRoutes = (deps) => {
         };
         const route = makeEngineRoutes({ ...live, appClient, browser })['apps/delete'];
         return settleKernelEffect(
-          () => route(message, sender), state, 'app-delete-outcome-unknown', true,
+          () => route(message, sender, unlockedAtEntry !== undefined ? { unlockedAtEntry } : undefined),
+          state, 'app-delete-outcome-unknown', true,
         );
       });
     },

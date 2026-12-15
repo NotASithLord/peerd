@@ -5,7 +5,7 @@ import {
   BROWSER, CHANNEL, CHANNEL_DEFAULTS, CONTROLLER_BUILD_DIGEST, DWEB_ENABLED,
 } from '/shared/build-config.js';
 import browser from '/shared/browser-api.js';
-import { base64ToBytes } from '/shared/cold-util.js';
+import { base64ToBytes, withDeadline } from '/shared/cold-util.js';
 import { makeBoundedModuleLoader } from '/shared/bounded-module-load.js';
 import {
   KERNEL_ADMINISTRATIVE_ROUTE_NAMES,
@@ -94,6 +94,7 @@ import {
   makeVaultKernelRoutes,
   makeSystemReadRoutes,
   prepareVaultKernel,
+  createVaultLockEpoch,
   createVaultPostureIndex,
   createKernelSessionReader,
   createKernelProfileAuthority,
@@ -180,7 +181,7 @@ const packagedFetch = (/** @type {string|URL|Request} */ input,
   /** @type {RequestInit|undefined} */ init = undefined) => globalThis.fetch(input, init);
 const {
   trusted, sidepanelUi, homeUi, humanUi, optionsUi, evalUi, voiceUi, micUi,
-  notebookUi, appUi, offscreenUi, sidepanelPortUi,
+  notebookUi, appUi, appTabUi, offscreenUi, sidepanelPortUi,
 } = createKernelSenderPolicy({
   runtimeId, extensionOrigin, sidepanelUrl, homeUrl, optionsUrl, evalRunnerUrl,
   notebookTabUrl, offscreenUrl, appTabUrl, micUrl,
@@ -239,6 +240,7 @@ const generation = makeKernelGenerationLifecycle({
 /** @type {ReturnType<typeof featureHost.attachFirefoxActorLifetime>|null} */
 let firefoxActorLifetime = null;
 let retireControllerOnHostLoss = () => {};
+let signalVaultLockRevocation = () => {};
 const featureHost = createKernelFeatureHost({
   browser,
   identity: kernelIdentity,
@@ -261,6 +263,7 @@ const featureHost = createKernelFeatureHost({
   // why: Chrome does not reliably emit MessagePort close when its offscreen
   // renderer dies. The authenticated feature-host Port is the lifetime oracle.
   onHostLost: () => retireControllerOnHostLoss(),
+  onVaultRevoke: () => signalVaultLockRevocation(),
   loadFirefoxLifetime: kernelFirefox
     ? () => Promise.resolve(makeFirefoxGuard.firefoxLifetime) : undefined,
 });
@@ -322,10 +325,61 @@ const vaultReady = prepareVaultKernel({
   defaultAutoLockMs: DEFAULT_AUTO_LOCK_MS,
 });
 void vaultReady.then(() => { kernelVaultReadyAt = kernelClockNow(); });
-const featureHostReady = vaultReady.then(({ resumed }) =>
-  featureHost.settleVaultBoot({ resumed }));
-const kernelReady = Promise.all([generation.ready(), vaultReady, featureHostReady]);
-void kernelReady.then(() => { kernelReadyAt = kernelClockNow(); });
+const vaultLockEpoch = createVaultLockEpoch({ session: sessionCache });
+let lockEpochBumpedForLock = true;
+const recordRealLock = () => {
+  if (lockEpochBumpedForLock) return;
+  lockEpochBumpedForLock = true;
+  void vaultLockEpoch.bump();
+};
+let vaultTransitionSeq = 0;
+let bootCleanupUnconfirmed = false;
+const captureUnlockAuthority = () => {
+  if (vault.isLocked()) return () => false;
+  const seq = vaultTransitionSeq;
+  return () => !vault.isLocked() && vaultTransitionSeq === seq;
+};
+const noop = () => {};
+let settled = false, settleVault = noop, failVault = (/** @type {any} */ _e) => {};
+let resolveBootRecovery = (/** @type {any} */ _v) => {};
+const bootRecovery = new Promise((r) => { resolveBootRecovery = r; });
+const vaultBoot = new Promise((r, j) => { settleVault = () => { settled = true; r(undefined); }; failVault = j; });
+const featureHostReady = vaultReady.then(async ({ resumed }) => {
+  try {
+    if (resumed) {
+      lockEpochBumpedForLock = false;
+      await vaultLockEpoch.load();
+    }
+    const result = await featureHost.settleVaultBoot({
+      resumed,
+      onBootLocked: async () => {
+        const seq = ++vaultTransitionSeq;
+        lockEpochBumpedForLock = true;
+        await vaultLockEpoch.bump();
+        broadcastVaultState(true);
+        if (!dwebCustodyOwner) return { ok: true };
+        return dwebCustodyOwner.onVaultLocked(seq).catch(() => ({ ok: false, error: 'dweb-self-stop-unconfirmed' }));
+      },
+      onVaultSettled: settleVault,
+    });
+    if (result && 'ok' in result && result.ok === false) {
+      throw new Error(typeof result.error === 'string' ? result.error : 'vault-cleanup-unconfirmed');
+    }
+    return result;
+  } catch (e) {
+    if (!settled) {
+      bootCleanupUnconfirmed = true;
+      lockLifecycle.markUnconfirmed();
+      failVault(e);
+      return bootRecovery;
+    }
+    throw e;
+  }
+});
+const baseReady = [generation.ready(), vaultReady];
+const kernelStateReady = Promise.all([...baseReady, vaultBoot.catch(noop)]);
+const kernelReady = Promise.all([...baseReady, featureHostReady]);
+void kernelReady.then(() => { kernelReadyAt = kernelClockNow(); }, noop);
 const ensureDwebFeature = () => featureHost.ensureDwebFeature(kernelReady);
 const coldReceipts = createKernelColdReceipts({
   store: {
@@ -367,7 +421,7 @@ if (firefoxActorLifetime) {
 const forwardVoiceEvent = (/** @type {any} */ event) => {
   uiPorts.broadcast(event);
   if (event?.type === 'voice/error') {
-    void voiceCustody.teardown().catch(() => {});
+    void voiceCustody.teardown().catch(noop);
   }
   return { ok: true };
 };
@@ -458,7 +512,7 @@ const stateSnapshot = async (authority = lockLifecycle.state() && vault.isLocked
   // then select only the authority-proven current root below.
   const capturedActorProjections = controllerRelays()?.actorSnapshots?.() ?? {};
   if (!authority) {
-    await kernelReady;
+    await kernelStateReady;
     const current = await generation.reconcile();
     if (!current.ok) throw new Error(current.error);
     const indexed = vaultPosture.snapshot() ?? await vaultPosture.read();
@@ -472,12 +526,13 @@ const stateSnapshot = async (authority = lockLifecycle.state() && vault.isLocked
   // This is a read-only projection, never a writable preference. Defaults
   // are not consent; settings-store persists only explicit user overrides.
   const settings = settingsStore.get();
-  let session = {
+  const emptySession = {
     sessionId: null, messages: [], cost: null,
     permission: { mode: 'act', confirmActions: false },
     provider: null, customSystemPrompt: null, toolManifest: null, goalStopNote: null,
     title: null, todos: null,
   };
+  let session = { ...emptySession };
   let profile = null;
   let currentSession = null;
   if (!authority.locked) {
@@ -510,22 +565,28 @@ const stateSnapshot = async (authority = lockLifecycle.state() && vault.isLocked
       onboardingComplete: durableProfile.onboardingComplete,
     };
   }
-  const actorProjection = !authority.locked && typeof session.sessionId === 'string'
-    ? capturedActorProjections[session.sessionId]
-      ?? controllerRelays()?.actorSnapshot?.(session.sessionId) ?? null
-    : null;
   const providerView = authority.locked
     ? LOCKED_PROVIDER_AUTHORITY_VIEW
     : await providerProjection.peek(currentSession, false)
       ?? pendingProviderView(settings, currentSession);
   const coldActorIsolation = controllerRelays() ? null : await readColdActorIsolation(actorIsolationState, actorHost);
+  if (!authority.locked && vault.isLocked()) {
+    authority = vault.snapshot();
+    session = { ...emptySession };
+    profile = null;
+  }
+  const effectiveProviderView = authority.locked ? LOCKED_PROVIDER_AUTHORITY_VIEW : providerView;
+  const actorProjection = !authority.locked && typeof session.sessionId === 'string'
+    ? capturedActorProjections[session.sessionId]
+      ?? controllerRelays()?.actorSnapshot?.(session.sessionId) ?? null
+    : null;
   return buildVaultKernelState({
     kernel: generation.identity, status: authority, ...authority, autoLockMs,
     generation: projectionGeneration,
     actorHost,
     runtimeCapabilities, lockCleanup: lockLifecycle.state(),
     settings: { ...settings, dwebChoiceMade: typeof settingsStore.stored().dwebEnabled === 'boolean' },
-    session, ...providerView, profile,
+    session, ...effectiveProviderView, profile,
     actorProjection,
     // why: re-read the live owner after storage IO so its newer health wins.
     actorIsolation: controllerRelays()?.getActorIsolation?.() ?? coldActorIsolation,
@@ -572,21 +633,94 @@ const onKernelSettingsChanged = async (/** @type {Record<string,any>} */ patch) 
     await kernelUpdateCustody?.onSettingsChanged();
   }
   if (patch.dwebEnabled === false) await featureHost.runtime.disable('dweb');
-  else if (patch.dwebEnabled === true && !vault.isLocked()) {
-    await featureHost.runtime.resume({ dwebEnabled: true });
+  else if (patch.dwebEnabled === true) {
+    if (vault.isLocked()) await featureHost.runtime.bootLocked({ dwebEnabled: true });
+    else await featureHost.runtime.resume({ dwebEnabled: true });
   }
+};
+const vaultStateMeta = async () => ({ lockEpoch: await vaultLockEpoch.current() });
+const broadcastVaultState = (/** @type {boolean} */ locked) => {
+  const m = { type: 'vault/state', locked, initialized: vault.isInitialized(), lockCleanup: lockLifecycle.state() };
+  uiPorts.broadcast(m);
+  try { void browser.runtime.sendMessage(m).catch(noop); } catch {}
+};
+signalVaultLockRevocation = () => {
+  const seq = ++vaultTransitionSeq;
+  recordRealLock();
+  controllerGateway.retire();
+  broadcastVaultState(true);
+  dwebCustodyOwner?.signalVaultLocked?.(seq);
 };
 const lockLifecycle = createVaultLockLifecycle({
   revoke: () => {
-    demandPlane?.invalidateDwebPublications?.();
-    controllerGateway.retire();
+    signalVaultLockRevocation();
   },
   voice: () => voiceCustody.teardown(),
-  stop: () => featureHost.vaultLocked(),
+  stop: async () => {
+    const dwebStopTask = dwebCustodyOwner
+      ? Promise.resolve(dwebCustodyOwner.onVaultLocked(vaultTransitionSeq))
+          .catch(() => ({ ok: false, error: 'dweb-self-stop-unconfirmed' }))
+      : Promise.resolve({ ok: true });
+    const hostStopTask = withDeadline(
+      () => Promise.resolve(featureHost.vaultLocked()),
+      10_000,
+      () => new Error('feature-host-lock-timeout'),
+    ).catch(() => [{ ok: false, error: 'feature-host-lock-failed' }]);
+    const [selfStop, hostResults] = await Promise.all([dwebStopTask, hostStopTask]);
+    const allHostOk = Array.isArray(hostResults) && hostResults.every((r) => r?.ok === true);
+    if (selfStop?.ok === true && allHostOk) {
+      const wasBootUnconfirmed = bootCleanupUnconfirmed;
+      bootCleanupUnconfirmed = false;
+      if ((selfStop?.retired || wasBootUnconfirmed) && settingsStore.get().dwebEnabled === true) {
+        const restart = featureHost.runtime.bootLocked({ dwebEnabled: true });
+        if (wasBootUnconfirmed) resolveBootRecovery(restart);
+        else void restart.catch(noop);
+      } else if (wasBootUnconfirmed) {
+        resolveBootRecovery(undefined);
+      }
+    }
+    return [selfStop, ...(Array.isArray(hostResults) ? hostResults : [{ ok: false }])];
+  },
   firefox: kernelFirefox,
-  publish: () => { if (vault.isLocked()) void pushState(vault.snapshot()).catch(() => {}); },
+  publish: () => {
+    if (vault.isLocked()) {
+      void pushState(vault.snapshot()).catch(noop);
+      broadcastVaultState(true);
+    }
+  },
 });
 const lockFeatureHost = lockLifecycle.run;
+const afterVaultOpen = async (/** @type {boolean} */ init) => {
+  lockEpochBumpedForLock = false;
+  const seq = ++vaultTransitionSeq;
+  const current = () => seq === vaultTransitionSeq && !vault.isLocked();
+  if (!current()) return;
+  await vaultLockEpoch.current();
+  if (!current()) return;
+  if (init) {
+    await sessionCache.sessionDelete('currentSessionId').catch(noop);
+    if (!current()) return;
+  }
+  await featureHost.runtime.revoke('controller').catch(noop);
+  if (!current()) return;
+  if (!init) {
+    if (demandPlane && !await demandPlane.hydrateKeyedOrigins()) {
+      throw new Error('kernel-keyed-origin-hydration-failed');
+    }
+    if (!current()) return;
+  }
+  await dwebCustodyOwner?.onVaultUnlocked?.(seq);
+  if (!current()) return;
+  const res = init
+    ? await featureHost.vaultInitialized({ isCurrent: current })
+    : await featureHost.vaultUnlocked({ isCurrent: current });
+  if (!current()) return;
+  broadcastVaultState(false);
+  if (init) return res;
+  const sessionId = await sessionCache.sessionGet('currentSessionId');
+  if (!current()) return;
+  await recoveryCustody.resume(sessionId);
+};
 const recoveryCustody = createKernelRecoveryCustody({
   kv,
   alarms: browser.alarms,
@@ -614,34 +748,26 @@ void kernelReady.then(async () => {
 }).catch((error) => console.warn('[kernel] interrupted turn recovery failed', error));
 
 const vaultRoutes = makeVaultKernelRoutes({
-  ready: kernelReady,
+  ready: kernelStateReady,
   deps: {
     vault, auditLog, kv, idb, base64ToBytes, purgeVaultBlob, sessionCache,
     pushState,
     VaultAlreadyInitializedError, WrongPassphraseError, VaultNotInitializedError,
     RecoveryPassphraseNotSetError, PrfNotEnrolledError, PrfUnlockFailedError,
     VaultLockedError,
-    onInitialized: featureHost.vaultInitialized,
-    onUnlocked: async () => {
-      // why: an already-mounted controller may have observed a locked-start
-      // hydration refusal. Restore keyed-origin sensitivity before any durable
-      // controller lease or actor mailbox is allowed to wake.
-      if (demandPlane && !await demandPlane.hydrateKeyedOrigins()) {
-        throw new Error('kernel-keyed-origin-hydration-failed');
-      }
-      await featureHost.vaultUnlocked();
-      await recoveryCustody.resume(await sessionCache.sessionGet('currentSessionId'));
-    },
+    onInitialized: () => afterVaultOpen(true),
+    onUnlocked: () => afterVaultOpen(false),
     onLocked: lockFeatureHost,
+    skipVaultLockOnRetry: () => bootCleanupUnconfirmed && vault.isLocked(),
     beforeUnlock: () => lockLifecycle.state()
       ? { ok: false, error: `vault-cleanup-${lockLifecycle.state()}` } : null,
   },
 });
 const indexedVaultRoutes = makeIndexedVaultRoutes({
-  routes: vaultRoutes, posture: vaultPosture, vault, pushState,
+  routes: vaultRoutes, posture: vaultPosture, vault, pushState, vaultStateMeta, lockCleanup: lockLifecycle.state,
 });
 const routeProvenance = makeKernelRouteProvenance({
-  humanUi, homeUi, sidepanelUi, optionsUi, evalUi, appUi, voiceUi, offscreenUi, micUi,
+  humanUi, homeUi, sidepanelUi, optionsUi, evalUi, appUi, appTabUi, voiceUi, offscreenUi, micUi,
   actorSpawnUi: notebookUi,
   vaultRoutes: Object.keys(indexedVaultRoutes),
 });
@@ -714,6 +840,7 @@ const loadDemandPlane = makeBoundedModuleLoader(async () => {
     normalizeEngine: normalizeVoiceEngine,
     onSettingsChanging: onKernelSettingsChanging,
     onSettingsChanged: onKernelSettingsChanged,
+    captureUnlockAuthority,
     sessions: kernelSessions,
     contextSnapshots,
     scriptRuns,
@@ -823,6 +950,8 @@ const demandRoutes = makeKernelDemandRoutes({
   names: demandRouteNames,
   loadCode: 'kernel-demand-routes-load-failed',
   timeoutCode: 'kernel-demand-routes-load-timeout',
+  captureContext: (n) => /^(app(s\/delete|\/actor-chat)|dweb\/base\/(share-app|room|announce))$/.test(n)
+    ? { unlockedAtEntry: !vault.isLocked() } : undefined,
   interrupt: {
     name: 'agent/stop', guards: ['agent/send'],
     refusal: () => ({
@@ -867,7 +996,7 @@ const networkOwner = createKernelBrowserNetworkOwner({
   containOutcome: browserChildOutcomes.contain,
   settleOutcome: browserChildOutcomes.settle,
   releaseOutcome: browserChildOutcomes.release,
-  audit: (/** @type {any} */ entry) => { void auditLog.append(entry).catch(() => {}); },
+  audit: (/** @type {any} */ entry) => { void auditLog.append(entry).catch(noop); },
   guardFirefoxChildRequest: (/** @type {any} */ event) =>
     childGuard.onNavigationTarget(event),
   releaseChild: (/** @type {number} */ tabId) => childGuard.release(tabId),
@@ -984,6 +1113,10 @@ const privateTransfer = makePrivateTransferPort({
   handlers: Object.fromEntries(KERNEL_TRANSFER_ROUTE_NAMES.map((name) => [name, async (
     /** @type {any} */ message = {},
   ) => {
+    const locked = { ok: false, error: 'vault-locked', outcomeKnown: true };
+    const gated = name === 'transfer/import' || name === 'transfer/export';
+    const isCurrent = gated ? captureUnlockAuthority() : () => true;
+    if (gated && !isCurrent()) return locked;
     let routes;
     try {
       routes = await (await loadDemandPlane()).makeTransferRoutes(transferAuthorization);
@@ -998,7 +1131,11 @@ const privateTransfer = makePrivateTransferPort({
         retryable: true,
       };
     }
-    try { return await routes[name](message); }
+    if (gated && !isCurrent()) return locked;
+    try {
+      const reply = await routes[name](message, gated ? { isCurrent } : undefined);
+      return name === 'transfer/export' && !isCurrent() ? locked : reply;
+    }
     catch {
       return {
         ok: false,
@@ -1088,6 +1225,7 @@ const routes = {
     policy: denylistPolicy,
     networkCustody,
     auditLog,
+    isVaultLocked: () => vault.isLocked(),
   }),
 };
 
@@ -1101,13 +1239,14 @@ kernelEvents.event(
   humanRoutes: new Set(),
   routeProvenance,
   bindReply: generation.bindCurrent,
+  isVaultLocked: () => vault.isLocked(),
 })));
 
 const broadcastSurfaces = () => {
   const sidePanelOpen = uiPorts.hasNamed('sidepanel');
   uiPorts.broadcast({ type: 'surfaces', sidePanelOpen });
   try {
-    void browser.runtime.sendMessage({ type: 'surfaces/changed', sidePanelOpen }).catch(() => {});
+    void browser.runtime.sendMessage({ type: 'surfaces/changed', sidePanelOpen }).catch(noop);
   } catch {}
 };
 const uiPortOwner = createKernelUiPortOwner({
@@ -1143,6 +1282,10 @@ const dwebCustodyOwner = DWEB_ENABLED ? targetAddon.dwebCustody({
   retireDwebHost: () => featureHost.runtime.retireActiveHost('dweb-custody-unknown'),
   active: () => settingsStore.get().dwebEnabled === true,
   vault,
+  kv,
+  idb,
+  notifyHost: (/** @type {any} */ msg) => browser.runtime.sendMessage(msg),
+  hasOffscreen: featureHost.hasOffscreen,
   auditLog,
   listApps: async () => (await loadDemandPlane()).listApps(),
 }) : null;
@@ -1173,9 +1316,19 @@ kernelEvents.event(
 
 vault.subscribe((event) => {
   if (event?.type === 'locked') {
+    ++vaultTransitionSeq;
+    recordRealLock();
+    broadcastVaultState(true);
     demandPlane?.abortProviderTests();
-    void lockFeatureHost().catch(() => {});
-  } else void pushState().catch(() => {});
+    void lockFeatureHost().catch(noop);
+  } else if (event?.type === 'unlocked' || event?.type === 'initialized') {
+    if (!vault.isLocked()) {
+      lockEpochBumpedForLock = false;
+      ++vaultTransitionSeq;
+      broadcastVaultState(false);
+      void pushState().catch(noop);
+    }
+  } else void pushState().catch(noop);
 });
 
 void kernelReady.then(() => coldReceipts.recover()).catch((error) => {

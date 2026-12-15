@@ -3,6 +3,8 @@ import { withDeadline } from '/shared/cold-util.js';
 import { MAX_USER_BANS, policyDid, peerPolicySnapshot } from '/shared/peer-policy.js';
 
 export const USER_PEER_POLICY_KEY = 'dweb.userPeerPolicy';
+export const A2A_APPROVED_DIDS_KEY = 'a2aApprovedDids';
+export const A2A_PENDING_REVOCATIONS_KEY = 'a2aPendingRevocations';
 /** @type {WeakMap<object,ReturnType<typeof createUserPeerPolicy>>} */
 const owners = new WeakMap();
 /** @param {{get:(key:string)=>Promise<any>,set:(key:string,value:any)=>Promise<any>}} kv */
@@ -61,17 +63,57 @@ export const createUserPeerPolicy = (kv) => {
   };
 };
 
+const recordPendingA2aRevocation = async (/** @type {any} */ sessionCache, /** @type {string} */ did) => {
+  if (!sessionCache?.sessionGet || !sessionCache?.sessionSet) return false;
+  const approved = await sessionCache.sessionGet(A2A_APPROVED_DIDS_KEY);
+  if (Array.isArray(approved) && approved.includes(did)) {
+    await sessionCache.sessionSet(
+      A2A_APPROVED_DIDS_KEY,
+      approved.filter((/** @type {unknown} */ entry) => typeof entry === 'string' && entry !== did),
+    );
+  }
+  const pending = await sessionCache.sessionGet(A2A_PENDING_REVOCATIONS_KEY);
+  const next = new Set(Array.isArray(pending) ? pending.filter((/** @type {unknown} */ entry) => typeof entry === 'string') : []);
+  next.add(did);
+  await sessionCache.sessionSet(A2A_PENDING_REVOCATIONS_KEY, [...next]);
+  return true;
+};
+
+const clearPendingA2aRevocation = async (/** @type {any} */ sessionCache, /** @type {string} */ did) => {
+  if (!sessionCache?.sessionGet || !sessionCache?.sessionSet) return;
+  const pending = await sessionCache.sessionGet(A2A_PENDING_REVOCATIONS_KEY);
+  if (!Array.isArray(pending) || !pending.includes(did)) return;
+  await sessionCache.sessionSet(
+    A2A_PENDING_REVOCATIONS_KEY,
+    pending.filter((/** @type {unknown} */ entry) => typeof entry === 'string' && entry !== did),
+  );
+};
+
 /** @param {Record<string,any>} deps @param {{did:string,block?:boolean}} args */
 export const setUserPeerBlocked = async (deps, { did, block = true }) => {
-  if (deps.vault.isLocked()) return { ok: false, error: 'vault-locked' };
-  const current = () => !deps.vault.isLocked() && deps.current?.() !== false;
+  const current = () => deps.current?.() !== false;
   try {
     return await userPeerPolicy(deps.kv).set(did, block, async (policy, changed) => {
       // why `changed`: a caller that logs the decision must not log a no-op.
       const receipt = { durable: true, revision: policy.revision, changed };
       try {
         if (!current()) throw new Error('peer-policy-authority-retired');
-        if (block) await deps.revokePeer?.(did);
+        if (block) {
+          let pendingPersisted = false;
+          try { pendingPersisted = await recordPendingA2aRevocation(deps.sessionCache, did); }
+          catch { pendingPersisted = false; }
+          let liveRevoked = false;
+          if (typeof deps.revokePeer === 'function') {
+            try {
+              await deps.revokePeer(did);
+              liveRevoked = true;
+              await clearPendingA2aRevocation(deps.sessionCache, did).catch(() => {});
+            } catch { /* pending revocation stays recorded until agent resumes */ }
+          }
+          if (!liveRevoked && !pendingPersisted) {
+            return { ...receipt, ok: false, error: 'peer-policy-revocation-unconfirmed', outcomeKnown: false };
+          }
+        }
         // why: an absent physical host needs no message and must not be created.
         // A subsequent startup hydrates the committed policy before joining.
         const contexts = await deps.browser.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });

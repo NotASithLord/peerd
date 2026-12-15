@@ -47,6 +47,7 @@ export const makeAppActorChatHandler = ({
           || appTabTracker.getOwnedTabId(appId, ownerRoot) !== tabId) {
         return { ok: false, error: 'app_actor_chat_owner_mismatch' };
       }
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked', outcomeKnown: true };
       return messageActor({
         to: appId,
         message: prompt,

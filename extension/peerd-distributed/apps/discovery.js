@@ -409,17 +409,19 @@ export const createDiscovery = ({
 
   return Object.freeze({
     // Publish (or update) one of OUR apps: store + push to our subscribers.
-    /** @param {any} item */
+    /** @param {import('./meta.js').MetaItem} item */
     async announce(item) {
       if (item.publisher !== identity.did) throw new Error('announce: not our card to publish');
       const id = await metaDwappId(item);
-      tombstoned.delete(id); // re-sharing an app lifts its un-share tombstone
       if (admitMeta && !await admitMeta({
         dwappId: id,
         publisher: item.publisher,
         seq: item.seq,
         versionId: item.value.head.version_id,
-      })) throw new Error('announce: durable version gate refused card');
+      })) {
+        throw new Error('announce: durable version gate refused card');
+      }
+      tombstoned.delete(id); // re-sharing an app lifts its un-share tombstone
       const fresh = library.put(id, item);
       library.markInstalled(id, true); // our own app is installed by definition (we authored + seed it)
       // An explicit re-announce is also the retry path after a prior link

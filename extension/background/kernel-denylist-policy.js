@@ -90,10 +90,12 @@ export const createKernelDenylistPolicy = ({
  *   remove:(pattern:unknown)=>Promise<any>}} deps.policy
  * @param {{sync:()=>Promise<void>}} deps.networkCustody
  * @param {{append:(entry:{type:string,details?:Record<string,any>})=>Promise<any>}} deps.auditLog
+ * @param {()=>boolean} [deps.isVaultLocked]
  */
-export const makeKernelDenylistRoutes = ({ policy, networkCustody, auditLog }) => {
+export const makeKernelDenylistRoutes = ({ policy, networkCustody, auditLog, isVaultLocked = () => false }) => {
   const edit = (/** @type {'add'|'remove'} */ method, /** @type {string} */ type) =>
     async (/** @type {{pattern?:unknown}} */ { pattern } = {}) => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const result = await policy[method](pattern);
       if (!result.ok) return result;
       void networkCustody.sync();

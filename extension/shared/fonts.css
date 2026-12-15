@@ -6,9 +6,9 @@
  * woff2: one file each, full 100–900 weight axis.
  *
  * Loaded from 'self', so no CSP font-src entry is needed. Wired
- * indirectly: sidepanel/styles.css and shared/brand.css @import this, and
- * every UI page links one of those — so the tokens resolve everywhere
- * with no per-page <link>. */
+ * indirectly: shared/coop.css @imports this, and sidepanel/styles.css and
+ * shared/brand.css @import coop.css. Every UI page links one of those, so
+ * the tokens resolve everywhere with no per-page <link>. */
 
 @font-face {
   font-family: 'JetBrains Mono';
@@ -26,9 +26,28 @@
   src: url('/shared/fonts/GeistMono.woff2') format('woff2');
 }
 
+/* why: Peerd Co-op 06 uses Inter for text and Space Grotesk for titles
+ * (--font-ui and --font-title in shared/coop.css). A face downloads only on
+ * first use. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/shared/fonts/InterVariable.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/shared/fonts/SpaceGrotesk-Bold.ttf') format('truetype');
+}
+
 :root {
   /* primary UI + code face (the site's default body/label/code font) */
   --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  /* wordmark + heavy display face (the site's five-block wordmark font) */
+  /* heavy display face. why still here: shared/brand.css reads it. */
   --font-display: 'Geist Mono', 'JetBrains Mono', ui-monospace, monospace;
 }

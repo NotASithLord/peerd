@@ -34,7 +34,7 @@
 
 import m from '/vendor/mithril/mithril.js';
 import { base64ToBytes, bytesToBase64 } from '/shared/util.js';
-import browser from '/shared/browser-api.js';
+import { wordmark } from '/shared/peerd-logo.js';
 
 /** @typedef {import('/peerd-egress/vault/enroll-options.js').CapabilityProbe} CapabilityProbe */
 
@@ -73,61 +73,10 @@ const PLATFORM_LABEL = platformAuthenticatorLabel(
     && (/** @type {{ userAgentData?: { platform?: string } }} */ (navigator).userAgentData?.platform
       || navigator.platform)) || '');
 
-// App version for the hero subtitle. getManifest() is synchronous and
-// always present on an extension page; guarded so a non-extension context
-// (unit tests) simply renders no version line.
-const APP_VERSION = (() => {
-  try { return browser.runtime.getManifest().version; } catch { return ''; }
-})();
-
-/**
- * Big "manifest" brand wordmark for the vault gate — the hero logo on
- * the lock / sign-up screen, and the only brand mark there (the top-bar
- * wordmark is suppressed while locked). It plays the same two-phase
- * intro as peerd.ai: the letters type out behind a terminal cursor,
- * then the blocks colorize. Pure CSS via .wordmark--intro/.wordmark--hero;
- * runs once on mount (Mithril patches the node across redraws).
- *
- * Below the wordmark sit two static brand lines: the version (small, mono)
- * right under it, then the "Your browser. Your AI." tagline. The whole
- * block centers as a column (.vault-brand) whose bottom margin is the
- * breathing room before the action buttons.
- */
+// why: the gate has no top bar, so this wordmark is its one brand mark. It
+// takes the text color; the width is in the style sheet.
 const BrandHeader = {
-  view: () => m('.vault-brand', [
-    // A lock-mark chip crowns the gate (redesign Screen 1) — the one place the
-    // panel says "this surface is sealed" before the wordmark. Decorative;
-    // the real lock state lives in the SW.
-    m('.vault-lockmark', { 'aria-hidden': 'true' },
-      m('svg.ic', { width: 19, height: 19, viewBox: '0 0 24 24' },
-        m('use', { href: '#ic-lock' }))),
-    m('.wordmark.wordmark--intro.wordmark--hero', {
-      'aria-label': 'peerd',
-      role: 'img',
-    }, [
-      m('.block.b-p',  'p'),
-      m('.block.b-e',  'e'),
-      m('.block.b-e2', 'e'),
-      m('.block.b-r',  'r'),
-      m('.block.b-d',  'd'),
-      m('.wordmark-cursor', { 'aria-hidden': 'true' }),
-    ]),
-    APP_VERSION ? m('.brand-version', `v${APP_VERSION}`) : null,
-    m('.brand-tagline', 'Your browser. Your AI.'),
-  ]),
-};
-
-// Decoration loads after mounting; vault controls never depend on its availability.
-/** @type {any} */ let codeStream = null;
-let codeStreamRequested = false;
-const CodeStream = {
-  oninit() {
-    if (codeStreamRequested) return;
-    codeStreamRequested = true;
-    import('./vault-code-stream.js').then(module => { codeStream = module.CodeStream; m.redraw(); })
-      .catch(() => {});
-  },
-  view: () => codeStream ? m(codeStream) : null,
+  view: () => m('.vault-brand', wordmark({ clipId: 'peerd-wm-vault-gate', class: 'vault-wordmark' })),
 };
 
 /** @type {Record<string, string>} */
@@ -141,15 +90,18 @@ const ERROR_MESSAGES = {
   'recovery-not-set':    'No recovery passphrase has been set — unlock with your passkey.',
   'invalid-passphrase':  'Passphrase must be at least 8 characters.',
   'invalid-prf-payload': 'Passkey setup did not return usable credentials.',
-  'vault-authority-timeout': 'The secure vault did not confirm whether the operation finished. Wait a moment while peerd reconciles, then try again.',
-  'vault-authority-channel-lost': 'The secure vault restarted before it could confirm the result. Wait a moment while peerd reconciles, then try again.',
+  'vault-authority-timeout': 'The secure vault did not confirm whether the operation finished. Wait a moment while Peerd reconciles, then try again.',
+  'vault-authority-channel-lost': 'The secure vault restarted before it could confirm the result. Wait a moment while Peerd reconciles, then try again.',
+  'vault-cleanup-pending': 'Stopping active features. Wait a moment and try again.',
+  'vault-cleanup-unconfirmed': 'Feature shutdown could not be confirmed. Retry shutdown, or quit and restart Peerd.',
+  'vault-cleanup-restart-required': 'Voice shutdown could not be confirmed. Fully quit and restart Peerd before unlocking.',
 };
 
 /** @param {unknown} cause */
 const authorityUncertainMessage = (cause) => {
   const error = /** @type {{code?:string,outcomeKnown?:boolean}} */ (cause);
   return error?.outcomeKnown === false || error?.code === 'vault-authority-timeout'
-    ? 'The secure vault did not confirm whether that finished. Wait a moment while peerd reconciles before trying again.'
+    ? 'The secure vault did not confirm whether that finished. Wait a moment while Peerd reconciles before trying again.'
     : null;
 };
 
@@ -176,7 +128,7 @@ const authorityUncertainMessage = (cause) => {
  * @property {CapabilityProbe|null} probe
  */
 
-/** @typedef {{ state: VaultGateState, attrs: { state: ChatState, send: Send } }} VaultGateVnode */
+/** @typedef {{ state: VaultGateState, attrs: { state: ChatState, send: Send, promptScope?: 'agent' | 'share' | 'remove' | 'join', onUnlocked?: () => void, onRetryCleanup?: () => Promise<void> | void } }} VaultGateVnode */
 
 export const VaultGate = {
   // Component-local UI state. The "real" vault state lives in the SW.
@@ -207,13 +159,25 @@ export const VaultGate = {
   },
 
   /** @param {VaultGateVnode} vnode */
-  view: ({ attrs: { state, send }, state: ui }) => {
-    // The gate is a cardless hero on every surface (home AND side panel):
-    // the wordmark/version/tagline + the action, no card box. The unlock
-    // screen also drops its heading/subtext — the action speaks for itself.
-    // The faint code-stream rides behind every gate state, then the card.
+  view: ({ attrs: { state, send, promptScope, onUnlocked, onRetryCleanup }, state: ui }) => {
+    const setupHeading = promptScope === 'agent'
+      ? 'Set up your agent'
+      : (promptScope === 'share' || promptScope === 'remove' || promptScope === 'join')
+        ? 'Set up your vault'
+        : 'Set up Peerd';
+    const unlockHeading = promptScope === 'agent'
+      ? 'Unlock your agent'
+      : promptScope === 'share'
+        ? 'Unlock to share'
+        : promptScope === 'remove'
+          ? 'Unlock to remove'
+          : promptScope === 'join'
+            ? 'Unlock to join'
+            : 'Peerd is locked';
+    // The gate is one centered column on every surface (Home, Settings and
+    // the side panel): the wordmark, a heading and the action, with no box.
     /** @param {any} kids */
-    const shell = (kids) => [m(CodeStream), m('.gate-card', kids)];
+    const shell = (kids) => m('.gate-card', kids);
     // §5f: one message element, two severities. A red line is reserved for a
     // WRONG ANSWER; conditions render the same line in the neutral voice.
     const gateError = () => (ui.error
@@ -236,7 +200,7 @@ export const VaultGate = {
       const ms = Number(state.settings?.vaultAutoLockMs);
       const minutes = Number.isFinite(ms) && ms > 0 ? Math.round(ms / 60_000) : null;
       return m('p.muted.gate-lock-note',
-        `Locked after ${minutes ?? 'a few'} minutes idle. Your chats are still here.`);
+        `Locked after ${minutes ?? 'a few'} minutes without use. Your apps and chats are still here.`);
     };
     const isFirstRun = !state.vault.initialized;
     const prfEnrolled = !!state.vault.prfEnrolled;
@@ -305,7 +269,9 @@ export const VaultGate = {
           prfOutput:    bytesToBase64(prfOutput),
           transports,
         });
-        if (!reply?.ok) {
+        if (reply?.ok) {
+          onUnlocked?.();
+        } else {
           ui.error = authorityUncertainMessage(reply)
             ?? ERROR_MESSAGES[reply?.error] ?? 'Setup could not be completed.';
         }
@@ -316,12 +282,7 @@ export const VaultGate = {
         } else if (isPrfError(err, 'PrfCancelledError')) {
           ui.error = 'Passkey setup was cancelled. Try again, or use a passphrase.';
         } else if (isPrfError(err, 'PrfUnsupportedByAuthenticatorError')) {
-          // THIS authenticator can't do PRF, so it can't protect the
-          // vault key — but another one (or the passphrase) still can.
-          // Stay on the passkey screen with the other choices intact.
-          ui.error = 'This authenticator can’t protect the vault key — it doesn’t '
-            + 'support the PRF extension. Try a different one (YubiKey 5 or '
-            + 'newer security keys work), or use a passphrase instead.';
+          ui.error = 'Try another security key or use a passphrase.';
         } else if (isPrfError(err, 'PrfNotSupportedError')) {
           // The BROWSER can't do WebAuthn PRF — there's nothing to retry
           // with any authenticator. Drop to the passphrase path so the
@@ -371,6 +332,7 @@ export const VaultGate = {
         if (reply?.ok) {
           ui.passphrase = '';
           ui.confirmPassphrase = '';
+          onUnlocked?.();
         } else if (reply?.error === 'invalid-passphrase') {
           ui.floorViolated = true;
         } else {
@@ -418,7 +380,9 @@ export const VaultGate = {
           type: 'vault/unlockPrf',
           prfOutput: bytesToBase64(prfOutput),
         });
-        if (!reply?.ok) {
+        if (reply?.ok) {
+          onUnlocked?.();
+        } else {
           ui.error = authorityUncertainMessage(reply)
             ?? ERROR_MESSAGES[reply?.error] ?? 'Passkey unlock could not be completed.';
         }
@@ -465,6 +429,7 @@ export const VaultGate = {
         const reply = await send({ type: 'vault/unlock', passphrase: ui.passphrase });
         if (reply?.ok) {
           ui.passphrase = '';
+          onUnlocked?.();
         } else {
           ui.error = authorityUncertainMessage(reply)
             ?? ERROR_MESSAGES[reply?.error] ?? 'Vault unlock could not be completed.';
@@ -482,12 +447,48 @@ export const VaultGate = {
       }
     };
 
+    // ---------- Render: lock cleanup gate -----------------------------
+    if (state.vault.lockCleanup) return shell([
+      m(BrandHeader),
+      m('p', { role: 'status' }, state.vault.lockCleanup === 'pending'
+        ? 'Vault locked. Stopping active features…'
+        : state.vault.lockCleanup === 'restart-required'
+          ? 'Vault locked. Voice shutdown could not be confirmed. Fully quit and restart your browser before unlocking.'
+          : 'Vault locked. Feature shutdown could not be confirmed. Retry shutdown, or quit and restart Peerd.'),
+      state.vault.lockCleanup === 'unconfirmed' ? m('button.primary', {
+        type: 'button', disabled: ui.busy, onclick: async () => {
+          if (ui.busy) return;
+          ui.busy = true;
+          ui.error = null;
+          try {
+            if (typeof onRetryCleanup === 'function') {
+              await onRetryCleanup();
+              if (state.vault.lockCleanup === 'unconfirmed') {
+                ui.error = 'Open Peerd to retry shutdown, or quit and restart Peerd, then check status again.';
+              }
+            } else {
+              const reply = await send({ type: 'vault/lock' });
+              if (!reply?.ok) {
+                ui.error = 'Shutdown could not be confirmed. Quit and restart Peerd.';
+              }
+            }
+          } catch {
+            ui.error = typeof onRetryCleanup === 'function'
+              ? 'Could not refresh vault status. Try again.'
+              : 'Shutdown could not be confirmed. Quit and restart Peerd.';
+          } finally { ui.busy = false; m.redraw(); }
+        },
+      }, typeof onRetryCleanup === 'function' ? 'Check status' : 'Retry shutdown') : null,
+      gateError(),
+    ]);
+
     // ---------- Render: first-run -------------------------------------
     if (isFirstRun) {
       if (usePasskeySignup) {
         // Ordered choices from the pure plan. Probe still in flight (or
         // failed) → [undefined] = one generic button driving the
         // browser's full picker, exactly the pre-probe behavior.
+        /** @type {Array<EnrollFlavor|undefined>} */
         const paths = plan?.paths?.length ? plan.paths : [undefined];
         const leadsWithPlatform = paths[0] === 'platform';
         const passkeyBusyLabel = ui.passkeyStage === 'finishing'
@@ -502,36 +503,22 @@ export const VaultGate = {
             return `Create vault with ${PLATFORM_LABEL ?? 'a passkey on this device'}`;
           }
           if (flavor === 'security-key') {
-            // As the lead (no platform authenticator detected) say what
-            // it creates; as the secondary it reads as the alternative.
             return isLead
               ? 'Create vault with a security key'
-              : 'Use a security key (YubiKey or other FIDO2 key)';
+              : 'Use a security key';
           }
           return 'Create vault with passkey';
         };
         return shell([
           m(BrandHeader),
-          m('h2', 'Initial set up'),
-          // §5c: never render a platform name the probe did not return -
-          // before the probe settles, and on an unrecognized platform, the
-          // copy stays generic. The label is cosmetic; the ceremony is
-          // identical either way.
-          m('p.muted', !plan
-            ? 'Create your vault with a passkey or a hardware security ' +
-              'key. It encrypts your API keys and secrets on this device. ' +
-              'No password to choose or remember.'
-            : leadsWithPlatform
-              ? `Create your vault with a passkey${
-                PLATFORM_LABEL ? ` (${PLATFORM_LABEL})` : ''
-                } or a hardware security key. It encrypts your API keys and ` +
-                `secrets on this device. No password to choose or remember.`
-              : 'No built-in authenticator was detected on this machine. You ' +
-                'can create your vault with a hardware security key (a ' +
-                'YubiKey 5 or any FIDO2 key that supports PRF) or use a ' +
-                'passphrase.'),
+          m('h2', setupHeading),
+          m('p.muted', !plan || leadsWithPlatform
+            ? 'Create a vault with a passkey or a security key. It encrypts ' +
+              'your keys and secrets on this computer. There is no password ' +
+              'to remember.'
+            : 'Create your vault with a security key or use a passphrase.'),
           m('.auth-actions', [
-            ...paths.map((flavor, i) => m(i === 0 ? 'button' : 'button.secondary', {
+            ...paths.map((flavor, i) => m(i === 0 ? 'button.primary' : 'button.secondary', {
               type: 'button',
               disabled: ui.busy || !backendReady,
               onclick: () => setupWithPasskey(flavor),
@@ -543,13 +530,17 @@ export const VaultGate = {
               onclick: () => { ui.forcePassphrase = true; ui.error = null; ui.errorKind = 'neutral'; ui.floorViolated = false; m.redraw(); },
             }, 'Use a passphrase instead'),
           ]),
+          paths.includes('security-key') ? m('details.vault-help', [
+            m('summary', 'Help'),
+            m('p.muted.gate-note', 'Security keys need FIDO2 with PRF support, such as a YubiKey 5.'),
+          ]) : null,
           // why "recent" and no version trivia: PRF support via Windows
           // Hello depends on OS plumbing that older Windows lacks; the
           // honest, durable statement is "recent Windows 11".
-          (leadsWithPlatform && PLATFORM_LABEL === 'Windows Hello') ? m('p.muted', { style: 'font-size:11px; margin-top:12px;' },
+          (leadsWithPlatform && PLATFORM_LABEL === 'Windows Hello') ? m('p.muted.gate-note',
             'Windows Hello can protect the vault on recent Windows 11. ' +
             'If setup fails, use a security key or a passphrase.') : null,
-          m('p.muted', { style: 'font-size:11px; margin-top:12px;' },
+          m('p.muted.gate-note',
             'You can add a recovery passphrase later in Settings, in case ' +
             'you lose access to your passkey.'),
           backendWait(),
@@ -575,8 +566,8 @@ export const VaultGate = {
         // option rather than silently hiding it. §5d draws it as a
         // callout - the absent option's replacement, not a footnote.
         passkeyBlocked ? m('p.muted.gate-callout',
-          'This browser can’t use passkeys to protect the vault key ' +
-          '(no PRF support), so a passphrase is required.') : null,
+          'This browser cannot use a passkey for the vault, so a ' +
+          'passphrase is required.') : null,
         m('form', { onsubmit: setupWithPassphrase }, [
           m('.input-row', [
             m('label', { for: 'pass' }, 'Passphrase'),
@@ -606,10 +597,10 @@ export const VaultGate = {
           // §5d: the 8-character floor moves up front - discoverable by
           // reading, not by failing. A violation emphasizes this line.
           m('p.passphrase-floor-hint', { class: ui.floorViolated ? 'is-violated' : '' },
-            'at least 8 characters'),
+            'At least 8 characters'),
           gateError(),
           m('.auth-actions.auth-actions--row', [
-            m('button', { type: 'submit', disabled: ui.busy || !backendReady },
+            m('button.primary', { type: 'submit', disabled: ui.busy || !backendReady },
               !backendReady ? 'Preparing secure setup…' : ui.busy ? '…' : 'Create vault'),
             // No passkey toggle when the client definitively can't do
             // PRF — offering a path that can only fail is worse than
@@ -625,33 +616,14 @@ export const VaultGate = {
       ]);
     }
 
-    if (state.vault.lockCleanup) return shell([
-      m(BrandHeader),
-      m('p', { role: 'status' }, state.vault.lockCleanup === 'pending'
-        ? 'Vault locked. Stopping active features…'
-        : state.vault.lockCleanup === 'restart-required'
-          ? 'Vault locked. Voice shutdown could not be confirmed. Fully quit and restart your browser before unlocking.'
-          : 'Vault locked. Feature shutdown could not be confirmed.'),
-      state.vault.lockCleanup === 'unconfirmed' ? m('button', {
-        type: 'button', disabled: ui.busy, onclick: async () => {
-          if (ui.busy) return;
-          ui.busy = true;
-          try { await send({ type: 'vault/lock' }); }
-          catch { ui.error = 'Shutdown could not be confirmed. Try again.'; }
-          finally { ui.busy = false; m.redraw(); }
-        },
-      }, 'Retry shutdown') : null,
-      gateError(),
-    ]);
-
     // ---------- Render: unlock ----------------------------------------
     if (usePasskeyUnlock) {
       return shell([
         m(BrandHeader),
-        // The wordmark + tagline + the button say it all — no heading/subtext.
+        m('h2', unlockHeading),
         idleLockNote(),
         m('.auth-actions.auth-actions--row', [
-          m('button', {
+          m('button.primary', {
             type: 'button',
             disabled: ui.busy || !backendReady,
             onclick: unlockWithPasskey,
@@ -674,6 +646,7 @@ export const VaultGate = {
     // recovery passphrase this time.
     return shell([
       m(BrandHeader),
+      m('h2', unlockHeading),
       idleLockNote(),
       m('form', { onsubmit: unlockWithPassphrase }, [
         m('.input-row', [
@@ -692,7 +665,7 @@ export const VaultGate = {
         ]),
         gateError(),
         m('.auth-actions.auth-actions--row', [
-          m('button', { type: 'submit', disabled: ui.busy || !backendReady },
+          m('button.primary', { type: 'submit', disabled: ui.busy || !backendReady },
             !backendReady ? 'Preparing secure unlock…' : ui.busy ? '…' : 'Unlock'),
           (prfEnrolled && webauthnAvailable) ? m('button.secondary', {
             type: 'button',

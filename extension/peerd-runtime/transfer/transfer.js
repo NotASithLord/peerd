@@ -673,14 +673,11 @@ export const applyImport = async ({
       if (outcome?.reason === 'no-openable-wrapper') throw new ExportPassphraseError();
       return { ok: false, error: `dweb-identity-${outcome?.reason ?? 'adopt-failed'}` };
     }
-    if (outcome.reason === 'already-present') identityOutcome = 'already-present';
-    else {
-      preparedIdentity = true;
-      preparedExistingDid = outcome.existingDid ?? null;
-      preparedExistingRevision = outcome.existingUnreadable
-        ? outcome.existingRevision : undefined;
-      preparedIncomingDid = outcome.incomingDid ?? outcome.did ?? undefined;
-    }
+    preparedIdentity = true;
+    preparedExistingDid = outcome.existingDid ?? null;
+    preparedExistingRevision = outcome.existingUnreadable
+      ? outcome.existingRevision : undefined;
+    preparedIncomingDid = outcome.incomingDid ?? outcome.did ?? undefined;
   }
 
   try {
@@ -793,13 +790,21 @@ export const applyImport = async ({
     return { ok: true, imported, identityOutcome, runtimeRecoveryPending, notices: summary.notices };
   } catch (cause) {
     const named = /** @type {{ name?: string, code?: string, outcomeKnown?: boolean }} */ (cause);
+    if (named?.code === 'vault-locked'
+        && imported.settings === 0 && imported.providerEndpoints === 0
+        && imported.secrets === 0 && imported.memoryWritten === 0
+        && imported.hooks === 0 && imported.dwebIdentity === 0) {
+      return { ok: false, error: 'vault-locked', outcomeKnown: true };
+    }
     const outcomeKnown = named?.name !== 'IdentityTransferError'
       || named.outcomeKnown !== false;
     const failure = cause instanceof ExportPassphraseError
       ? 'wrong-passphrase'
       : named?.name === 'IdentityTransferError'
         ? `dweb-identity-${named.code ?? 'transfer-failed'}`
-        : 'write-failed';
+        : named?.code === 'vault-locked'
+          ? 'vault-locked'
+          : 'write-failed';
     return {
       ok: false,
       error: 'import-partial',

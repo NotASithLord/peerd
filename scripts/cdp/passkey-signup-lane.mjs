@@ -226,6 +226,8 @@ export const assertPasskeySignupReport = (report) => {
     && observations.lockTeardown.modelCallsBefore
       === observations.lockTeardown.modelCallsAfter,
   'physical vault-lock teardown');
+  assert(observations?.unlock?.secretRestored === true
+    && observations.unlock.message?.completionCalls === 3, 'passkey unlock');
   assert(observations?.dweb?.status === 'pruned-by-target-policy', 'Store dweb posture');
   assert(observations?.stageTrace?.includes('vault-ready'), 'vault-ready trace');
   assert(observations?.stageTrace?.includes('app-ready'), 'app-ready trace');
@@ -267,7 +269,7 @@ export const readUi = (page) => evalIn(page, `(() => {
   const text = root?.innerText || '';
   const boot = root?.querySelector(':scope > .boot-shell');
   const terminalBusy = html.dataset.peerdBootStage !== 'app-ready'
-    || !!boot || /Opening peerd…|Waiting for passkey…|Finishing setup…|Passkey verified\. Finishing secure vault setup…/.test(text);
+    || !!boot || /Opening Peerd…|Waiting for passkey…|Finishing setup…|Passkey verified\. Finishing secure vault setup…/.test(text);
   return {
     stage: html.dataset.peerdBootStage || '',
     rootVisible: !!root && !!rect && rect.width > 0 && rect.height > 0
@@ -341,19 +343,57 @@ export const installPageTrace = async (ctx, onAuthenticatorReturn) => {
 // Install before sidepanel.html navigates. The first VaultGate render probes
 // WebAuthn capabilities immediately; adding the virtual authenticator after
 // navigation can permanently select the passphrase fallback for that mount.
-export const installVirtualPasskey = async (page) => {
+export const installVirtualPasskey = async (page, { securityKeyOnly = false } = {}) => {
   await page.send('WebAuthn.enable');
   const common = {
     protocol: 'ctap2', ctap2Version: 'ctap2_1',
     hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
     automaticPresenceSimulation: true, hasPrf: true,
   };
-  await page.send('WebAuthn.addVirtualAuthenticator', {
+  if (!securityKeyOnly) await page.send('WebAuthn.addVirtualAuthenticator', {
     options: { ...common, transport: 'internal' },
   });
   await page.send('WebAuthn.addVirtualAuthenticator', {
     options: { ...common, transport: 'usb' },
   });
+};
+
+// why: A local Ollama reply alone does not prove that the vault decrypted a secret.
+export const storePasskeyProbe = async page => {
+  const reply = await rpc(page, {
+    type: 'provider/setKey', provider: 'openai', plaintext: crypto.randomUUID(), activate: false,
+  });
+  if (!reply?.ok) throw new Error('Could not store the local vault probe');
+};
+
+export const clickVaultAction = async (page, label) => {
+  const center = await waitFor(() => evalIn(page, `(() => {
+    const button = [...document.querySelectorAll('.gate-card button:enabled')]
+      .find(node => node.textContent.includes(${JSON.stringify(label)}));
+    if (!button) return null;
+    button.scrollIntoView({ block: 'center' });
+    const rect = button.getBoundingClientRect();
+    return rect.width && rect.height && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`));
+  if (!center) throw new Error(`Vault action unavailable: ${label}`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, ...center, button: 'left', clickCount: 1 });
+  }
+};
+
+export const unlockWithPasskey = async page => {
+  await clickVaultAction(page, 'Unlock with passkey');
+  const unlocked = await waitFor(async () => {
+    const { state } = await rpc(page, { type: 'state/get' });
+    return state?.vault?.prfEnrolled && state.vault.locked === false
+      && await evalIn(page, `!document.querySelector('.gate-card')`);
+  }, { budgetMs: PASSKEY_SIGNUP_BUDGETS.lockMs });
+  if (!unlocked) throw new Error('The same passkey did not unlock the vault');
+  const status = await rpc(page, { type: 'provider/status' });
+  if (!status?.providers?.some(row => row.name === 'openai' && row.hasKey)) {
+    throw new Error('The vault could not decrypt the saved probe');
+  }
+  return true;
 };
 
 const readSourceVersion = (sourceRoot) => {
@@ -598,6 +638,7 @@ export async function runPackagedPasskeySignup({
     });
     const recycleReadyMs = sinceLaunch();
 
+    await storePasskeyProbe(ctx.page);
     const lockStartedMs = sinceLaunch();
     const modelCallsBeforeLock = fixture.completionCalls();
     const locked = await rpc(ctx.page, { type: 'vault/lock' }, {
@@ -626,6 +667,10 @@ export async function runPackagedPasskeySignup({
       Math.max(1_000, fixture.completionDelayMs * 2)));
     const modelCallsAfterLock = fixture.completionCalls();
     const lockReadyMs = sinceLaunch();
+    const secretRestored = await unlockWithPasskey(ctx.page);
+    const message = await sendAndObserveFirstControllerMessage(ctx.page, fixture, {
+      text: 'Local message after passkey unlock', expectedCompletionCalls: 3,
+    });
 
     postRun = await collectPostRunDigests(artifactPath, treePath);
     const inputsImmutable = postRun.artifact.sha256 === bindings.artifact.sha256
@@ -680,6 +725,7 @@ export async function runPackagedPasskeySignup({
           controllerRecovery: controllerRecovered,
           recycledUi,
         },
+        unlock: { secretRestored, message },
         lockTeardown: {
           offscreenContexts: lockTeardown.contexts,
           state: lockTeardown.state,

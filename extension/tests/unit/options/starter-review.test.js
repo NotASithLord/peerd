@@ -2,7 +2,7 @@
 import m from '/vendor/mithril/mithril.js';
 import { describe, it, expect } from '../../framework.js';
 import { makeOptionsApp } from '/options/components/options-app-core.js';
-import { StarterReview } from '/options/sections/starter-review.js';
+import { StarterReview, StarterReviewDialog } from '/options/sections/starter-review.js';
 import { OUTCOME_UNKNOWN_USER_FAILURE } from '/shared/bounded-module-load.js';
 const flush = async () => { await new Promise(resolve => setTimeout(resolve, 0)); m.redraw.sync(); };
 /** @param {()=>boolean} ready */
@@ -13,7 +13,7 @@ const mount = (component, attrs) => { const root = document.createElement('div')
 const button = (root, text) => [...root.querySelectorAll('button')].find(node => node.textContent === text);
 
 describe('packaged starters', () => {
-  it('actual Settings shell mounts ordinary transfer and remounts each starter review under its own title', async () => {
+  it('Settings keeps Backup & restore open for old starter links', async () => {
     const originalParam = m.route.param;
     /** @type {string|undefined} */ let starter;
     m.route.param = () => starter;
@@ -29,29 +29,15 @@ describe('packaged starters', () => {
       /** The Settings list entry marked as the page on screen. */
       const current = () => [...root.querySelectorAll('.options-nav-item.is-active, .options-nav-item[aria-current="page"]')]
         .map(item => item.textContent);
-      expect(!!root.querySelector('#exppass')).toBe(true);
-      expect(title()).toBe('Backup & restore');
-      expect(current()).toEqual(['Backup & restore']);
-      starter = 'csv-lab'; await flush();
-      await until(() => !!button(root, 'Add to Library'));
-      expect(root.textContent).toContain('Tables and charts');
-      // The line under the name says what the app does, as Discover's tile does.
-      expect(root.querySelector('.starter-review h3 + p')?.textContent).toBe('Explore tables, numbers and a chart, all on your device.');
-      // Discover's Try opens this page, and it only adds the app, so no Settings entry is marked as this page.
-      expect(title()).toBe('Try an app');
-      expect(current()).toEqual([]);
-      const first = calls.filter(call => call.type === 'import/inspect')[0].envelope;
-      starter = 'wasm-image'; await flush();
-      await until(() => !!button(root, 'Add to Library'));
-      expect(root.textContent).toContain('Desaturator');
-      expect(root.querySelector('.starter-review h3 + p')?.textContent).toBe('Make a picture gray, or black and white, all on your device.');
-      expect(calls.filter(call => call.type === 'import/inspect').length).toBe(2);
-      expect(calls.filter(call => call.type === 'import/inspect')[1].envelope === first).toBe(false);
-      starter = undefined; await flush();
-      expect(!!view.root.querySelector('#exppass')).toBe(true);
-      expect(title()).toBe('Backup & restore');
-      expect(current()).toEqual(['Backup & restore']);
-      expect(calls.some(call => call.type === 'import/apply')).toBe(false);
+      for (starter of [undefined, 'csv-lab', 'wasm-image', undefined]) {
+        await flush();
+        expect(!!root.querySelector('#exppass')).toBe(true);
+        expect(title()).toBe('Backup & restore');
+        expect(current()).toEqual(['Backup & restore']);
+        expect(root.querySelector('.starter-review')).toBe(null);
+        expect(button(root, 'Add to Library')).toBe(undefined);
+      }
+      expect(calls.some(call => call.type === 'import/inspect' || call.type === 'import/apply')).toBe(false);
     } finally { try { view?.close(); } finally { m.route.param = originalParam; } }
   });
   it('after an add peerd confirms, Go to Library leads and the line says that another add makes a second copy', async () => {
@@ -109,15 +95,15 @@ describe('packaged starters', () => {
       await until(() => !!button(view.root, 'Add to Library'));
       const text = view.root.textContent ?? '';
       expect(view.root.querySelector('h3')?.textContent).toBe('Tables and charts');
-      expect(text).toContain('Comes with peerd. It runs on this device and needs no network.');
-      for (const jargon of ['Peerd', 'App', 'bundle bytes', 'files;', 'packaged', 'local copy']) expect(text.includes(jargon)).toBe(false);
+      expect(text).toContain('Comes with Peerd. It runs on this device and needs no network.');
+      for (const jargon of ['peerd', 'App', 'bundle bytes', 'files;', 'packaged', 'local copy']) expect(text.includes(jargon)).toBe(false);
       button(view.root, 'Add to Library')?.click(); await flush();
-      expect(view.root.querySelector('[role="alert"]')?.textContent).toBe('peerd could not add the app to your Library. Reload the page, then try again.');
+      expect(view.root.querySelector('[role="alert"]')?.textContent).toBe('Peerd could not add the app to your Library. Reload the page, then try again.');
     } finally { view.close(); }
     const unchecked = reviewOf({ok:false,error:'raw inspection text'});
     try {
       await until(() => !!unchecked.root.querySelector('[role="alert"]'));
-      expect(unchecked.root.querySelector('[role="alert"]')?.textContent).toBe('peerd could not check this app. Reload the page, then try again.');
+      expect(unchecked.root.querySelector('[role="alert"]')?.textContent).toBe('Peerd could not check this app. Reload the page, then try again.');
       expect(button(unchecked.root, 'Add to Library')).toBe(undefined);
     } finally { unchecked.close(); }
   });
@@ -133,14 +119,90 @@ describe('packaged starters', () => {
         button(view.root, 'Add to Library')?.click(); await flush();
         expect(applied).toBe(1);
         expect(button(view.root, 'Add to Library')).toBe(undefined);
-        expect(view.root.textContent).toContain('peerd is not sure the app was added. Check your Library before you add it again.');
+        expect(view.root.textContent).toContain('Peerd is not sure the app was added. Check your Library before you add it again.');
         expect(/Refresh|reconcile/.test(view.root.textContent ?? '')).toBe(false);
         // The add may still have happened, so the line is a neutral status, never an alert.
         expect(view.root.querySelector('[role="alert"]')).toBe(null);
         expect(view.root.querySelector('[role="status"]')?.textContent)
-          .toBe('peerd is not sure the app was added. Check your Library before you add it again.');
+          .toBe('Peerd is not sure the app was added. Check your Library before you add it again.');
         expect(view.root.textContent?.includes('starter was not added')).toBe(false);
       } finally { view.close(); }
+    }
+  });
+});
+describe('packaged starter dialog', () => {
+  /** @param {(message:any)=>unknown} reply */
+  const open = (reply) => {
+    const calls = /** @type {any[]} */ ([]);
+    const done = /** @type {unknown[]} */ ([]);
+    let closed = 0;
+    const view = mount(StarterReviewDialog, {
+      starterKey: 'csv-lab',
+      send: async (/** @type {any} */ message) => { calls.push(message); return reply(message); },
+      onDone: (/** @type {unknown} */ record) => { done.push(record); },
+      onClose: () => { closed++; },
+    });
+    return { view, calls, done, closed: () => closed };
+  };
+  const inspected = { ok: true, summary: { kind: 'app', size: 2, fileCount: 2 } };
+
+  it('checks then adds with only the key, and reports the add after Peerd confirms it', async () => {
+    const added = { ok: true, kind: 'app', id: 'app-copy' };
+    const { view, calls, done } = open(message => message.type === 'starters/inspect' ? inspected : added);
+    try {
+      await until(() => !!button(view.root, 'Add to Library'));
+      const dialog = /** @type {HTMLDialogElement} */ (view.root.querySelector('dialog.pd-dialog'));
+      expect(dialog.open).toBe(true);
+      expect(dialog.querySelector('.pd-dialog-title')?.textContent).toBe('Add Tables and charts to Library');
+      expect(dialog.textContent).toContain('Turn a few numbers into a chart.');
+      expect(dialog.textContent).toContain('Comes with Peerd. It runs on this device and needs no network.');
+      expect(button(view.root, 'Add to Library')?.classList.contains('primary')).toBe(true);
+      expect(calls).toEqual([{ type: 'starters/inspect', key: 'csv-lab' }]);
+      expect(done.length).toBe(0);
+      const add = button(view.root, 'Add to Library');
+      add?.click(); add?.click(); await flush();
+      expect(calls).toEqual([{ type: 'starters/inspect', key: 'csv-lab' }, { type: 'starters/add', key: 'csv-lab' }]);
+      expect(done).toEqual([added]);
+    } finally { view.close(); }
+  });
+
+  it('offers no add when the check fails, and Cancel asks the owner to close', async () => {
+    const failed = open(() => ({ ok: false, error: 'raw inspection text' }));
+    try {
+      await until(() => !!failed.view.root.querySelector('[role="alert"]'));
+      expect(failed.view.root.querySelector('[role="alert"]')?.textContent).toBe('Peerd could not check this app. Reload the page, then try again.');
+      expect(button(failed.view.root, 'Add to Library')).toBe(undefined);
+      expect(failed.calls.map(call => call.type)).toEqual(['starters/inspect']);
+    } finally { failed.view.close(); }
+    const checked = open(message => message.type === 'starters/inspect' ? inspected : { ok: true });
+    try {
+      await until(() => !!button(checked.view.root, 'Cancel'));
+      button(checked.view.root, 'Cancel')?.click();
+      expect(checked.closed()).toBe(1);
+      expect(checked.calls.map(call => call.type)).toEqual(['starters/inspect']);
+    } finally { checked.view.close(); }
+  });
+
+  it('a refused add says so and keeps the button; an unknown add never reports done and offers no second add', async () => {
+    const refused = open(message => message.type === 'starters/inspect' ? inspected : { ok: false, error: 'import-rejected' });
+    try {
+      await until(() => !!button(refused.view.root, 'Add to Library'));
+      button(refused.view.root, 'Add to Library')?.click(); await flush();
+      expect(refused.view.root.querySelector('[role="alert"]')?.textContent).toBe('Peerd could not add the app to your Library. Reload the page, then try again.');
+      expect(!!button(refused.view.root, 'Add to Library')).toBe(true);
+      expect(refused.done.length).toBe(0);
+    } finally { refused.view.close(); }
+    for (const result of [null, { ok: true }, { ok: false, outcomeKnown: false }]) {
+      const unsure = open(message => message.type === 'starters/inspect' ? inspected : result);
+      try {
+        await until(() => !!button(unsure.view.root, 'Add to Library'));
+        button(unsure.view.root, 'Add to Library')?.click(); await flush();
+        expect(unsure.view.root.querySelector('[role="status"]')?.textContent)
+          .toBe('Peerd is not sure the app was added. Check your Library before you add it again.');
+        expect(button(unsure.view.root, 'Add to Library')).toBe(undefined);
+        expect(unsure.done.length).toBe(0);
+        expect(unsure.calls.filter(call => call.type === 'starters/add').length).toBe(1);
+      } finally { unsure.view.close(); }
     }
   });
 });

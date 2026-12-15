@@ -50,7 +50,7 @@ export const FULL_SCREEN_FAILED = 'Full screen did not start. Click Full screen 
 
 // why a second name: in Firefox the handle also leaves full screen, so its
 // name says so.
-export const LEAVE_AND_OPEN = 'Leave full screen and open peerd';
+export const LEAVE_AND_OPEN = 'Leave full screen and open Peerd';
 
 // why 4 s: enough time to read one short sentence. The fade in index.html
 // ends at the same moment.

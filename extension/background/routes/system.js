@@ -68,10 +68,25 @@ export const makeSystemRoutes = (deps) => {
       if (authorization !== privateTransferAuthorization) {
         return { ok: false, error: 'private-transfer-required' };
       }
-      const identityImport = CHANNEL !== 'store' && payload?.dweb?.identityRecord != null;
-      if ((payload?.secrets != null || identityImport) && vault.isLocked()) {
+      const entryAuthority = typeof deps.captureUnlockAuthority === 'function'
+        ? deps.captureUnlockAuthority()
+        : (vault.isLocked() ? () => false : () => !vault.isLocked());
+      const isCurrent = () => entryAuthority() && !vault.isLocked();
+      if (!isCurrent()) {
         return { ok: false, error: 'vault-locked' };
       }
+      const assertUnlocked = () => {
+        if (!isCurrent()) {
+          throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
+        }
+      };
+      const guardedKv = {
+        get: (/** @type {any[]} */ ...args) => kv?.get?.(...args),
+        set: async (/** @type {any[]} */ ...args) => {
+          assertUnlocked();
+          return kv?.set?.(...args);
+        },
+      };
       try {
         const result = await applyImport({
           payload,
@@ -80,6 +95,7 @@ export const makeSystemRoutes = (deps) => {
           knownSettingKeys: Object.keys(DEFAULT_SETTINGS),
           io: {
             applySettings: async (/** @type {any} */ patch) => {
+              assertUnlocked();
               const normalized = normalizeImportedSettings?.(patch) ?? patch;
               const notices = [];
               const dropped = Object.keys(patch).filter((key) => !Object.hasOwn(normalized, key));
@@ -89,26 +105,47 @@ export const makeSystemRoutes = (deps) => {
               if (dropped.length > 0) notices.push(`Invalid setting value(s) were skipped: ${dropped.join(', ')}.`);
               if (canonicalized.length > 0) notices.push(`Setting value(s) were normalized before import: ${canonicalized.join(', ')}.`);
               if (Object.keys(normalized).length > 0) {
+                assertUnlocked();
                 onSettingsChanging?.(normalized);
-                await settingsStore.update(normalized);
+                try {
+                  await settingsStore.update(normalized, isCurrent);
+                } catch (cause) {
+                  if (!isCurrent() && /** @type {{ message?: string }} */ (cause)?.message === 'settings-authority-retired') {
+                    throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
+                  }
+                  throw cause;
+                }
                 await onSettingsChanged?.(normalized);
               }
               return { count: Object.keys(normalized).length, notices };
             },
             setProviderEndpoints: async (/** @type {any} */ v) => {
-              await kv.set('provider_endpoints.v1', v);
+              assertUnlocked();
+              await guardedKv.set('provider_endpoints.v1', v);
               await loadUserEndpoints();
             },
-            setSecret: (/** @type {string} */ name, /** @type {string} */ value) => vault.setSecret(name, value),
-            importMemory: (/** @type {any} */ p) => memory.importAll(p),
+            setSecret: (/** @type {string} */ name, /** @type {string} */ value) => {
+              assertUnlocked();
+              return vault.setSecret(name, value);
+            },
+            importMemory: (/** @type {any} */ p) => {
+              assertUnlocked();
+              return memory.importAll(p, { isCurrent });
+            },
             prepareHookImport,
-            saveHook: (/** @type {any} */ record) => saveUserHook({ kv }, record),
+            saveHook: (/** @type {any} */ record) => {
+              assertUnlocked();
+              return saveUserHook({ kv: guardedKv }, record);
+            },
             // Preview-channel identity adoption (applyImport gates on
             // channel; the helper itself refuses when the build has no dweb).
             adoptDwebIdentity: dwebTransfer
-              ? (/** @type {any} */ record, /** @type {string} */ pass, /** @type {any} */ options) => options?.prepareOnly
-                ? dwebTransfer.prepareRecord(record, pass, options)
-                : dwebTransfer.adoptRecord(record, pass, options)
+              ? (/** @type {any} */ record, /** @type {string} */ pass, /** @type {any} */ options) => {
+                assertUnlocked();
+                return options?.prepareOnly
+                  ? dwebTransfer.prepareRecord(record, pass, options)
+                  : dwebTransfer.adoptRecord(record, pass, options);
+              }
               : undefined,
           },
           replaceDwebIdentity: replaceDwebIdentity === true,

@@ -1,6 +1,8 @@
 // @ts-check
 // Gate dependency-injected dweb routes by build and user settings.
 
+import { shareNote } from '../dweb-share.js';
+import { forkApp, throwAfterForkRollback } from '../app-client.js';
 import { setUserPeerBlocked, userPeerPolicy } from '../dweb-peer-policy.js';
 import { withDeadline } from '/shared/cold-util.js';
 import { policyDid } from '/shared/peer-policy.js';
@@ -14,7 +16,7 @@ import { verifiedDeclaration } from '/shared/app-declaration.js';
  */
 export const makeDwebRoutes = (deps) => {
   const {
-    vault, auditLog, kv, idb, decodeAppSeedHandoff, ensureDwebFeature, browser,
+    vault, auditLog, kv, idb, sessionCache, decodeAppSeedHandoff, ensureDwebFeature, browser,
     appRegistry, appClient, appTabTracker, appQuiescence, settingsStore, shareLocalApp,
     DWEB_ENABLED, APP_TAB_GROUP_TITLE,
     disableDweb, withDwebPublication, withAppLifecycle, ensureSettingsReady, repositories,
@@ -82,12 +84,16 @@ export const makeDwebRoutes = (deps) => {
   // caller. Unknown rollback receipts remain fenced even when the catalog is empty.
   /** @type {Set<Promise<any>>} */ const installCallbacks = new Set();
   /** @type {Set<string>} */ const unknownInstalls = new Set();
+  const admittedUnlocked = (/** @type {{ unlockedAtEntry?: boolean } | undefined} */ context) =>
+    typeof context?.unlockedAtEntry === 'boolean' ? context.unlockedAtEntry : !vault.isLocked();
   const dwebDisabled = () => refuse('dweb-disabled');
   const custodyChanged = () => refuse('dweb-custody-changed');
 
   // Cold workers expose channel defaults until persisted settings hydrate.
   // Effectful/read routes fail closed if that hydration is still unavailable.
-  const dwebOn = () => DWEB_ENABLED && settingsStore.get().dwebEnabled && !vault.isLocked();
+  // why no !vault.isLocked(): Discover, Library, sharing, unsharing, and peer
+  // networking run using the non-extractable IDB signing key without passcode.
+  const dwebOn = () => DWEB_ENABLED && settingsStore.get().dwebEnabled;
   const dwebReady = async () => {
     if (!DWEB_ENABLED) return false;
     try { await ensureSettingsReady(); }
@@ -210,22 +216,6 @@ export const makeDwebRoutes = (deps) => {
       ...finiteEffectReceiptFields(value),
     };
   };
-  /** @param {{id?:string}|null} fork @param {unknown} cause */
-  const throwAfterForkRollback = async (fork, cause) => {
-    if (!fork?.id) throw cause;
-    try {
-      if (await appClient.delete(fork.id) !== true) throw new Error('fork cleanup refused');
-    } catch (cleanupCause) {
-      throw Object.assign(new AggregateError(
-        [cause, cleanupCause], 'dweb update failed and its local fork could not be removed',
-      ), {
-        code: 'dweb-update-fork-rollback-incomplete',
-        performed: true, outcomeKnown: false,
-        outcomeKind: 'host-lost', retryable: false,
-      });
-    }
-    throw cause;
-  };
   /** @param {any} entry */
   const auditCommittedChange = async (entry) => {
     try { await auditLog.append(entry); return null; }
@@ -286,7 +276,7 @@ export const makeDwebRoutes = (deps) => {
     if (!DWEB_ENABLED) return dwebDisabled();
     try { policyDid(did); } catch { return { ...refuse('invalid-peer-did'), outcomeKnown: true }; }
     const generation = dwebPublicationGeneration();
-    const result = await setUserPeerBlocked({ kv, vault, browser, revokePeer, current: () => dwebPublicationGeneration() === generation },
+    const result = await setUserPeerBlocked({ kv, vault, browser, sessionCache, revokePeer, current: () => dwebPublicationGeneration() === generation },
       { did: /** @type {string} */ (did), block });
     // why only a write: a block of a maker already blocked changes nothing, so it logs nothing.
     if ('durable' in result && result.changed) {
@@ -305,7 +295,6 @@ export const makeDwebRoutes = (deps) => {
     },
     'dweb/blocked-peers': async () => {
       if (!DWEB_ENABLED) return dwebDisabled();
-      if (vault.isLocked()) return refuse('vault-locked');
       try { return { ok: true, blocked: (await userPeerPolicy(kv).snapshot()).blocked }; }
       catch (error) { return failureResult(error); }
     },
@@ -316,7 +305,6 @@ export const makeDwebRoutes = (deps) => {
     // to compare. why the write lock: an edit cannot land halfway through it.
     'dweb/app-local-changes': async ({ appId } = {}) => {
       if (!DWEB_ENABLED) return dwebDisabled();
-      if (vault.isLocked()) return refuse('vault-locked');
       if (typeof appId !== 'string') return refuse('appId-required');
       try {
         return await appClient.withWriteLock(appId, async () => {
@@ -339,8 +327,9 @@ export const makeDwebRoutes = (deps) => {
     'dweb/meta-admit': async ({ dwappId, publisher, seq, versionId }, sender) => {
       if (isOffscreenSender?.(sender) !== true) return { ok: false, accepted: false, error: 'offscreen-sender-required' };
       if (!(await dwebReady())) return { ok: false, accepted: false, error: 'dweb-disabled' };
-      try { return await rollbackGuard.admit({ dwappId, publisher, seq, versionId }); }
-      catch (error) {
+      try {
+        return await rollbackGuard.admit({ dwappId, publisher, seq, versionId });
+      } catch (error) {
         return { ok: false, accepted: false, error: /** @type {{ message?: string }} */ (error)?.message ?? String(error) };
       }
     },
@@ -391,7 +380,13 @@ export const makeDwebRoutes = (deps) => {
         if (!isCurrent()) {
           return custodyChanged();
         }
-        if (dweb && typeof dweb === 'object') dweb = { ...dweb, declared: ownDeclared(dweb, files, entryFile, seedBundle) };
+        if (dweb && typeof dweb === 'object') {
+          dweb = {
+            ...dweb,
+            ...(seedBundle ? { local: false } : {}),
+            declared: ownDeclared(dweb, files, entryFile, seedBundle),
+          };
+        }
         record = await appClient.create({ appId, name, files, entryFile, fileKinds, dweb, source: 'dweb' });
         createdAppId = record.id;
         if (!isCurrent()) {
@@ -404,7 +399,7 @@ export const makeDwebRoutes = (deps) => {
         record = await appRegistry.update(record.id, {
           shared: true,
           dweb: {
-            ...(seedBundle ? { seed_hash: dweb.hash } : {}),
+            ...(seedBundle ? { seed_hash: dweb.hash, local: false } : {}),
             git_oid: repository.oid,
             release_entry_file: record.entryFile,
             release_file_kinds: { ...(record.fileKinds ?? {}) },
@@ -487,41 +482,8 @@ export const makeDwebRoutes = (deps) => {
 
         let fork = null;
         if (diverged && strategy === 'fork') {
-          const opfs = appClient.opfsForApp(appId);
-          /** @type {Record<string, Uint8Array>} */
-          const localFiles = Object.create(null);
-          for (const file of await opfs.list()) {
-            const path = file.path.replace(/^\/+/, '');
-            localFiles[path] = await opfs.readBytes(path);
-          }
-          if (!isCurrent()) {
-            return custodyChanged();
-          }
-          try {
-            fork = await appClient.create({
-              name: `${rec.name}: local fork`,
-              files: localFiles,
-              fileKinds: rec.fileKinds ?? {},
-              entryFile: rec.entryFile,
-              tags: [...new Set([...(rec.tags || []), 'fork'])],
-              // why: A local fork must leave the publisher's update stream.
-              dweb: {
-                uri: null, publisher: null, hash: null, local: true,
-                forked_from: {
-                  publisher: rec.dweb?.publisher ?? null,
-                  dwapp_id: rec.dweb?.dwapp_id ?? null,
-                  version_id: rec.dweb?.version_id ?? null,
-                },
-              },
-              source: 'local',
-            });
-            await repositories.fork(
-              { kind: 'app', id: appId },
-              { kind: 'app', id: fork.id },
-            );
-          } catch (error) {
-            await throwAfterForkRollback(fork, error);
-          }
+          fork = await forkApp(appClient, repositories, rec, `${rec.name}: local fork`, 'forked_from', isCurrent);
+          if (!fork) return custodyChanged();
         }
 
         let auditWarning = null;
@@ -562,7 +524,7 @@ export const makeDwebRoutes = (deps) => {
             },
           });
         } catch (cause) {
-          await throwAfterForkRollback(fork, cause);
+          await throwAfterForkRollback(appClient, fork, cause);
         }
         return {
           ok: true,
@@ -689,13 +651,22 @@ export const makeDwebRoutes = (deps) => {
       return disableDweb();
     },
     'dweb/base/status': () => readyHost('status'),
-    'dweb/base/announce': ({ record } = {}) => readyHost('announce', { record }),
+    'dweb/base/announce': async ({ record } = {}, _sender = undefined, context = undefined) => {
+      if (!DWEB_ENABLED) return dwebDisabled();
+      if (!admittedUnlocked(context)) return refuse('vault-locked');
+      return readyHost('announce', { record });
+    },
     'dweb/base/find': ({ dwappId, publisherDid, slug } = {}) => readyHost('find', { dwappId, publisherDid, slug }),
 
     // why: Reshares reuse the stored namespace identity.
-    'dweb/base/share-app': async ({ appId, slug } = {}) => {
+    'dweb/base/share-app': async ({ appId, slug, changes } = {}, _sender = undefined, context = undefined) => {
+      if (!DWEB_ENABLED) return dwebDisabled();
+      if (!admittedUnlocked(context)) return refuse('vault-locked');
       if (!(await dwebReady())) return dwebDisabled();
-      return shareLocalApp(appId, slug);
+      const note = shareNote(changes);
+      if (note === null) return refuse('changes-too-long');
+      // why: No note means keep the saved one. An empty note clears it.
+      return shareLocalApp(appId, slug, undefined, changes === undefined ? undefined : note, { admittedUnlocked: true });
     },
     // Discover: what peers have announced (gossip cache + DHT hits).
     'dweb/base/heard': () => readyHost('heard'),
@@ -713,7 +684,6 @@ export const makeDwebRoutes = (deps) => {
     // Match installed lineage to newer verified announcements.
     'dweb/base/updates': async () => {
       if (!DWEB_ENABLED) return dwebDisabled();
-      if (vault.isLocked()) return refuse('vault-locked');
       return withReadyPublication(async () => {
         try {
           const apps = await appRegistry.list();
@@ -751,7 +721,6 @@ export const makeDwebRoutes = (deps) => {
     // files. The user keeps ONE copy that just updates.
     'dweb/base/update-app': async ({ appId, uri, name, strategy, conflictToken } = {}) => {
       if (!(await dwebReady())) return dwebDisabled();
-      if (vault.isLocked()) return refuse('vault-locked');
       if (typeof appId !== 'string' || typeof uri !== 'string') return refuse('appId-and-uri-required');
       return withReadyPublication((/** @type {() => boolean} */ isCurrent) => withAppLifecycle(appId, async () => {
         if (!isCurrent() || !dwebOn()) return dwebDisabled();
@@ -810,7 +779,16 @@ export const makeDwebRoutes = (deps) => {
     // thin relay to the offscreen base host. Events flow back to the app-tab
     // directly as `dweb/base-room/event` runtime messages, so the SW only
     // carries the request/response.
-    'dweb/base/room': async (msg = {}, sender = {}) => {
+    'dweb/base/room': async (msg = {}, sender = {}, context = undefined) => {
+      const targetRoomId = typeof msg.roomId === 'string' ? msg.roomId.trim() : String(msg.roomId ?? '');
+      const targetTopic = String(msg.topic ?? '');
+      if (targetRoomId === 'peerd-agent' && msg.op === 'join') return refuse('reserved-room');
+      if (msg.op === 'card-set'
+          || (targetRoomId === 'peerd-agent' && (msg.op === 'publish' || msg.op === 'retain') && targetTopic === '~card')) {
+        return refuse('reserved-topic');
+      }
+      const gatedRoomOp = msg.op === 'join' || msg.op === 'publish-app';
+      if (gatedRoomOp && !admittedUnlocked(context)) return refuse('vault-locked');
       if (!(await dwebReady())) return dwebDisabled();
       try { await ensureAppTrackerReady?.(); }
       catch { return refuse('app-room-owner-unavailable'); }
@@ -893,8 +871,10 @@ export const makeDwebRoutes = (deps) => {
             // back into a save that needs the same authority lock.
             return await withAppLifecycle(appId, () => appQuiescence.runUnlocked(appId, async () => {
               const roomSnapshot = { ok: true, ...(await appClient.snapshotFilesBase64({ appId })) };
-              return holdIdentity(() => appClient.withWriteLock(appId, async () =>
-                authorized() ? relay({ roomSnapshot }) : refuse('app-identity-changed')));
+              return holdIdentity(() => appClient.withWriteLock(appId, async () => {
+                if (!authorized()) return refuse('app-identity-changed');
+                return relay({ roomSnapshot });
+              }));
             }));
           }
           return await holdIdentity(() => appClient.withWriteLock(appId, async () => {

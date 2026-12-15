@@ -193,7 +193,7 @@ describe('runUserTurn — concurrent tool dispatch', () => {
       origins: () => [],
       execute: async () => ({
         ok: false,
-        error: 'outcome_unknown: This action may have completed, but peerd did not receive confirmation.',
+        error: 'outcome_unknown: This action may have completed, but Peerd did not receive confirmation.',
         outcomeKnown: false,
         retryable: false,
         actorCorrelationId: 'correlation-outer-unknown',

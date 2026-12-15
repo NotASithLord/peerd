@@ -3,15 +3,16 @@
 //
 // In-browser because this is a real Mithril component exercised against
 // real DOM: the input+mirror peer name (transparent input owns the
-// caret; the mirror paints brand-colored letter spans), the one-click
+// caret; the mirror paints the shown name in the text color), the one-click
 // Skip, and the assistant row label in the chat transcript. The SW side
 // (profile store, user-doc seeding) is bun-tested; here we pin the
 // component contract — what gets SENT and what gets RENDERED.
 
 import { describe, it, expect } from '../../framework.js';
 import m from '/vendor/mithril/mithril.js';
-import { OnboardingView, needsOnboarding, TEASE, PROMPT_TYPE } from '/sidepanel/components/onboarding-view.js';
-import { PeerNetworkStep, PeerNetworkStatus, needsPeerNetworkChoice } from '/sidepanel/components/onboarding-network-step.js';
+import { OnboardingView, OnboardingGate, needsOnboarding, TEASE } from '/sidepanel/components/onboarding-view.js';
+import { PeerNetworkStep, PeerNetworkStatus, BuiltInApps, needsPeerNetworkChoice, networkChoiceIsPage } from '/sidepanel/components/onboarding-network-step.js';
+import { packagedStarter, starterKeys } from '/shared/starter-catalog.js';
 import { DWEB_ENABLED } from '/shared/channel-config.js';
 import { MessageList } from '/sidepanel/components/message-list.js';
 
@@ -38,7 +39,7 @@ const withFastTease = async (fn) => {
 // meaning; a tease that never shrinks still fails, one budget later.
 /** @param {ParentNode} root @param {number} [budgetMs] */
 const teaseShrinks = async (root, budgetMs = 2000) => {
-  const spans = () => root.querySelectorAll('.peer-name-mirror span').length;
+  const spans = () => (root.querySelector('.peer-name-mirror')?.textContent ?? '').length;
   const deadline = performance.now() + budgetMs;
   let n = spans();
   while (n >= 5 && performance.now() < deadline) {
@@ -78,7 +79,8 @@ const need = (root, sel, _ctor) => {
 /**
  * @param {any} component  a Mithril component (untyped — vendor m is any)
  * @param {{ state?: ChatState, send?: Send, reconcileState?:()=>Promise<any>,
- * messages?: any[], peerName?: string, onDone?:()=>void }} attrs
+ * messages?: object[], peerName?: string, onDone?:()=>void, page?: boolean, enabled?: boolean,
+ * onNetworkChoice?:(enabled:boolean)=>void, onChosen?:(enabled:boolean)=>void }} attrs
  */
 const mount = (component, attrs) => {
   const root = document.createElement('div');
@@ -90,24 +92,24 @@ const mount = (component, attrs) => {
 // Let the component's async send → redraw settle.
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-
-// Shrink the prompt-typing cadence for the whole suite (export-mutable,
-// TEASE precedent) so step waits stay short and deterministic.
-PROMPT_TYPE.ms = 1;
-
-// Click a step's Skip and wait out the slide transition + prompt typing.
+// Click a step's Skip and wait out the slide transition.
 // (Tests run WITHOUT reduced motion, so the 170ms out-phase is real.)
 /** @param {ParentNode} root */
 const skipStep = async (root) => {
-  // The question may still be typing — the fast-forward click reveals
-  // the actions row (the same affordance impatient users get).
-  /** @type {HTMLElement | null} */ (root.querySelector('.onb-step'))?.click();
-  m.redraw.sync();
   need(root, '.onboarding-skip').click();
   await wait(230);
   m.redraw.sync();
-  /** @type {HTMLElement | null} */ (root.querySelector('.onb-step'))?.click();   // fast-forward next prompt
-  m.redraw.sync();
+};
+
+// Run a test in the browser shell, then put the page back as it was.
+/** @param {() => Promise<void>} fn */
+const inBrowserShell = async (fn) => {
+  const page = document.documentElement;
+  const before = page.getAttribute('data-shell');
+  page.dataset.shell = 'browser';
+  try { await fn(); } finally {
+    if (before === null) page.removeAttribute('data-shell'); else page.dataset.shell = before;
+  }
 };
 
 // §5h put the provider step in front of the greeting. The naming-funnel
@@ -150,7 +152,7 @@ describe('sidepanel.onboarding', () => {
   });
 
   describe('first-run screen', () => {
-    it('shows the greeting with an editable peer name and the terminal cursor', async () => {
+    it('shows the greeting with an editable peer name in one color', async () => {
       const { root, unmount } = mount(OnboardingView, {
         state: freshProfileState(),
         send: async () => ({ ok: true }),
@@ -159,30 +161,30 @@ describe('sidepanel.onboarding', () => {
         await passProviderStep(root);
         expect(root.textContent).toContain('Hello, I’m');
         // The name is a real input (it owns the caret) twinned with a
-        // colored mirror; the input's text is transparent via CSS, so
-        // the mirror is what the user actually reads.
+        // mirror; the input's text is transparent via CSS, so the mirror
+        // is what the user actually reads.
         const input = need(root, '.peer-name-input', HTMLInputElement);
         expect(!!input).toBe(true);
         expect(input.value).toBe('peerd');
         expect(input.getAttribute('aria-label')).toContain('editable');
         const mirror = need(root, '.peer-name-mirror');
         expect(!!mirror).toBe(true);
-        // One brand-colored span per character, cycling the five vars.
-        const spans = mirror.querySelectorAll('span');
-        expect(spans.length).toBe(5);
-        expect(spans[0].style.color).toBe('var(--cyan)');
-        expect(spans[4].style.color).toBe('var(--magenta)');
+        // One color: the mirror holds plain text, with no span per letter.
+        expect(mirror.textContent).toBe('peerd');
+        expect(mirror.querySelector('span')).toBe(null);
         // The mirror is decoration; the input is the control.
         expect(mirror.getAttribute('aria-hidden')).toBe('true');
-        expect(!!root.querySelector('.onboarding-cursor')).toBe(true);
+        expect(root.querySelector('.onboarding-cursor')).toBe(null);
+        expect(root.textContent).toContain('Click the name to change it. It shows in your chats.');
         // The FUNNEL shows one step at a time: at mount only the name
         // step exists — the questions arrive on later steps.
         expect(root.querySelector('#onb-call')).toBe(null);
         expect(root.querySelector('#onb-notes')).toBe(null);
         expect(!!root.querySelector('.onboarding-skip')).toBe(true);
-        // Progress dots: four steps since §5h; the greeting is the active one.
-        expect(root.querySelectorAll('.onb-dot').length).toBe(DWEB_ENABLED ? 5 : 4);
-        expect(root.querySelectorAll('.onb-dot.is-on').length).toBe(1);
+        // No step dots and no card box.
+        expect(root.querySelector('.onb-dot, .onb-dots, .card')).toBe(null);
+        expect(need(root, '.onboarding-actions button').classList.contains('primary')).toBe(true);
+        expect(need(root, '.onboarding-skip').classList.contains('secondary')).toBe(true);
       } finally { unmount(); }
     });
 
@@ -237,15 +239,15 @@ describe('sidepanel.onboarding', () => {
         await wait(220);
         m.redraw.sync();
         expect(completions(sends).length).toBe(0);
-        // The call-me question is on screen (typing or typed).
+        // The call-me question is on screen at once, whole, with its field.
         expect(root.querySelector('.peer-name-input')).toBe(null);
-        expect(!!root.querySelector('.onb-ask')).toBe(true);
-        // Two steps behind us now: provider + name.
-        expect(root.querySelectorAll('.onb-dot.is-done').length).toBe(DWEB_ENABLED ? 3 : 2);
+        expect(need(root, 'h2.onb-ask').textContent).toBe('What should I call you?');
+        expect(!!root.querySelector('#onb-call')).toBe(true);
+        expect(root.textContent).toContain('Optional. You can change it later in Settings.');
       } finally { unmount(); }
     });
 
-    it('an emptied name falls back to peerd on blur — value AND mirror', async () => {
+    it('an emptied name falls back to Peerd on blur - value AND mirror', async () => {
       const { root, unmount } = mount(OnboardingView, {
         state: freshProfileState(),
         send: async () => ({ ok: true }),
@@ -259,12 +261,12 @@ describe('sidepanel.onboarding', () => {
         input.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
         await tick();
         m.redraw.sync();
-        expect(input.value).toBe('peerd');
-        expect(root.querySelectorAll('.peer-name-mirror span').length).toBe(5);
+        expect(input.value).toBe('Peerd');
+        expect(need(root, '.peer-name-mirror').textContent).toBe('Peerd');
       } finally { unmount(); }
     });
 
-    it('typing recolors the mirror and stops the tease for good', async () => {
+    it('typing updates the mirror and stops the tease for good', async () => {
       await withFastTease(async () => {
         const { root, unmount } = mount(OnboardingView, {
           state: freshProfileState(),
@@ -277,16 +279,12 @@ describe('sidepanel.onboarding', () => {
           input.dispatchEvent(new Event('input', { bubbles: true }));
           await tick();
           m.redraw.sync();
-          const spans = root.querySelectorAll('.peer-name-mirror span');
-          expect(spans.length).toBe(6);
-          expect([...spans].map((s) => s.textContent).join('')).toBe('Jarvis');
-          // Sixth letter wraps the five-color cycle back to cyan.
-          expect(/** @type {HTMLElement} */ (spans[5]).style.color).toBe('var(--cyan)');
+          expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
           // "For good": well past a full fast-tease cycle, the mirror
           // still shows the typed name — no zombie timer resumed it.
           await wait(120);
           m.redraw.sync();
-          expect(root.querySelectorAll('.peer-name-mirror span').length).toBe(6);
+          expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
         } finally { unmount(); }
       });
     });
@@ -396,9 +394,6 @@ describe('sidepanel.onboarding', () => {
           need(root, '.onboarding-actions button').click();
           await wait(230);
           m.redraw.sync();
-          // Fast-forward the next question's typing reveal.
-          /** @type {HTMLElement | null} */ (root.querySelector('.onb-step'))?.click();
-          m.redraw.sync();
         };
         await passProviderStep(root);              // provider → name
         await continueStep();                      // name → call-me
@@ -434,7 +429,7 @@ describe('sidepanel.onboarding', () => {
       });
       try {
         const role = need(root, '.message-assistant .role');
-        expect(role.textContent).toBe('peerd');
+        expect(role.textContent).toBe('Peerd');
       } finally { unmount(); }
     });
   });
@@ -493,7 +488,7 @@ describe('peer-network onboarding consent', () => {
   it('waits for persistence and does not advance or double-submit during a pending choice', async () => {
     let completed = 0;
     let sends = 0;
-    /** @type {(value:any)=>void} */ let release = () => {};
+    /** @type {(value:unknown)=>void} */ let release = () => {};
     const pending = new Promise((resolve) => { release = resolve; });
     const { root, unmount } = mount(PeerNetworkStep, {
       send: async () => { sends += 1; return pending; },
@@ -690,4 +685,228 @@ describe('peer-network onboarding consent', () => {
     } finally { release({ ok: false }); unmount(); }
   });
 
+  it('uses the page variant only when asked for a page or in the browser shell', async () => {
+    expect(networkChoiceIsPage({})).toBe(false);
+    expect(networkChoiceIsPage({ page: true })).toBe(true);
+    await inBrowserShell(async () => { expect(networkChoiceIsPage({})).toBe(true); });
+  });
+
+  it('draws the network choice page with the peer network copy and no built-in list', () => {
+    const { root, unmount } = mount(PeerNetworkStep, { page: true, send: async () => ({ ok: true }) });
+    try {
+      expect(root.querySelector('.onboarding-network')).toBe(null);
+      expect(need(root, '.first-visit h1').textContent).toBe('Find apps people share');
+      expect(need(root, '.network-lead').textContent).toBe('Turn on the peer network to get apps directly from other people.');
+      const terms = need(root, '.network-terms').textContent ?? '';
+      expect(terms).toContain('Other people can see your IP address and get copies of apps you add from them.');
+      expect(terms).toContain('Your private apps, files, chats and keys stay private.');
+      expect(terms).toContain('You can turn the peer network off in Settings.');
+      expect(terms).toContain('Letting peers trigger agent work is a separate choice.');
+      const enable = need(root, '[data-network-choice="enable"]');
+      const skip = need(root, '[data-network-choice="skip"]');
+      expect(enable.textContent).toBe('Turn on the peer network');
+      expect(enable.classList.contains('primary')).toBe(true);
+      expect(skip.textContent).toBe('Continue without it');
+      expect(skip.classList.contains('secondary')).toBe(true);
+      expect((root.textContent ?? '').toLowerCase().includes('tour')).toBe(false);
+      expect(root.querySelector('.first-visit-apps')).toBe(null);
+    } finally { unmount(); }
+  });
+
+  for (const [choice, enabled] of /** @type {Array<[string, boolean]>} */ ([['enable', true], ['skip', false]])) {
+    it(`the page reports the ${choice} choice and goes on only after the saved state confirms it`, async () => {
+      /** @type {boolean[]} */ const network = [];
+      /** @type {boolean[]} */ const chosen = [];
+      let completed = 0;
+      /** @type {(value:any)=>void} */ let release = () => {};
+      const pending = new Promise((resolve) => { release = resolve; });
+      const { root, unmount } = mount(PeerNetworkStep, {
+        page: true,
+        send: async (message) => message.type === 'settings/update' ? pending
+          : { ok: true, state: { settings: { dwebChoiceMade: false, dwebEnabled: false } } },
+        onNetworkChoice: (value) => { network.push(value); },
+        onChosen: (value) => { chosen.push(value); },
+        onDone: () => { completed += 1; },
+      });
+      try {
+        const button = need(root, `[data-network-choice="${choice}"]`, HTMLButtonElement);
+        const label = button.textContent;
+        button.click(); await tick(); m.redraw.sync();
+        expect(network).toEqual([]);
+        expect(completed).toBe(0);
+        // The pressed button keeps its name while the choice is saved.
+        expect(button.disabled).toBe(true);
+        expect(button.textContent).toBe(label);
+        expect(need(root, '[role="status"]').textContent).toBe('Saving your choice…');
+        release({ ok: true }); await tick(); m.redraw.sync();
+        expect(network).toEqual([enabled]);
+        expect(chosen).toEqual([enabled]);
+        expect(completed).toBe(1);
+      } finally { release({ ok: false }); unmount(); }
+    });
+  }
+
+  it('reports no choice when the save is not confirmed, and shows the refresh path', async () => {
+    /** @type {boolean[]} */ const network = [];
+    let completed = 0;
+    const { root, unmount } = mount(PeerNetworkStep, {
+      page: true,
+      send: async (message) => message.type === 'state/get'
+        ? { ok: true, state: { settings: { dwebChoiceMade: false, dwebEnabled: false } } }
+        : { ok: false },
+      onNetworkChoice: (value) => { network.push(value); },
+      onChosen: (value) => { network.push(value); },
+      onDone: () => { completed += 1; },
+    });
+    try {
+      need(root, '[data-network-choice="enable"]').click(); await tick(); m.redraw.sync();
+      expect(need(root, '[role="alert"]').textContent)
+        .toBe('Your choice could not be confirmed. Refresh status before choosing again.');
+      expect(need(root, '.error + button').textContent).toBe('Refresh status');
+      expect(network).toEqual([]);
+      expect(completed).toBe(0);
+      need(root, '.error + button').click(); await tick(); m.redraw.sync();
+      expect(root.querySelector('[role="alert"]')).toBe(null);
+      expect(need(root, '[data-network-choice="enable"]', HTMLButtonElement).disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('the narrow step reports a confirmed choice too', async () => {
+    /** @type {boolean[]} */ const network = [];
+    const { root, unmount } = mount(PeerNetworkStep, {
+      send: async () => ({ ok: true }),
+      onNetworkChoice: (value) => { network.push(value); },
+    });
+    try {
+      expect(need(root, '.onboarding-network h2').textContent).toBe('Find apps people share');
+      need(root, '[data-network-choice="enable"]').click(); await tick(); m.redraw.sync();
+      expect(network).toEqual([true]);
+    } finally { unmount(); }
+  });
+
+  it('an existing profile gets the page in the browser shell and the narrow step in the rail layout', async () => {
+    const attrs = {
+      state: freshProfileState({
+        profile: { id: 'default', peerName: 'peerd', onboardingComplete: true },
+        settings: { dwebChoiceMade: false },
+      }),
+      send: async () => ({ ok: true }),
+    };
+    const rail = mount(OnboardingGate, attrs);
+    try {
+      expect(!!rail.root.querySelector('.onboarding-view > .onboarding-card > .onboarding-network')).toBe(true);
+      expect(rail.root.querySelector('.first-visit, .card')).toBe(null);
+    } finally { rail.unmount(); }
+    await inBrowserShell(async () => {
+      const shell = mount(OnboardingGate, attrs);
+      try {
+        expect(!!shell.root.querySelector('.first-visit')).toBe(true);
+        expect(shell.root.querySelector('.onboarding-view')).toBe(null);
+      } finally { shell.unmount(); }
+    });
+  });
+
+  if (DWEB_ENABLED) it('asks the provider first in the rail layout and the network choice first in the browser shell', async () => {
+    const attrs = () => ({
+      state: freshProfileState({ settings: { dwebChoiceMade: false } }),
+      send: async (/** @type {Msg} */ message) => message.type === 'provider/status' ? { ok: true, providers: [] } : { ok: true },
+    });
+    const rail = mount(OnboardingView, attrs());
+    try {
+      await tick(); m.redraw.sync();
+      expect(need(rail.root, '.onb-provider-heading').textContent).toBe('Choose a provider');
+      expect(rail.root.querySelector('.first-visit, .onboarding-network')).toBe(null);
+      await skipStep(rail.root);
+      expect(!!rail.root.querySelector('.onboarding-card .onboarding-network')).toBe(true);
+    } finally { rail.unmount(); }
+    await inBrowserShell(async () => {
+      const shell = mount(OnboardingView, attrs());
+      try {
+        await tick(); m.redraw.sync();
+        expect(!!shell.root.querySelector('.first-visit')).toBe(true);
+        expect(shell.root.querySelector('.onb-provider-heading')).toBe(null);
+        expect(shell.root.querySelector('.first-visit-apps, .starter-review-dialog')).toBe(null);
+        // The choice leads to the provider, and then to the name: no second network step.
+        need(shell.root, '[data-network-choice="skip"]').click(); await tick(); m.redraw.sync();
+        expect(shell.root.querySelector('.first-visit')).toBe(null);
+        expect(need(shell.root, '.onb-provider-heading').textContent).toBe('Choose a provider');
+        await skipStep(shell.root);
+        expect(!!shell.root.querySelector('.peer-name-input')).toBe(true);
+      } finally { shell.unmount(); }
+    });
+  });
+});
+
+describe('standalone BuiltInApps component', () => {
+  /** @param {Array<Record<string, unknown>>} apps @param {Msg[]} sends */
+  const sender = (apps, sends) => async (/** @type {Msg} */ message) => {
+    sends.push(message);
+    if (message.type === 'apps/list') return { ok: true, apps };
+    if (message.type === 'starters/inspect') return { ok: true, summary: { kind: 'app' } };
+    if (message.type === 'starters/add') return { ok: true, kind: 'app', id: `added-${message.key}` };
+    return { ok: true };
+  };
+  /** @param {ParentNode} root */
+  const rows = (root) => [...root.querySelectorAll('.first-visit-app')];
+
+  it('lists each packaged app with "Open" or "Add to Library" by its starter key', async () => {
+    /** @type {Msg[]} */ const sends = [];
+    const [first, ...rest] = starterKeys;
+    const { root, unmount } = mount(BuiltInApps, {
+      send: sender([{ id: 'app-1', name: 'Mine', starterKey: first }, { id: 'app-2', name: 'Other' }], sends),
+    });
+    try {
+      await tick(); m.redraw.sync();
+      expect(need(root, '.first-visit-apps h2').textContent).toBe('Built-in apps');
+      expect(rows(root).length).toBe(starterKeys.length);
+      expect(rows(root).map((row) => row.querySelector('b')?.textContent))
+        .toEqual(starterKeys.map((key) => packagedStarter(key)?.name));
+      expect(rows(root).every((row) => !!row.querySelector('.app-mark'))).toBe(true);
+      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
+      for (const [index, key] of rest.entries()) {
+        const button = rows(root)[index + 1].querySelector('button');
+        expect(button?.textContent).toBe('Add to Library');
+        expect(button?.getAttribute('aria-label')).toBe(`Add to Library: ${packagedStarter(key)?.name}`);
+      }
+      rows(root)[0].querySelector('button')?.click(); await tick(); m.redraw.sync();
+      expect(sends.filter((message) => message.type === 'apps/open')).toEqual([{ type: 'apps/open', appId: 'app-1' }]);
+    } finally { unmount(); }
+  });
+
+  it('adds through the review dialog with the key only, then shows "Open"', async () => {
+    /** @type {Msg[]} */ const sends = [];
+    const key = starterKeys[0];
+    const { root, unmount } = mount(BuiltInApps, { send: sender([], sends) });
+    try {
+      await tick(); m.redraw.sync();
+      expect(document.querySelector('dialog.starter-review-dialog')).toBe(null);
+      rows(root)[0].querySelector('button')?.click(); m.redraw.sync();
+      await tick(); m.redraw.sync();
+      const dialog = need(document, 'dialog.starter-review-dialog');
+      need(dialog, 'button.primary').click(); await tick(); m.redraw.sync();
+      expect(sends.filter((message) => message.type.startsWith('starters/'))).toEqual([
+        { type: 'starters/inspect', key }, { type: 'starters/add', key },
+      ]);
+      expect(sends.some((message) => message.type === 'import/apply' || message.type === 'import/inspect')).toBe(false);
+      expect(document.querySelector('dialog.starter-review-dialog')).toBe(null);
+      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
+      expect(need(rows(root)[0], '.app-mark').textContent).toBe(Array.from(String(packagedStarter(key)?.name))[0]);
+      rows(root)[0].querySelector('button')?.click(); await tick(); m.redraw.sync();
+      expect(sends.filter((message) => message.type === 'apps/open')).toEqual([{ type: 'apps/open', appId: `added-${key}` }]);
+      expect(sends.filter((message) => message.type === 'starters/add').length).toBe(1);
+    } finally { unmount(); }
+  });
+
+  it('shows "Open" when the add returns a record that the list had without a starter key', async () => {
+    const key = starterKeys[0];
+    const { root, unmount } = mount(BuiltInApps, { send: sender([{ id: `added-${key}`, name: 'Mine' }], []) });
+    try {
+      await tick(); m.redraw.sync();
+      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Add to Library');
+      rows(root)[0].querySelector('button')?.click(); m.redraw.sync();
+      await tick(); m.redraw.sync();
+      need(need(document, 'dialog.starter-review-dialog'), 'button.primary').click(); await tick(); m.redraw.sync();
+      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
+    } finally { unmount(); }
+  });
 });

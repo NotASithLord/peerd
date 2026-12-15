@@ -31,7 +31,7 @@ import {
 } from '../../../extension/peerd-runtime/tools/browser-automation-policy.js';
 import { browserProbeResult } from '../../helpers/browser-scripting.ts';
 
-const FORM_REFUSAL_COPY = 'This form submits to another site. peerd did not click, type, or submit. Review and complete the form in the open tab, then submit it yourself if you want to continue. Do not retry with another click, selector, type submit, or page code.';
+const FORM_REFUSAL_COPY = 'This form submits to another site. Peerd did not click, type, or submit. Review and complete the form in the open tab, then submit it yourself if you want to continue. Do not retry with another click, selector, type submit, or page code.';
 
 const WALK_RESULT = {
   ok: true,

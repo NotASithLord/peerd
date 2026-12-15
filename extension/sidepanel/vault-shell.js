@@ -1,6 +1,6 @@
 // @ts-check
 import m from '/vendor/mithril/mithril.js';
-import browser from '/shared/browser-api.js';
+import defaultBrowser from '/shared/browser-api.js';
 import {
   coldStateIsCurrent,
   normalizeColdStateSnapshot,
@@ -10,6 +10,8 @@ import {
   VAULT_POSTURE_INDEX_KEY,
 } from '/shared/vault-posture-contract.js';
 import { makeUiRuntimeClient } from '/shared/ui-runtime-client.js';
+import { wordmark } from '/shared/peerd-logo.js';
+import { iconSprite } from '/shared/icons.js';
 import { VaultGate } from './components/vault-gate.js';
 
 /**
@@ -35,6 +37,11 @@ const EMPTY_VAULT = Object.freeze({
   hasRecovery: false,
   lockReason: null,
 });
+
+// why: the same drawing as the static shell in the page, so the mark does
+// not change shape between boot stages.
+const bootWordmark = () => m('.boot-shell__wordmark', { 'aria-hidden': 'true' },
+  wordmark({ clipId: 'peerd-wm-vault-shell', width: 150, height: 30 }));
 
 /** @param {number} ms */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,16 +70,15 @@ const renderVaultShellFailure = (root, cause = undefined) => {
   const shell = document.createElement('main');
   shell.className = 'boot-shell';
   shell.setAttribute('role', 'alert');
-  const title = document.createElement('div');
-  title.className = 'boot-shell__wordmark';
-  title.textContent = 'peerd';
+  m.render(shell, bootWordmark());
   const detail = document.createElement('p');
   detail.textContent = 'Application unavailable.';
   const retry = document.createElement('button');
   retry.type = 'button';
+  retry.className = 'primary';
   retry.textContent = 'Retry';
   retry.addEventListener('click', () => location.reload(), { once: true });
-  shell.append(title, detail, retry);
+  shell.append(detail, retry);
   root.append(shell);
 };
 
@@ -108,12 +114,23 @@ export const afterStaticShellPaint = (start) => {
  *   appSelector: string,
  *   loadApplication: () => Promise<()=>void>,
  *   appLoadTimeoutMs?: number,
+ *   allowLocked?: boolean,
+ *   root?: HTMLElement,
+ *   browserApi?: typeof defaultBrowser,
  * }} options
  */
 export const startVaultShell = ({
-  portName, appSelector, loadApplication, appLoadTimeoutMs = 10_000,
+  portName, appSelector, loadApplication, appLoadTimeoutMs = 10_000, allowLocked = false,
+  root: injectedRoot, browserApi,
 }) => {
-  const root = vaultShellRoot();
+  const browser = browserApi ?? defaultBrowser;
+  const root = injectedRoot ?? vaultShellRoot();
+  // why: <use href="#ic-..."> finds a symbol only in its own document, and the
+  // gate draws the lock before the app loads. The sprite sits outside #app, so
+  // no redraw of the app touches it.
+  if (!document.getElementById('ic-lock')) {
+    m.render(document.body.appendChild(document.createElement('div')), iconSprite());
+  }
 
   /** @type {VaultShellState} */
   let snapshot = { hydrated: false, vault: EMPTY_VAULT };
@@ -141,8 +158,8 @@ export const startVaultShell = ({
     try { port?.disconnect(); } catch { /* the cold worker may have dropped it */ }
     m.mount(root, {
       view: () => m('main.boot-shell', { role: 'status', 'aria-live': 'polite' }, [
-        m('.boot-shell__wordmark', { 'aria-hidden': 'true' }, 'peerd'),
-        m('p', 'Opening peerd…'),
+        bootWordmark(),
+        m('p', 'Opening Peerd…'),
       ]),
     });
     try {
@@ -181,6 +198,13 @@ export const startVaultShell = ({
       void enterApplication();
       return true;
     }
+    if (allowLocked && snapshot.hydrated === true) {
+      if (snapshot.vault?.initialized === false) {
+        document.documentElement.dataset.peerdFirstSetup = 'true';
+      }
+      void enterApplication();
+      return true;
+    }
     if (snapshot.hydrated === true) {
       document.documentElement.dataset.peerdBootStage = 'vault-ready';
       // This page shows the first vault setup. The app it loads next can offer
@@ -209,14 +233,20 @@ export const startVaultShell = ({
   };
 
   const Shell = {
-    view: () => m(VaultGate, {
-      state: /** @type {import('./chat-reducer.js').ChatState} */ (/** @type {unknown} */ (snapshot)),
-      send: request,
-    }),
+    view: () => allowLocked
+      ? m('main.boot-shell', { role: 'status', 'aria-live': 'polite' }, [
+          bootWordmark(),
+          m('p', 'Opening Peerd…'),
+        ])
+      : m(VaultGate, {
+          state: /** @type {import('./chat-reducer.js').ChatState} */ (/** @type {unknown} */ (snapshot)),
+          send: request,
+        }),
   };
   m.mount(root, Shell);
 
   const hydrateProvisionalPosture = async () => {
+    if (allowLocked) return;
     try {
       const stored = await browser.storage.local.get(VAULT_POSTURE_INDEX_KEY);
       if (stopped || authoritativeStateSeen) return;

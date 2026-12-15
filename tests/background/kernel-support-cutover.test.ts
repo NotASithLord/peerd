@@ -276,7 +276,7 @@ describe('session support cutover', () => {
     });
   });
 
-  test('refuses locked reads before loading support and keeps permission available', async () => {
+  test('refuses all locked session and permission routes before loading support', async () => {
     let loads = 0;
     const names = [...KERNEL_SESSION_SUPPORT_ROUTE_NAMES];
     const routes = makeKernelDemandRoutes({
@@ -289,12 +289,10 @@ describe('session support cutover', () => {
         return Object.fromEntries(names.map((name) => [name, async () => ({ ok: true })]));
       },
     });
-    for (const name of ['session/list', 'session/get', 'session/contextSnapshots', 'session/setModel']) {
+    for (const name of ['session/list', 'session/get', 'session/contextSnapshots', 'session/setModel', 'permission/set']) {
       await expect(routes[name]()).resolves.toEqual({ ok: false, error: 'locked' });
     }
     expect(loads).toBe(0);
-    await expect(routes['permission/set']()).resolves.toEqual({ ok: true });
-    expect(loads).toBe(1);
   });
 
   test('maps a bounded host startup loss to the shared user failure', async () => {

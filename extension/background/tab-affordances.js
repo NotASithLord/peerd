@@ -27,10 +27,9 @@ import { matchesDenylist } from '/peerd-egress/background.js';
 import { shouldFollowAgentTab } from './watch-mode.js';
 import { allowedDocumentTarget } from './page-activity.js';
 
-// The home agent-tab card's Open button draws a fresh brand color each time the
-// card is (re)generated — the sanctioned "peers/actions are the content" accent
-// (p·cyan e·red e·amber r·green d·magenta).
-const AGENT_TAB_COLORS = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
+// why one color: the agent-tab card's Open button takes the accent, as every
+// other accent control does. The card reads it from the event.
+const AGENT_TAB_COLOR = '#465CAF';
 
 /**
  * @param {Object} deps
@@ -95,16 +94,13 @@ export const makeTabAffordances = ({
     // Instance tabs carry a kind + the instance NAME (the card reads like a tab:
     // "Notebook | my-nb"); a web tab (open_tab / DOM) just shows its page label.
     const text = (kind && name) ? `${kind} · ${name}` : (label || title || 'a tab');
-    // why a fresh brand color each generation (owner): the home card's Open button
-    // cycles a peerd brand color so it stays eye-catching.
-    const color = AGENT_TAB_COLORS[Math.floor(Math.random() * AGENT_TAB_COLORS.length)];
     // `opened`: true when peerd OPENED this tab (open_tab / an engine create) — the
     // only case that mints an inline notice; false when the web actor merely ACTED
     // on a tab, which resurfaces an existing notice but never invents one for a tab
     // the USER opened. `noted: true` marks this as a real agent touch (vs. a
     // passive current-flag refresh on tab activation).
     agentTabInfo = {
-      tabId, windowId, kind, name, label: text, color, opened,
+      tabId, windowId, kind, name, label: text, color: AGENT_TAB_COLOR, opened,
       protected: protectedTab, parentToolUseId,
     };
     broadcastAgentTab(true);
@@ -187,7 +183,7 @@ export const makeTabAffordances = ({
   const peerdWebTabs = new Map();
   // The peerd toolbar icon as a data: URL, so the injected hint can show it on a
   // third-party page without a chrome-extension:// fetch. Fetched + cached once;
-  // '' if it ever fails (the hint then falls back to the wordmark text).
+  // '' if it ever fails (the hint then falls back to the name as text).
   /** @type {string | null} */ let pullInIconUrl = null;
   const getPullInIconUrl = async () => {
     if (pullInIconUrl !== null) return pullInIconUrl;

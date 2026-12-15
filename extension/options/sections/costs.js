@@ -60,7 +60,7 @@ export const CostsSection = {
       m('.settings-divider'),
       m('h3', 'Spend limit'),
       m('p', 'Optional hard cap on per-session spend. When a conversation’s '
-        + 'accumulated cost crosses this amount, peerd halts the agent mid-turn. '
+        + 'accumulated cost crosses this amount, Peerd halts the agent mid-turn. '
         + 'Set to 0 (or blank) for no limit.'),
       m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
         m('span', { style: 'opacity:0.7;' }, '$'),

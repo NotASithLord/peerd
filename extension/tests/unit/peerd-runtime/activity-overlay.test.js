@@ -75,7 +75,7 @@ describe('activity overlay — lifecycle', () => {
   });
 });
 
-describe('activity overlay — invisible to peerd itself', () => {
+describe('activity overlay - invisible to Peerd itself', () => {
   it('measure 1: the host is aria-hidden', async () => {
     await withPage(() => {
       activityOverlayInjected('Typing', 'https://acme.test');

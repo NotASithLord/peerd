@@ -48,7 +48,7 @@ describe('what is NOT a site handle', () => {
     expect(normalizeApiOrigin('https://github.com')).toBe('https://github.com');
   });
 
-  test('a host peerd cannot name is refused', () => {
+  test('a host Peerd cannot name is refused', () => {
     // A bound actor's identity IS an origin it can name and later compare
     // against; one it cannot name is one it could never enforce, so minting a
     // "bound" actor for it would be a bound actor in name only.

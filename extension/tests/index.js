@@ -10,6 +10,9 @@
 // --- shared ---
 import './unit/shared/util.test.js';
 import './unit/shared/bundle-transport.test.js';
+import './unit/shared/ui-dialog.test.js';
+import './unit/shared/ui-toast.test.js';
+import './unit/shared/locked-vault-ux.test.js';
 
 // --- peerd-egress ---
 import './unit/peerd-egress/audit-retention.test.js';
@@ -93,6 +96,7 @@ import './unit/offscreen/job-runner.test.js';
 import './unit/offscreen/job-runner-workspace.test.js';
 import './unit/offscreen/controller-worker.test.js';
 import './unit/offscreen/actor-worker.test.js';
+import './unit/offscreen/app-art-sanitize.test.js';
 
 // --- background (SW chassis: tab trackers + RPC clients + live SW routes) ---
 import './unit/background/vm-tab-close.test.js';

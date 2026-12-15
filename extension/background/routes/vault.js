@@ -1,24 +1,45 @@
 // @ts-check
 
+import { withDeadline } from '../../shared/cold-util.js';
+
 /** Lock cleanup is single-flight; publishing never changes its outcome.
  * @param {any} deps */
-export const createVaultLockLifecycle = ({ stop, publish, revoke = () => {}, voice = async () => ({ ok: true }), firefox = false }) => {
+export const createVaultLockLifecycle = ({
+  stop, publish, revoke = () => {}, voice = async () => ({ ok: true }),
+  firefox = false, voiceTimeoutMs = 5_000, stopTimeoutMs = 15_000,
+}) => {
   /** @type {Promise<void>|null} */ let pending = null;
   /** @type {'pending'|'unconfirmed'|'restart-required'|null} */ let state = null;
   let restart = false;
   const announce = () => { try { publish(state); } catch { /* rendering is advisory */ } };
   return {
     state: () => state,
+    markUnconfirmed: () => {
+      state = restart ? 'restart-required' : 'unconfirmed';
+      announce();
+    },
     run: () => {
       if (pending) return pending;
       state = 'pending';
-      // Revoke publication authority synchronously before paint.
+      // Revoke publication authority synchronously before paint and start both
+      // voice teardown and host stop concurrently under independent deadlines.
       pending = (async () => {
         revoke();
-        let receipt;
-        try { receipt = await voice(); } catch { receipt = { ok: false }; }
+        const voiceTask = withDeadline(
+          () => Promise.resolve().then(voice),
+          voiceTimeoutMs,
+          () => new Error('vault-voice-teardown-timeout'),
+        ).catch(() => ({ ok: false }));
+        /** @type {unknown} */
+        let stopError = null;
+        const stopTask = withDeadline(
+          () => Promise.resolve().then(stop),
+          stopTimeoutMs,
+          () => new Error('vault-stop-timeout'),
+        ).catch((cause) => { stopError = cause; return [{ ok: false }]; });
+        const [receipt, results] = await Promise.all([voiceTask, stopTask]);
         restart ||= firefox && receipt?.ok !== true;
-        const results = await stop();
+        if (stopError) throw stopError;
         if (restart || receipt?.ok !== true || !Array.isArray(results) || results.some(result => result?.ok !== true)) {
           throw new Error('vault-cleanup-unconfirmed');
         }
@@ -106,6 +127,8 @@ export const makeVaultRoutes = (deps) => {
 
   return {
     'vault/initialize': async ({ passphrase }) => {
+      const refusal = unlockRefusal();
+      if (refusal) return refusal;
       try {
         await vault.initialize(passphrase);
         return initialized();
@@ -121,6 +144,8 @@ export const makeVaultRoutes = (deps) => {
     ]),
 
     'vault/initializeWithPasskey': async (input) => {
+      const refusal = unlockRefusal();
+      if (refusal) return refusal;
       try {
         const payload = prfPayload(input);
         if (!payload) return { ok: false, error: 'invalid-prf-payload' };
@@ -134,26 +159,23 @@ export const makeVaultRoutes = (deps) => {
       return initialized(true);
     },
 
-    'vault/setRecoveryPassphrase': async ({ passphrase }) => {
-      if (typeof passphrase !== 'string' || passphrase.length < 8) {
-        return { ok: false, error: 'invalid-passphrase' };
-      }
-      return mutate(() => vault.setRecoveryPassphrase(passphrase),
-        { type: 'vault_recovery_set' }, lockedErrors);
-    },
+    'vault/setRecoveryPassphrase': async ({ passphrase }) => unlockRefusal()
+      ?? (typeof passphrase !== 'string' || passphrase.length < 8
+        ? { ok: false, error: 'invalid-passphrase' }
+        : mutate(() => vault.setRecoveryPassphrase(passphrase), { type: 'vault_recovery_set' }, lockedErrors)),
 
     'vault/lock': async () => {
       if (locking) return { ok: false, error: 'vault-cleanup-pending' };
       locking = true;
       try {
         let failure = null;
-        try { await vault.lock(); }
-        catch (error) { failure = error; }
+        if (!deps.skipVaultLockOnRetry?.()) {
+          try { await vault.lock(); }
+          catch (error) { failure = error; }
+        }
         try { await onLocked(); }
         catch (error) { failure ??= error; }
         await auditLog.append({ type: 'vault_locked' }).catch(() => {});
-        // The host has retired. Publishing a known locked receipt must not
-        // reacquire it merely to ask for the same authority status.
         const authority = vault.snapshot?.();
         await Promise.resolve(pushState(authority?.locked ? authority : undefined)).catch(() => {});
         if (failure) throw failure;
@@ -161,27 +183,24 @@ export const makeVaultRoutes = (deps) => {
       } finally { locking = false; }
     },
 
-    'vault/prfStatus': async () => {
-      const status = await vault.prfStatus();
-      return { ok: true, ...status };
-    },
+    'vault/prfStatus': async (msg = {}) => ({
+      ok: true,
+      ...(await vault.prfStatus()),
+      ...(msg?.includeVault ? {
+        vault: { ...(await vault.status()), ...(await deps.vaultStateMeta?.()), lockCleanup: deps.lockCleanup?.() ?? null },
+      } : {}),
+    }),
 
-    'vault/enrollPrf': async (input) => {
-      const payload = prfPayload(input);
-      return payload ? mutate(() => vault.enrollPrf(payload),
-        { type: 'vault_prf_enrolled' }, lockedErrors, pushState)
-        : { ok: false, error: 'invalid-prf-payload' };
-    },
+    'vault/enrollPrf': async (input) => unlockRefusal() ?? ((payload) => payload
+      ? mutate(() => vault.enrollPrf(payload), { type: 'vault_prf_enrolled' }, lockedErrors, pushState)
+      : { ok: false, error: 'invalid-prf-payload' })(prfPayload(input)),
 
-    'vault/unlockPrf': async ({ prfOutput }) => {
-      const refusal = unlockRefusal();
-      if (refusal) return refusal;
-      return typeof prfOutput === 'string' ? unlock(() => vault.unlockWithPrf(base64ToBytes(prfOutput)), [
+    'vault/unlockPrf': async ({ prfOutput }) => unlockRefusal()
+      ?? (typeof prfOutput === 'string' ? unlock(() => vault.unlockWithPrf(base64ToBytes(prfOutput)), [
         [PrfNotEnrolledError, 'prf-not-enrolled'], [PrfUnlockFailedError, 'prf-unlock-failed'], notInitialized,
-      ], true) : { ok: false, error: 'invalid-prf-payload' };
-    },
+      ], true) : { ok: false, error: 'invalid-prf-payload' }),
 
-    'vault/disablePrf': async () => mutate(() => vault.disablePrf(),
+    'vault/disablePrf': async () => unlockRefusal() ?? mutate(() => vault.disablePrf(),
       { type: 'vault_prf_disabled' }, [...lockedErrors, recoveryMissing], pushState),
   };
 };

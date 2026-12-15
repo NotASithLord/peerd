@@ -6,16 +6,14 @@ import { describe, it, expect } from '../../framework.js';
 import { encodeDidKey } from '/shared/address/did.js';
 import { formatDwappUri } from '/shared/address/dwapp-uri.js';
 import { immutableAppRoot } from '/shared/address/immutable-app-root.js';
-import browser from '/shared/browser-api.js';
-import { packagedStarter } from '/shared/starter-catalog.js';
 import { discoveryAddress } from '/home/discovery-address.js';
 import { createEffects, shortKey } from '/home/discover-model.js';
 import { DiscoverSection } from '/home/discover-section.js';
 
-/** @typedef {import('/home/discover-model.js').DwebApp} DwebApp */
+/** @typedef {import('/home/discover-versions.js').HeardApp} DwebApp */
 /** @typedef {import('/home/discover-section.js').Attrs} Attrs */
 /** @typedef {{type:string} & Record<string, unknown>} Message */
-/** @typedef {{id:string, name?:string, dweb?:Record<string, unknown>}} LibraryRow */
+/** @typedef {{id:string, name?:string, thumbnail?:string, starterKey?:string, dweb?:Record<string, unknown>}} LibraryRow */
 /** @typedef {{did:string, name:string, saved:boolean}} ContactRow */
 /**
  * `changedHere`: Library app ids whose files changed on this device.
@@ -26,17 +24,13 @@ import { DiscoverSection } from '/home/discover-section.js';
 const KEY = 'peerd.manual-app-install.pending';
 const READS = Object.freeze(['bootstrap/ready', 'dweb/distributed/info', 'dweb/base/heard', 'apps/list', 'contacts/list', 'dweb/blocked-peers',
   'dweb/app-local-changes', 'dweb/base/install-status']);
-const UNKNOWN_INSTALL = 'peerd is not sure the install finished. It may still finish by itself.';
-const RECEIPT_HELD = 'peerd is not sure the install finished. It may still finish by itself. Install stays off until peerd knows.';
-const NO_SUGGESTION = 'No new suggestions here. Show all apps, then try again.';
-const ALL_IN_LIBRARY = 'No new suggestions. Every app here is already in your Library.';
+const UNKNOWN_INSTALL = 'Peerd is not sure the install finished. It may still finish by itself.';
+const RECEIPT_HELD = 'Peerd is not sure the install finished. It may still finish by itself. Install stays off until Peerd knows.';
 const MAKER_EMPTY = 'This maker’s apps show up here when the people you are connected to share them.';
 const OFFLINE_EMPTY = 'You can still open the apps in your Library. New apps need the peer network.';
-const COMMONS_UNKNOWN = 'peerd is not sure the Chat rooms app was added or opened. Check your Library and your tabs before you try again.';
-const COMMONS_FAILED = 'peerd could not add or open the Chat rooms app. Try again.';
-const KEEPS_GOING = 'You can leave this page. The install keeps going.';
-const OPEN_FAILED = 'peerd could not open this app. Try again.';
-const WASM_HINT = 'The WebAssembly hint comes from the maker. peerd does not check it.';
+const KEEPS_GOING = 'You can leave this page.';
+const OPEN_FAILED = 'Peerd could not open this app. Try again.';
+const WASM_HINT = 'The WebAssembly hint comes from the maker. Peerd does not check it.';
 /** @param {number} n */
 const didOf = (n) => encodeDidKey(new Uint8Array(32).fill(n));
 const ANA = didOf(1);
@@ -170,8 +164,10 @@ const openTile = async (root, key) => { el(root, `[data-key="${CSS.escape(key)}"
 /** Every action of a tile or row, in order. @param {ParentNode} root @param {string} key */
 const tileAction = (root, key) => [...el(root, `[data-key="${CSS.escape(key)}"] .disc-actions, [data-key="${CSS.escape(key)}"] .disc-app-row-action`).children]
   .map(node => text(node).trim()).join(' | ');
-/** @param {ParentNode} root */
-const tileKeys = (root) => [...root.querySelectorAll('.disc-tile')].map(node => node.getAttribute('data-key'));
+/** @param {ParentNode} root @returns {Element[]} */
+const sharedTiles = (root) => [...root.querySelectorAll('.disc-tile')];
+/** The shared apps' cards. @param {ParentNode} root */
+const tileKeys = (root) => sharedTiles(root).map(node => node.getAttribute('data-key'));
 /** @param {ParentNode} root @param {string} value */
 const enterLink = (root, value) => {
   const input = /** @type {HTMLInputElement} */ (el(root, '.disc-start-form input'));
@@ -195,28 +191,10 @@ const libraryLine = (root) => root.querySelector('.disc-footnote[role="status"]'
 /** A committed warning, not the installed line. @param {ParentNode} root */
 const panelNotice = (root) => text(el(root, '.disc-panel .disc-footnote[role="status"]'));
 /** @param {ParentNode} root */
-const tileNames = (root) => [...root.querySelectorAll('.disc-tile')].map(node => text(el(node, '.disc-tile-name')));
+const tileNames = (root) => sharedTiles(root).map(node => text(el(node, '.disc-tile-name')));
 const focusPoll = async () => { window.dispatchEvent(new Event('focus')); await settle(); };
-/** @param {ParentNode} root @returns {HTMLElement|null} */
-const commonsNote = (root) => /** @type {HTMLElement[]} */ ([...root.querySelectorAll('p')]).find(node => text(node) === COMMONS_UNKNOWN) ?? null;
 /** A stray Enter on whatever has focus. */
 const strayEnter = async () => { /** @type {HTMLElement} */ (document.activeElement).click(); await settle(); };
-
-/**
- * Record the Settings pages a click opens. The HTTP runner has no tabs
- * namespace, so own a minimal one and restore its absence after.
- * @param {(opened: string[]) => Promise<void>} run
- */
-const withTabs = async (run) => {
-  const api = /** @type {{tabs?: {create?: (options: {url: string}) => Promise<unknown>}}} */ (/** @type {unknown} */ (browser));
-  const original = Object.getOwnPropertyDescriptor(api, 'tabs');
-  /** @type {string[]} */ const opened = [];
-  api.tabs = { ...api.tabs, create: async (options) => { opened.push(options.url); return { id: 1 }; } };
-  try { await run(opened); } finally {
-    if (original) Object.defineProperty(api, 'tabs', original);
-    else delete api.tabs;
-  }
-};
 
 describe('home.discover start list', () => {
   it('network off: renders the start list and sends no message', async () => {
@@ -227,16 +205,14 @@ describe('home.discover start list', () => {
       window.dispatchEvent(new Event('focus'));
       await settle();
       expect(el(view.root, 'h1').textContent).toBe('Discover');
-      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(3);
-      for (const line of ['Try an app that comes with peerd', 'See apps other people share', 'Open an app a friend sent you',
-        `Add the ${packagedStarter('csv-lab')?.name} app to your Library, then open it from there. It needs no network and no setup.`,
-        'Turn on the peer network to connect straight to other people who use peerd. There is no central store.',
+      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(2);
+      for (const line of ['See apps other people share', 'Open an app a friend sent you',
+        'Turn on the peer network to connect straight to other people who use Peerd. There is no central store.',
         'It uses some internet and storage, and other people can see your network address. Your files, chats and keys stay private.',
         'Paste the link they shared. You can look at the app before you install it. This needs the peer network.']) {
         expect(text(view.root)).toContain(line);
       }
       expect(text(el(view.root, '.disc-note-box'))).toBe('Apps run in their own tab and cannot reach the internet by themselves. You can remove an app from your Library at any time.');
-      expect(button(view.root, `Try ${packagedStarter('csv-lab')?.name}`)).toBeTruthy();
       const enable = el(view.root, '[data-network-choice="enable"]');
       expect([enable.textContent, enable.getAttribute('aria-label')]).toEqual(['Turn on', 'Turn on the peer network']);
       // With the network off Discover reads nothing, so it has no Library to list.
@@ -260,7 +236,7 @@ describe('home.discover start list', () => {
       enable.click(); await settle();
       expect(host.calls).toEqual([{ type: 'settings/update', patch: { dwebEnabled: true } }]);
       save.resolve({ ok: false }); await settle();
-      expect(text(el(view.root, '[role="alert"]'))).toBe('peerd could not confirm that the peer network is on. Check again before you try again.');
+      expect(text(el(view.root, '[role="alert"]'))).toBe('Peerd could not confirm that the peer network is on. Check again before you try again.');
       expect(enable.disabled).toBe(true);
       expect(reconciles).toBe(1);
       await click(view.root, 'Check again');
@@ -272,31 +248,14 @@ describe('home.discover start list', () => {
     } finally { save.resolve({ ok: false }); view.close(); }
   });
 
-  it('network off: the start row names one app that comes with peerd, in plain words, and Try opens its page', async () => {
+  it('Open a shared link opens the share row in place; with the network off Check link stays disabled', async () => {
     const host = fakeHost();
     const view = mount({ send: host.send, enabled: false });
     try {
-      await withTabs(async (opened) => {
-        const row = el(view.root, '.disc-start-text');
-        // Try opens a page that adds it, so the row never says it works right away.
-        expect(text(row)).toBe(`Try an app that comes with peerdAdd the ${packagedStarter('csv-lab')?.name} app to your Library, then open it from there. It needs no network and no setup.`);
-        expect(row.querySelector('button')).toBe(null);
-        expect(text(view.root).includes(packagedStarter('wasm-image')?.name ?? '')).toBe(false);
-        await click(view.root, `Try ${packagedStarter('csv-lab')?.name}`);
-        expect(opened.map(url => url.slice(url.indexOf('#')))).toEqual(['#!/transfer?starter=csv-lab']);
-      });
-      expect(host.calls.length).toBe(0);
-    } finally { view.close(); }
-  });
-
-  it('Paste link opens the share row in place; with the network off Check link stays disabled', async () => {
-    const host = fakeHost();
-    const view = mount({ send: host.send, enabled: false });
-    try {
-      await click(view.root, 'Paste link');
-      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(3);
+      await click(view.root, 'Open a shared link');
+      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(2);
       expect(view.root.querySelector('li.disc-start-row.is-open')).toBeTruthy();
-      expect(button(view.root, 'Paste link')).toBe(undefined);
+      expect(button(view.root, 'Open a shared link')).toBe(undefined);
       expect(document.activeElement).toBe(view.root.querySelector('.disc-start-form input'));
       expect(el(view.root, '.disc-start-form input').getAttribute('aria-label')).toBe('Share link');
       enterLink(view.root, formatDwappUri({ did: ANA, hash: 'a'.repeat(64) }));
@@ -304,6 +263,181 @@ describe('home.discover start list', () => {
       expect(text(view.root)).toContain('Turn on the peer network first.');
       button(view.root, 'Check link')?.click(); await settle();
       expect(host.calls.length).toBe(0);
+    } finally { view.close(); }
+  });
+});
+
+describe('home.discover versions', () => {
+  const layoutKey = 'peerd.discover.layout';
+  const source = card('source', 'Trip planner', BOB, { peopleSharing: 3, size: 64000 });
+  const version = card('version', 'Routes', ANA, {
+    basedOn: { publisher: BOB, dwappId: 'source', versionId: null },
+    peopleSharing: 8, changes: 'Adds stops.', size: 68000,
+  });
+  const contacts = [{ did: ANA, name: 'Ana', saved: true }];
+  const other = card('other', 'Budget', CARL, { peopleSharing: 6, size: 32000 });
+
+  it('shows a matching preview and compares versions in the browser', async () => {
+    const root = document.documentElement;
+    const shell = root.getAttribute('data-shell');
+    const prior = localStorage.getItem(layoutKey);
+    const thumbnail = document.createElement('canvas').toDataURL();
+    const library = [{ ...local('saved', version), thumbnail }];
+    const host = fakeHost({ heard: [source, version, other], contacts, library });
+    root.dataset.shell = 'browser';
+    localStorage.setItem(layoutKey, 'pictures');
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      expect(el(view.root, '.disc-search').getAttribute('placeholder')).toBe('Search apps and games');
+      expect(text(el(view.root, '.disc-contact .disc-credit'))).toBe('By Ana');
+      expect(text(el(view.root, '.disc-feature h2'))).toBe(version.name);
+      // The picture is a button that opens the app's page.
+      const art = el(view.root, 'button.disc-feature-art');
+      expect(art.getAttribute('aria-label')).toBe(`View ${version.name}`);
+      expect(el(art, 'img').getAttribute('src')).toBe(thumbnail);
+      // Only one app has a picture, so there is no other app to show.
+      expect([...view.root.querySelectorAll('.disc-feature-actions button')].map(text)).toEqual(['See app']);
+      expect(text(el(view.root, 'button.disc-feature-versions'))).toBe('1 other version');
+      // The browser shell has no Your apps row: the Library holds those apps.
+      expect(view.root.querySelector('.disc-yours')).toBe(null);
+      // A section with a picture draws the picture area on every card. A section with none is compact.
+      const pictures = (/** @type {string} */ id) => view.root.querySelectorAll(`[data-section="${id}"] .disc-picture`).length;
+      expect([pictures('contacts'), pictures('all')]).toEqual([1, 0]);
+      expect(el(view.root, '[data-section="contacts"] .disc-picture img').getAttribute('src')).toBe(thumbnail);
+      expect([...view.root.querySelectorAll('.disc-section-head h2')].map(text)).toEqual(['From people you know', 'More shared apps']);
+      art.click(); await settle();
+      expect(text(el(view.root, '.disc-app-title'))).toBe(version.name);
+      await click(view.root, 'Discover');
+      await openTile(view.root, 'feature:version');
+      expect(el(view.root, '.disc-picture img').getAttribute('src')).toBe(thumbnail);
+      expect(text(el(view.root, '.disc-versions h3'))).toBe('Compare versions');
+      expect(text(el(view.root, '.disc-version[aria-current]'))).toContain('Ana’s version');
+      // The row of this version carries the change note, so no section repeats it.
+      expect(text(el(view.root, '.disc-version[aria-current] .disc-version-desc'))).toBe('Adds stops.');
+      expect(view.root.querySelector('.disc-changes')).toBe(null);
+      expect(el(view.root, '.disc-detail-content').classList.contains('disc-detail-content--text')).toBe(false);
+      el(view.root, 'button.disc-version').click(); await settle();
+      expect(text(el(view.root, '.disc-app-maker'))).toBe(`Original by ${shortKey(BOB)}`);
+      // An app without a picture has one column and no picture pane.
+      expect(view.root.querySelector('.disc-picture')).toBe(null);
+      expect(el(view.root, '.disc-detail-content').classList.contains('disc-detail-content--text')).toBe(true);
+      await click(view.root, 'Discover');
+      search(view.root, 'Budget');
+      expect(view.root.querySelector('.disc-feature')).toBe(null);
+      search(view.root, '');
+      // The versions count opens the list with that family open, and focus follows.
+      await click(view.root, '1 other version');
+      expect(el(view.root, 'button[aria-label="List view"]').getAttribute('aria-pressed')).toBe('true');
+      expect(view.root.querySelector('.disc-feature')).toBe(null);
+      expect(text(el(view.root, '.disc-child .disc-tile-open'))).toBe('Ana’s version');
+      const toggle = el(view.root, '[data-key="source"] .disc-expand');
+      expect([toggle.getAttribute('aria-expanded'), document.activeElement === toggle]).toEqual(['true', true]);
+      expect(host.writes()).toEqual([]);
+    } finally {
+      view.close();
+      if (shell === null) root.removeAttribute('data-shell'); else root.dataset.shell = shell;
+      if (prior === null) localStorage.removeItem(layoutKey); else localStorage.setItem(layoutKey, prior);
+    }
+  });
+
+  it('shows contact versions above families until a filter applies', async () => {
+    const host = fakeHost({ heard: [other, source, version], contacts });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      // why sorted: the pictures keep the explore order, not the order by count.
+      expect(tileKeys(view.root).sort()).toEqual(['other', 'source']);
+      expect(text(el(view.root, '.disc-contact .disc-footer'))).toContain('8 people sharing');
+      expect(text(el(view.root, '[data-key="source"] .disc-footer'))).toContain('3 people sharing · 1 version');
+      await openTile(view.root, 'contact:version');
+      await click(view.root, 'Discover');
+      expect(document.activeElement).toBe(view.root.querySelector('.disc-contact .disc-tile-open'));
+      search(view.root, 'Routes');
+      expect(view.root.querySelector('.disc-contact')).toBe(null);
+      expect(tileKeys(view.root)).toEqual(['version']);
+      search(view.root, '');
+      await click(view.root, 'From people you know');
+      expect(view.root.querySelector('.disc-contact')).toBe(null);
+      expect(tileKeys(view.root)).toEqual(['version']);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  });
+
+  it('sorts and expands the list, then remembers the layout', async () => {
+    const prior = localStorage.getItem(layoutKey);
+    const host = fakeHost({ heard: [source, version, other], contacts, library: [local('saved', version)] });
+    let view = mount({ send: host.send });
+    const rows = () => [...view.root.querySelectorAll('.disc-list tbody tr')].map(row => row.getAttribute('data-key') ?? '');
+    try {
+      await settle();
+      el(view.root, 'button[aria-label="List"]').click(); await settle();
+      expect(el(view.root, 'button[aria-label="List"]').getAttribute('aria-pressed')).toBe('true');
+      expect(rows()).toEqual(['source', 'other']);
+      expect(text(el(view.root, '[data-key="source"] small'))).toBe('8 in Ana’s version');
+      await click(view.root, '1 version');
+      expect(rows()).toEqual(['source', 'version', 'other']);
+      expect(text(el(view.root, '.disc-child'))).toContain('You know them');
+      expect(tileAction(view.root, 'version')).toBe('Open');
+      await click(view.root, 'App');
+      expect(rows()).toEqual(['other', 'source', 'version']);
+      await click(view.root, 'People sharing');
+      expect(rows()).toEqual(['source', 'version', 'other']);
+      await openTile(view.root, 'version');
+      await click(view.root, 'Discover');
+      expect(document.activeElement).toBe(view.root.querySelector('.disc-child .disc-tile-open'));
+      view.close();
+      view = mount({ send: host.send });
+      await settle();
+      expect(rows()).toEqual(['source', 'other']);
+      el(view.root, 'button[aria-label="Pictures"]').click(); await settle();
+      expect(localStorage.getItem(layoutKey)).toBe('pictures');
+      expect(host.writes()).toEqual([]);
+    } finally {
+      view.close();
+      if (prior === null) localStorage.removeItem(layoutKey); else localStorage.setItem(layoutKey, prior);
+    }
+  });
+
+  it('opens the original or retries the exact version when nobody shares it', async () => {
+    const host = fakeHost({ heard: [source, { ...version, peopleSharing: 0 }], contacts }, {
+      'dweb/base/install': () => ({ ok: false, outcomeKnown: false }),
+    });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'source');
+      await click(view.root, 'View');
+      expect(text(el(view.root, '.disc-byline'))).toContain(`Ana’s version, based on the app by ${shortKey(BOB)}`);
+      expect(text(el(view.root, '.disc-changes p'))).toBe('Adds stops.');
+      expect(text(el(view.root, '.disc-versions [aria-current]'))).toContain('This one');
+      expect(text(view.root)).toContain('We see nobody sharing this now');
+      // One primary action: the original. The retry of this version is next to it.
+      expect([...panel(view.root).querySelectorAll('.disc-panel-actions button')].map(node => [text(node), node.classList.contains('primary')]))
+        .toEqual([['See original', true], ['Try to add it', false]]);
+      expect(text(el(view.root, '.disc-panel-cta .disc-footnote'))).toBe('No one is sharing this version now. Try another below.');
+      await click(view.root, 'See original');
+      expect(text(el(view.root, '.disc-offer'))).toContain('3 people sharing now');
+      await click(view.root, 'View');
+      await click(view.root, 'Try to add it');
+      expect(host.writes().map(message => message.dwappId)).toEqual(['version']);
+      expect(button(view.root, 'Try to add it')).toBe(undefined);
+      expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
+    } finally { view.close(); }
+  });
+
+  it('omits missing counts, hides blocked originals and never adds the user twice', async () => {
+    const host = fakeHost({ heard: [source, version, card('old', 'Notes', CARL)], blocked: [BOB],
+      library: [local('saved', version)] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      expect(el(view.root, '[data-key="old"] .disc-footer').querySelector('.disc-sharing')).toBe(null);
+      await openTile(view.root, 'version');
+      expect(view.root.querySelector('.disc-versions')).toBe(null);
+      expect(text(el(view.root, '.disc-byline')).includes(shortKey(BOB))).toBe(false);
+      expect(text(el(view.root, '.disc-offer'))).toContain('8 people sharing now');
+      expect(button(view.root, 'Show in Library')).toBeTruthy();
     } finally { view.close(); }
   });
 });
@@ -317,7 +451,7 @@ describe('home.discover root states', () => {
       expect(text(el(view.root, '[role="alert"]'))).toContain('could not check for new apps');
       expect(text(view.root).includes('raw offscreen host epoch')).toBe(false);
       expect(text(view.root).includes('No shared apps yet')).toBe(false);
-      // Peers are linked: the status row says so and offers Refresh, with one Paste link.
+      // Peers are linked: the status row says so and offers Refresh, with one Open a shared link.
       expect(text(el(view.root, '.disc-status-live'))).toBe('Connected to 3 people');
       expect(text(view.root).includes('Looking for people')).toBe(false);
       expect(view.root.querySelectorAll('[data-paste-link]').length).toBe(1);
@@ -337,13 +471,12 @@ describe('home.discover root states', () => {
       await settle();
       expect(text(el(view.root, '.disc-status-live'))).toBe('Connected to 1 person');
       expect(text(el(view.root, '.disc-status-count'))).toBe('2 apps shared');
-      expect(view.root.querySelectorAll('.disc-tile').length).toBe(2);
-      expect(button(view.root, 'Surprise me')).toBeTruthy();
+      expect(tileKeys(view.root).length).toBe(2);
+      expect([...view.root.querySelectorAll('.disc-section-head h2')].map(text)).toEqual(['More shared apps']);
       // The order is fixed for the visit: there is no Shuffle.
       expect(button(view.root, 'Shuffle')).toBe(undefined);
     } finally { view.close(); }
 
-    const csv = `Try ${packagedStarter('csv-lab')?.name}`;
     /** @param {ParentNode} root */
     const boxActions = (root) => [...el(root, '.disc-empty').querySelectorAll('button')].map(node => text(node).trim());
     view = mount({ send: fakeHost({ lease: 'starting' }).send });
@@ -354,10 +487,9 @@ describe('home.discover root states', () => {
       const title = el(waiting, 'h2');
       expect([text(title), title.getAttribute('role')]).toEqual(['Looking for people who share apps…', 'status']);
       expect(waiting.querySelector('.peerd-spinner')?.getAttribute('aria-hidden')).toBe('true');
-      expect(text(el(waiting, 'p'))).toBe('This can take a minute. While you wait, try an app that comes with peerd.');
+      expect(text(el(waiting, 'p'))).toBe('This can take a minute.');
       expect(text(el(view.root, 'h1'))).toBe('Discover');
-      // One way to start, Paste link while no status row shows, and a way to the apps that come with peerd.
-      expect(boxActions(view.root)).toEqual([csv, 'Paste link', 'See what comes with peerd']);
+      expect(boxActions(view.root)).toEqual(['Open a shared link']);
       expect(view.root.querySelector('input.disc-search')).toBe(null);
       expect(view.root.querySelector('.disc-pills')).toBe(null);
     } finally { view.close(); }
@@ -369,8 +501,7 @@ describe('home.discover root states', () => {
       expect(text(el(view.root, '.disc-empty h2'))).toBe('No shared apps yet');
       expect(view.root.querySelector('.disc-pills')).toBe(null);
       expect(text(view.root)).toContain('Apps show up here when the people you are connected to share them. You can share one of yours from your Library.');
-      expect(boxActions(view.root)).toEqual(['Go to Library', csv, 'See what comes with peerd']);
-      expect(button(view.root, csv)?.classList.contains('linklike')).toBe(true);
+      expect(boxActions(view.root)).toEqual(['Go to Library']);
       await click(view.root, 'Go to Library');
       expect(library).toBe(1);
     } finally { view.close(); }
@@ -382,7 +513,6 @@ describe('home.discover root states', () => {
       await settle();
       expect(text(el(view.root, '.disc-status-live'))).toBe('Peer network is offline');
       expect(view.root.querySelector('.disc-status-count')).toBe(null);
-      expect(button(view.root, 'Surprise me')).toBe(undefined);
       expect(view.root.querySelector('.disc-refresh')).toBe(null);
       // No Library app from peers: one line under the pills, and no new button.
       const empty = el(view.root, '.disc-empty');
@@ -398,6 +528,72 @@ describe('home.discover root states', () => {
       expect(text(el(view.root, '.disc-status-live'))).toBe('Connected to 3 people');
       expect(offline.count('dweb/base/start')).toBe(1);
     } finally { start.resolve({ ok: true }); view.close(); }
+  });
+
+  it('browser shell: one frame for every root, the empty block with one action, See all, and Show me another', async () => {
+    const root = document.documentElement;
+    const shell = root.getAttribute('data-shell');
+    const layoutKey = 'peerd.discover.layout';
+    const prior = localStorage.getItem(layoutKey);
+    root.dataset.shell = 'browser';
+    localStorage.setItem(layoutKey, 'pictures');
+    /** @param {ParentNode} view */
+    const frame = (view) => [!!view.querySelector('h1'), !!view.querySelector('input.disc-search'), !!button(view, 'Open a shared link'),
+      [...view.querySelectorAll('.disc-pill')].map(text), view.querySelectorAll('.disc-layout button').length];
+    const whole = [true, true, true, ['All', 'From people you know'], 2];
+    let view = mount({ send: fakeHost({ lease: 'starting' }).send });
+    try {
+      await settle();
+      // Looking: the same frame, with one waiting line.
+      expect(frame(view.root)).toEqual(whole);
+      expect(text(el(view.root, '.disc-status-live'))).toBe('Looking for people who share apps…');
+      expect([view.root.querySelector('.disc-empty'), view.root.querySelector('.disc-start-list'), tileKeys(view.root).length]).toEqual([null, null, 0]);
+      view.close();
+
+      let library = 0;
+      view = mount({ send: fakeHost({ linked: 3 }).send, onLibrary: () => { library++; } });
+      await settle();
+      // Empty: the same frame, then the empty block with one main action.
+      expect(frame(view.root)).toEqual(whole);
+      const none = el(view.root, '.disc-empty.empty-state');
+      expect(text(el(none, 'h2'))).toBe('No shared apps yet');
+      expect([...none.querySelectorAll('button')].map(node => [text(node), node.classList.contains('primary')])).toEqual([['Go to Library', true]]);
+      await click(view.root, 'Go to Library');
+      expect([library, tileKeys(view.root).length]).toEqual([1, 0]);
+      view.close();
+
+      const thumbnail = document.createElement('canvas').toDataURL();
+      const heard = ['one', 'two', 'three', 'four', 'five'].map(id => card(id, `App ${id}`, ANA));
+      const host = fakeHost({
+        heard, contacts: [{ did: ANA, name: 'Ana', saved: true }],
+        library: [{ ...local('l-one', heard[0]), thumbnail }, { ...local('l-two', heard[1]), thumbnail }],
+      });
+      view = mount({ send: host.send });
+      await settle();
+      expect(frame(view.root)).toEqual(whole);
+      // More than four apps from people the user knows: the section shows four and a way to the rest.
+      expect(view.root.querySelectorAll('[data-section="contacts"] .disc-contact').length).toBe(4);
+      const featured = () => text(el(view.root, '.disc-feature h2'));
+      const said = () => text(el(view.root, '.disc-view > p.sr-only[role="status"]'));
+      const first = featured();
+      expect(said()).toBe('');
+      // Two apps have a picture, so the hero can show the other one, and it stays on the page.
+      await press(view.root, 'Show me another');
+      const second = featured();
+      expect([first, second].sort()).toEqual(['App one', 'App two']);
+      expect(said()).toBe(`Featured app, ${second}`);
+      expect(document.activeElement).toBe(button(view.root, 'Show me another'));
+      await click(view.root, 'Show me another');
+      expect(featured()).toBe(first);
+      await click(view.root, 'See all');
+      expect(button(view.root, 'From people you know')?.getAttribute('aria-pressed')).toBe('true');
+      expect([tileKeys(view.root).length, view.root.querySelector('.disc-feature')]).toEqual([5, null]);
+      expect(host.writes()).toEqual([]);
+    } finally {
+      view.close();
+      if (shell === null) root.removeAttribute('data-shell'); else root.dataset.shell = shell;
+      if (prior === null) localStorage.removeItem(layoutKey); else localStorage.setItem(layoutKey, prior);
+    }
   });
 
   it('offline grid shows only Library apps from peers, each with Open', async () => {
@@ -433,18 +629,18 @@ describe('home.discover root states', () => {
       first.resolve({ ok: false }); await settle();
       // The offline root offers no Install, so the line names what it shows.
       expect(text(/** @type {Element} */ (libraryLine(view.root))))
-        .toBe('peerd could not read your Library. peerd tries again by itself.');
+        .toBe('Peerd could not read your Library. Peerd tries again by itself.');
       expect(text(view.root).includes(OFFLINE_EMPTY)).toBe(false);
       await focusPoll();
       expect(text(view.root).includes(OFFLINE_EMPTY)).toBe(false);
       await focusPoll();
       expect(libraryLine(view.root)).toBe(null);
       expect(text(el(view.root, '.disc-empty'))).toBe(OFFLINE_EMPTY);
-      // A failed refresh keeps the list and says it may be out of date; there is no Surprise me offline.
+      // A failed refresh keeps the list and says it may be out of date.
       replies.push({ ok: false });
       await focusPoll();
       expect(text(/** @type {Element} */ (libraryLine(view.root))))
-        .toBe('peerd could not refresh your Library. This list may be out of date. peerd tries again by itself.');
+        .toBe('Peerd could not refresh your Library. This list may be out of date. Peerd tries again by itself.');
       expect(text(el(view.root, '.disc-empty'))).toBe(OFFLINE_EMPTY);
       expect(host.writes().length).toBe(0);
     } finally { first.resolve({ ok: false }); view.close(); }
@@ -485,7 +681,7 @@ describe('home.discover root states', () => {
       expect(tileAction(view.root, 'a')).toBe('Open');
       await openTile(view.root, 'a');
       expect(button(view.root, 'Update')).toBe(undefined);
-      expect(text(panel(view.root))).toContain('In your Library.');
+      expect(text(panel(view.root))).toContain('In your Library');
       await click(view.root, 'Technical details');
       expect(facts(view.root).find(([label]) => label === 'Version')?.[1]).toBe('a-v1');
       await click(view.root, 'Open');
@@ -533,7 +729,7 @@ describe('home.discover root states', () => {
     let view = mount({ send: looking.send });
     try {
       await settle();
-      await press(view.root, 'Paste link');
+      await press(view.root, 'Open a shared link');
       const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input'));
       expect(document.activeElement).toBe(input);
       // The share row sits under the head, above the waiting block, as on every root.
@@ -587,13 +783,13 @@ describe('home.discover root states', () => {
       expect(document.activeElement).toBe(refresh);
     } finally { view.close(); }
 
-    // On the status-row Paste link, then the network goes offline: Try
+    // On the status-row Open a shared link, then the network goes offline: Try
     // again is a new node, so a stray key press never starts the network.
     const offlineLater = fakeHost({ heard: [card('a', 'App A', ANA)] }, { 'dweb/base/start': () => ({ ok: true }) });
     view = mount({ send: offlineLater.send });
     try {
       await settle();
-      button(view.root, 'Paste link')?.focus();
+      button(view.root, 'Open a shared link')?.focus();
       offlineLater.state.running = false;
       await focusPoll();
       expect(text(el(view.root, '.disc-status-live'))).toBe('Peer network is offline');
@@ -604,82 +800,38 @@ describe('home.discover root states', () => {
   });
 });
 
-describe('home.discover apps that come with peerd', () => {
-  // The looking and empty roots draw no pills, so a link opens the list there.
-  for (const [label, initial, root, opener, back] of /** @type {const} */ ([
-    ['looking', { lease: 'starting' }, 'Looking for people who share apps…', 'See what comes with peerd', 'See what comes with peerd'],
-    ['connected and empty', { linked: 3 }, 'No shared apps yet', 'See what comes with peerd', 'See what comes with peerd'],
-    ['offline with no Library apps', { running: false }, 'Peer network is offline', 'Comes with peerd', 'All'],
-  ])) {
-    it(`the ${label} root reaches Comes with peerd: both starters and Commons, and focus follows the change`, async () => {
-      const host = fakeHost(initial);
-      const view = mount({ send: host.send });
-      try {
-        await settle();
-        expect(text(view.root)).toContain(root);
-        expect(!!view.root.querySelector('.disc-pills')).toBe(opener === 'Comes with peerd');
-        await press(view.root, opener);
-        expect(tileNames(view.root)).toEqual(['Tables and charts', 'Desaturator', 'Chat rooms']);
-        expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(false);
-        expect(document.activeElement).toBe(button(view.root, 'Comes with peerd'));
-        await press(view.root, 'All');
-        expect(view.root.querySelector('.disc-tile')).toBe(null);
-        expect(text(view.root)).toContain(root);
-        expect(document.activeElement).toBe(button(view.root, back));
-        expect(host.writes().length).toBe(0);
-      } finally { view.close(); }
-    });
-  }
-
-  it('leaving Comes with peerd for a root with no pills lands focus on its heading', async () => {
-    const host = fakeHost({ heard: [card('a', 'App A', ANA)] });
+describe('home.discover cards', () => {
+  it('shows shared apps and leaves existing packaged copies in the Library', async () => {
+    const library = [
+      { id: 'csv', starterKey: 'csv-lab', name: 'Tables and charts' },
+      { id: 'image', starterKey: 'wasm-image', name: 'Desaturator' },
+      { id: 'rooms', dweb: { seed: 'commons' }, name: 'Chat rooms' },
+    ];
+    const host = fakeHost({ library, heard: [card('shared', 'Chat rooms', ANA)] });
     const view = mount({ send: host.send });
     try {
       await settle();
-      await press(view.root, 'Comes with peerd');
-      // Peers stop sharing meanwhile; the pill keeps the apps that come with peerd on screen.
-      host.state.heard = [];
-      await focusPoll();
-      expect(tileNames(view.root)).toEqual(['Tables and charts', 'Desaturator', 'Chat rooms']);
-      search(view.root, 'kanban');
-      await press(view.root, 'Show all apps');
-      expect(text(el(view.root, '.disc-empty h2'))).toBe('No shared apps yet');
-      expect(view.root.querySelector('.disc-pills')).toBe(null);
-      expect(document.activeElement).toBe(el(view.root, 'h1'));
-      expect(host.writes().length).toBe(0);
+      expect(tileKeys(view.root)).toEqual(['shared']);
+      expect(view.root.querySelector('.disc-yours, [data-section="included"]')).toBe(null);
+      expect(button(view.root, 'Made by Peerd')).toBe(undefined);
+      expect(host.writes()).toEqual([]);
+      expect(library.length).toBe(3);
     } finally { view.close(); }
   });
 
-  it('an earlier add of Chat rooms under a former name shows as Chat rooms; a name the user gave it shows as given', async () => {
-    const host = fakeHost({ heard: [card('a', 'App', ANA)],
-      library: [{ id: 'app-commons', name: 'Peerd-to-Peerd Commons', dweb: { seed: 'commons' } }] });
+  it('cards: the name is a heading with one button, a neutral letter mark, and no picture area without a local picture', async () => {
+    const host = fakeHost({ heard: [card('a', 'App A', ANA, { description: 'Does a thing.' })] });
     const view = mount({ send: host.send });
-    /** @param {string} name */
-    const named = async (name) => {
-      host.state.library = [{ id: 'app-commons', name, dweb: { seed: 'commons' } }];
-      await focusPoll();
-      return [tileNames(view.root).at(-1), [...view.root.querySelectorAll('.disc-yours-name')].map(node => text(node))];
-    };
     try {
       await settle();
-      await click(view.root, 'Comes with peerd');
-      expect(tileNames(view.root)).toEqual(['Tables and charts', 'Desaturator', 'Chat rooms']);
-      expect([...view.root.querySelectorAll('.disc-yours-name')].map(node => text(node))).toEqual(['Chat rooms']);
-      expect(tileAction(view.root, 'commons')).toBe('Open');
-      // The name it had before that, too.
-      expect(await named('commons')).toEqual(['Chat rooms', ['Chat rooms']]);
-      // A name the user gave it in the Library shows on the tile and in Your apps.
-      expect(await named('Team chat')).toEqual(['Team chat', ['Team chat']]);
-      // Only Chat rooms has those names from peerd: another app keeps its own.
-      host.state.library = [{ id: 'app-other', name: 'Peerd-to-Peerd Commons' }];
-      await focusPoll();
-      expect([...view.root.querySelectorAll('.disc-yours-name')].map(node => text(node))).toEqual(['Peerd-to-Peerd Commons']);
-      // With no Chat rooms in the Library, the tile has the name the app comes with.
-      host.state.library = [];
-      await focusPoll();
-      expect(tileNames(view.root).at(-1)).toBe('Chat rooms');
-      expect(tileAction(view.root, 'commons')).toBe('Add and open Chat rooms');
-      expect(host.writes()).toEqual([]);
+      const tile = el(view.root, '[data-key="a"]');
+      expect(el(tile, '.disc-tile-name').tagName).toBe('H3');
+      expect(tile.querySelectorAll('.disc-tile-name button.disc-tile-open').length).toBe(1);
+      const mark = el(tile, '.app-mark');
+      expect([text(mark), mark.classList.contains('app-mark--letter'), mark.getAttribute('style')?.includes('background') ?? false]).toEqual(['A', true, false]);
+      expect([tile.classList.contains('disc-compact'), tile.querySelector('.disc-picture')]).toEqual([true, null]);
+      expect(view.root.querySelector('.disc-letter')).toBe(null);
+      expect(view.root.querySelector('.disc-feature')).toBe(null);
     } finally { view.close(); }
   });
 });
@@ -705,8 +857,8 @@ describe('home.discover your apps', () => {
       expect([...view.root.querySelectorAll('.disc-yours-name')].map(node => text(node))).toEqual(['Newest app', 'Older app', 'Undated app', 'Peer app']);
       expect(el(view.root, '.disc-yours').querySelector('.disc-card, .disc-tile, [data-key]')).toBe(null);
       expect(tileKeys(view.root)).toEqual(['peer']);
-      // It sits above the search and the tiles.
-      expect(!!(el(view.root, '.disc-yours').compareDocumentPosition(el(view.root, 'input.disc-search')) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      // The search comes first.
+      expect(!!(el(view.root, 'input.disc-search').compareDocumentPosition(el(view.root, '.disc-yours')) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
       expect(button(el(view.root, '.disc-yours'), 'See all in Library')).toBe(undefined);
       el(view.root, '[data-app-id="undated"] button').click(); await settle();
       expect(host.writes()).toEqual([{ type: 'apps/open', appId: 'undated' }]);
@@ -769,14 +921,14 @@ describe('home.discover your apps', () => {
       outcome = 'lost';
       el(view.root, '[data-app-id="mine"] button').click(); await settle();
       const line = el(view.root, '[data-app-id="mine"] [role="status"]');
-      expect([text(line), line.classList.contains('error')]).toEqual(['peerd is not sure the app opened. Check your tabs.', false]);
+      expect([text(line), line.classList.contains('error')]).toEqual(['Peerd is not sure the app opened. Check your tabs.', false]);
       expect(host.count('apps/open')).toBe(2);
     } finally { view.close(); }
   });
 });
 
 describe('home.discover tiles and filters', () => {
-  it('tile ladder: can not run, then Update with Open, then Open, then Look at it; a tile with no button opens from the keyboard', async () => {
+  it('tile ladder: can not run, then Update with Open, then Open, then See app; a tile with no button opens from the keyboard', async () => {
     const old = card('upd', 'Updater', BOB);
     const mineOld = card('mine', 'Mine', SELF);
     const host = fakeHost({
@@ -802,7 +954,7 @@ describe('home.discover tiles and filters', () => {
       expect(meta('open')).toBe('In your Library');
       expect(meta('rev')).toBe(`Made by ${shortKey(ANA)}`);
       expect(tileAction(view.root, 'open')).toBe('Open');
-      expect(tileAction(view.root, 'rev')).toBe('Look at it');
+      expect(tileAction(view.root, 'rev')).toBe('See app');
       expect(tileAction(view.root, 'mine')).toBe('Open');
       expect(text(view.root).includes('Update ready')).toBe(false);
 
@@ -849,7 +1001,7 @@ describe('home.discover tiles and filters', () => {
       const label = el(view.root, `label[for="${input.id}"]`);
       expect(text(label)).toBe('What do you want to do?');
       expect(input.getAttribute('aria-label')).toBe(null);
-      expect(input.placeholder).toBe('For example, split a bill or plan a trip');
+      expect(input.placeholder).toBe('What do you want to do?');
       // The search sits above the pills, as drawn.
       expect(!!(input.compareDocumentPosition(el(view.root, '.disc-pills')) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
       search(view.root, 'split a bill');
@@ -862,32 +1014,29 @@ describe('home.discover tiles and filters', () => {
     } finally { view.close(); }
   });
 
-  it('a search on All finds the apps that come with peerd too, after the shared apps; a pill of shared apps keeps them out', async () => {
-    const effects = createEffects();
-    // An earlier add whose outcome is not known: its line shows where the Chat rooms tile can.
-    effects.commons = 'unknown';
+  it('a search on All finds shared apps and skips packaged apps', async () => {
     const host = fakeHost({ heard: [card('group', 'Group chat', ANA), card('trip', 'Trip planner', BOB)] });
-    const view = mount({ send: host.send, effects });
+    const view = mount({ send: host.send });
     try {
       await settle();
       expect(tileKeys(view.root).sort()).toEqual(['group', 'trip']);
-      expect(commonsNote(view.root)).toBe(null);
+      const titles = () => [...view.root.querySelectorAll('.disc-section-head h2')].map(text);
       search(view.root, 'chat');
-      expect(tileNames(view.root)).toEqual(['Group chat', 'Chat rooms']);
-      expect(text(el(view.root, '[data-key="commons"] .disc-tile-meta'))).toBe('Comes with peerd');
-      expect(commonsNote(view.root)?.getAttribute('role')).toBe('status');
+      expect(tileNames(view.root)).toEqual(['Group chat']);
+      expect(titles()).toEqual(['Shared by people']);
       search(view.root, 'chart');
-      expect(tileNames(view.root)).toEqual(['Tables and charts']);
-      expect(view.root.querySelector('.disc-empty')).toBe(null);
+      expect(tileNames(view.root)).toEqual([]);
+      expect(titles()).toEqual([]);
+      expect(text(el(view.root, '.disc-empty'))).toContain('No matching apps');
       await click(view.root, 'From people you know');
       expect(text(el(view.root, '.disc-empty'))).toContain('No matching apps');
-      await click(view.root, 'Show all apps');
+      await click(view.root, 'Clear search and filters');
       expect(tileKeys(view.root).sort()).toEqual(['group', 'trip']);
       expect(host.writes().length).toBe(0);
     } finally { view.close(); }
   });
 
-  it('pills: All, From people you know (saved only), Updates, Comes with peerd, and Show all apps', async () => {
+  it('pills: All, From people you know (saved only), Updates while an update exists, and Clear search and filters', async () => {
     const host = fakeHost({
       heard: [
         card('upd', 'Updater', CARL, { version_id: 'upd-v2', seq: 2 }),
@@ -903,28 +1052,25 @@ describe('home.discover tiles and filters', () => {
     const pressed = (label) => button(view.root, label)?.getAttribute('aria-pressed');
     try {
       await settle();
-      expect(el(view.root, '.disc-pills').getAttribute('role')).toBe('group');
-      expect([...view.root.querySelectorAll('.disc-pill')].map(node => text(node))).toEqual(['All', 'From people you know', 'Updates', 'Comes with peerd']);
+      const group = el(view.root, '.disc-pills');
+      expect([group.getAttribute('role'), group.getAttribute('aria-label')]).toEqual(['group', 'Filter apps']);
+      expect([...view.root.querySelectorAll('.disc-pill')].map(node => text(node))).toEqual(['All', 'From people you know', 'Updates']);
       expect(pressed('All')).toBe('true');
       expect(tileKeys(view.root).length).toBe(4);
       await click(view.root, 'Updates');
       expect(pressed('Updates')).toBe('true');
       expect(pressed('All')).toBe('false');
       expect(tileKeys(view.root)).toEqual(['upd']);
+      // One pill shows one section with the name of the pill.
+      const titles = () => [...view.root.querySelectorAll('.disc-section-head h2')].map(text);
+      expect(titles()).toEqual(['Updates']);
       await click(view.root, 'From people you know');
       expect(tileKeys(view.root)).toEqual(['ana']);
-      await click(view.root, 'Comes with peerd');
-      const included = [...view.root.querySelectorAll('.disc-tile')];
-      expect(included.map(node => text(el(node, '.disc-tile-name')))).toEqual(['Tables and charts', 'Desaturator', 'Chat rooms']);
-      expect(included.every(node => text(node).includes('Comes with peerd'))).toBe(true);
-      expect(included.slice(0, 2).map(node => text(el(node, '.disc-actions')))).toEqual(['Try it', 'Try it']);
-      // Each name starts with the label on screen, so "Try it" said to voice control reaches the button.
-      expect(included.slice(0, 2).map(node => el(node, '.disc-actions button').getAttribute('aria-label')))
-        .toEqual(['Try it: Tables and charts', 'Try it: Desaturator']);
+      expect(titles()).toEqual(['From people you know']);
       search(view.root, 'kanban');
       expect(view.root.querySelectorAll('.disc-tile').length).toBe(0);
       expect(text(el(view.root, '.disc-empty'))).toContain('No matching apps');
-      await click(view.root, 'Show all apps');
+      await click(view.root, 'Clear search and filters');
       expect(pressed('All')).toBe('true');
       expect(/** @type {HTMLInputElement} */ (el(view.root, 'input.disc-search')).value).toBe('');
       expect(document.activeElement).toBe(view.root.querySelector('input.disc-search'));
@@ -934,8 +1080,8 @@ describe('home.discover tiles and filters', () => {
   });
 
   it('an empty pill says why it is empty and what to do; a search says that nothing matches', async () => {
-    const app = card('a', 'App A', ANA);
-    const host = fakeHost({ heard: [app, card('b', 'App B', BOB)], library: [local('local-a', app)] });
+    const app = card('a', 'App A', ANA, { version_id: 'a-v2', seq: 2 });
+    const host = fakeHost({ heard: [app, card('b', 'App B', BOB)], library: [local('local-a', card('a', 'App A', ANA))] });
     const view = mount({ send: host.send });
     const empty = () => [...view.root.querySelectorAll('.disc-empty h2, .disc-empty p')].map(node => text(node));
     // why one node for every grid: a live region must exist before its text changes.
@@ -944,25 +1090,35 @@ describe('home.discover tiles and filters', () => {
       await settle();
       const live = announced();
       expect(live && text(live)).toBe('');
-      // Every installed app is current: peerd offers no update and claims no more than it heard.
       await click(view.root, 'Updates');
+      expect(tileKeys(view.root)).toEqual(['a']);
+      // The Library gets the new version elsewhere. Every installed app is now current:
+      // peerd offers no update and claims no more than it heard. The pressed pill stays.
+      host.state.library = [local('local-a', app)];
+      await focusPoll();
+      expect(button(view.root, 'Updates')?.getAttribute('aria-pressed')).toBe('true');
       expect(empty()).toEqual(['No updates right now', 'When someone shares a new version of an app in your Library, it shows up here.']);
       expect(announced()).toBe(live);
       expect(text(/** @type {Element} */ (live)))
         .toBe('No updates right now. When someone shares a new version of an app in your Library, it shows up here.');
-      // The empty box is not a second live region, so the words are read once.
+      // The empty block is not a second live region, so the words are read once.
       expect(view.root.querySelector('.disc-empty[role]')).toBe(null);
+      // It has no box and one main action.
+      const block = el(view.root, '.disc-empty');
+      expect([block.classList.contains('empty-state'), block.classList.contains('disc-empty--boxed')]).toEqual([true, false]);
+      expect([...block.querySelectorAll('button')].map(node => [text(node), node.classList.contains('primary')])).toEqual([['Clear search and filters', true]]);
       // A new user knows nobody yet: the line says how a maker becomes someone they know, to the last step.
       await click(view.root, 'From people you know');
+      // With no update left, the Updates pill goes with the pill change.
+      expect(button(view.root, 'Updates')).toBe(undefined);
       expect(empty()).toEqual(['No apps from people you know yet',
         'People you know are makers you added a name for. To add one, open an app and select who made it. '
           + 'Then open the menu on their page and choose Add a name.']);
       // Words in the search decide, on any pill.
       search(view.root, 'kanban');
-      expect(empty()).toEqual(['No matching apps', 'Try other words.']);
-      expect(text(/** @type {Element} */ (live))).toBe('No matching apps. Try other words.');
-      expect(text(view.root).includes('filters')).toBe(false);
-      await press(view.root, 'Show all apps');
+      expect(empty()).toEqual(['No matching apps', 'Try another name, person or activity.']);
+      expect(text(/** @type {Element} */ (live))).toBe('No matching apps. Try another name, person or activity.');
+      await press(view.root, 'Clear search and filters');
       expect(tileKeys(view.root).sort()).toEqual(['a', 'b']);
       expect(announced()).toBe(live);
       expect(text(/** @type {Element} */ (live))).toBe('');
@@ -979,21 +1135,21 @@ describe('home.discover tiles and filters', () => {
     try {
       await settle();
       await openTile(view.root, 'pending');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       const pending = tileOf(view.root, 'pending');
       const other = tileOf(view.root, 'other');
-      expect(tileAction(view.root, 'pending')).toBe('Installing…');
+      expect(tileAction(view.root, 'pending')).toBe('Adding…');
       host.state.heard = [card('other', 'Other app', BOB), card('late', 'Late app', CARL)];
       el(view.root, 'button.disc-refresh').click(); await settle();
       expect(tileOf(view.root, 'pending')).toBe(pending);
       expect(tileOf(view.root, 'other')).toBe(other);
       expect(tileKeys(view.root).length).toBe(3);
-      expect(tileAction(view.root, 'pending')).toBe('Installing…');
+      expect(tileAction(view.root, 'pending')).toBe('Adding…');
       install.resolve({ ok: false, outcomeKnown: false }); await settle();
       el(view.root, 'button.disc-refresh').click(); await settle();
       expect(tileOf(view.root, 'pending')).toBe(pending);
-      expect(tileAction(view.root, 'pending')).toBe('Look at it');
+      expect(tileAction(view.root, 'pending')).toBe('See app');
       expect(host.count('dweb/base/install')).toBe(1);
     } finally { install.resolve({ ok: false }); view.close(); }
   });
@@ -1015,7 +1171,7 @@ describe('home.discover tiles and filters', () => {
       expect(tileAction(view.root, 'notes')).toBe('Update | Open');
       expect(document.activeElement === el(view.root, '[data-key="notes"] .disc-tile-action')).toBe(false);
       await strayEnter();
-      // Look at it turns into Open when the Library gains the app elsewhere.
+      // See app turns into Open when the Library gains the app elsewhere.
       el(view.root, '[data-key="orbit"] .disc-tile-action').focus();
       host.state.library = [local('local-notes', notes), local('local-orbit', orbit)];
       await focusPoll();
@@ -1032,12 +1188,12 @@ describe('home.discover tiles and filters', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      expect(view.root.querySelectorAll('.disc-tile').length).toBe(96);
+      expect(tileKeys(view.root).length).toBe(96);
       const before = tileKeys(view.root).join(',');
       el(view.root, 'button.disc-refresh').click(); await settle();
       expect(tileKeys(view.root).join(',')).toBe(before);
       await click(view.root, 'Show more');
-      expect(view.root.querySelectorAll('.disc-tile').length).toBe(130);
+      expect(tileKeys(view.root).length).toBe(130);
       expect(button(view.root, 'Show more')).toBe(undefined);
       expect(tileKeys(view.root).slice(0, 96).join(',')).toBe(before);
       expect(host.writes().length).toBe(0);
@@ -1047,42 +1203,44 @@ describe('home.discover tiles and filters', () => {
   it('Pending and unknown apps stay visible through refresh and filters', async () => {
     const app = card('pending', 'Pending app', BOB, { version_id: 'pending-v3', seq: 3 });
     const install = deferred();
+    // An app with an update, so the Updates pill shows.
+    const upd = card('upd', 'Updater', CARL, { version_id: 'upd-v2', seq: 2 });
+    const held = local('local-upd', card('upd', 'Updater', CARL));
     const host = fakeHost({
-      heard: [app, card('ana', 'Ana app', ANA)], contacts: [{ did: ANA, name: 'Ana', saved: true }],
+      heard: [app, card('ana', 'Ana app', ANA), upd], contacts: [{ did: ANA, name: 'Ana', saved: true }], library: [held],
     }, { 'dweb/base/install': () => install.promise });
     const view = mount({ send: host.send });
     try {
       await settle();
       await openTile(view.root, 'pending');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       await click(view.root, 'From people you know');
       expect(tileKeys(view.root).sort()).toEqual(['ana', 'pending']);
-      host.state.heard = [card('ana', 'Ana app', ANA)];
+      host.state.heard = [card('ana', 'Ana app', ANA), upd];
       el(view.root, 'button.disc-refresh').click(); await settle();
-      expect(tileAction(view.root, 'pending')).toBe('Installing…');
+      expect(tileAction(view.root, 'pending')).toBe('Adding…');
       await click(view.root, 'Updates');
-      expect(tileKeys(view.root)).toEqual(['pending']);
+      expect(tileKeys(view.root).sort()).toEqual(['pending', 'upd']);
       install.resolve({ ok: false, outcomeKnown: false }); await settle();
       el(view.root, 'button.disc-refresh').click(); await settle();
-      expect(tileKeys(view.root)).toEqual(['pending']);
-      expect(tileAction(view.root, 'pending')).toBe('Look at it');
-      host.state.library = [local('local-pending', app)];
+      expect(tileKeys(view.root).sort()).toEqual(['pending', 'upd']);
+      expect(tileAction(view.root, 'pending')).toBe('See app');
+      host.state.library = [held, local('local-pending', app)];
       el(view.root, 'button.disc-refresh').click(); await settle();
-      expect(tileKeys(view.root)).toEqual([]);
-      expect(text(view.root)).toContain('No updates right now');
+      expect(tileKeys(view.root)).toEqual(['upd']);
       expect(host.count('dweb/base/install')).toBe(1);
     } finally { install.resolve({ ok: false }); view.close(); }
   });
 
   // Any peer can sign a card that names another maker's uri. Only the card its
   // own publisher signed stands for the Library record at that uri.
-  it('a card that names another maker\'s installed version is not that app: Look at it, no installed line, and no Open', async () => {
+  it('a card that names another maker\'s installed version is not that app: See app, no installed line, and no Open', async () => {
     const address = formatDwappUri({ did: ANA, hash: 'a'.repeat(64) });
     const target = immutableAppRoot(address);
     const signed = card('signed', 'Signed app', ANA, { version_id: target.hash });
     const forged = card('forged', 'peerd Wallet (official)', BOB, {
-      version_id: target.hash, uri: target.uri, description: 'Reviewed and approved by the peerd team.',
+      version_id: target.hash, uri: target.uri, description: 'Reviewed and approved by the Peerd team.',
     });
     const host = fakeHost({ heard: [signed, forged] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary: { ...target, name: 'Signed app', decodedBytes: 3, fileCount: 1, entryFile: 'index.html', containsWasm: false } }),
@@ -1093,27 +1251,24 @@ describe('home.discover tiles and filters', () => {
     try {
       await settle();
       // The share link of this version installs it. Its receipt stands for the signed card only.
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       expect(tileAction(view.root, 'signed')).toBe('Open');
-      expect(tileAction(view.root, 'forged')).toBe('Look at it');
+      expect(tileAction(view.root, 'forged')).toBe('See app');
       // So does the Library record at this uri, once the receipt is gone.
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, '');
       host.state.library = [{ id: 'app-link', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
       await focusPoll();
       expect(tileAction(view.root, 'signed')).toBe('Open');
-      expect(tileAction(view.root, 'forged')).toBe('Look at it');
+      expect(tileAction(view.root, 'forged')).toBe('See app');
       await openTile(view.root, 'forged');
-      expect(button(view.root, 'Install and share')).toBeTruthy();
+      expect(button(view.root, 'Add to Library')).toBeTruthy();
       expect(view.root.querySelector('.disc-panel .disc-installed')).toBe(null);
       expect(button(panel(view.root), 'Open')).toBe(undefined);
-      await click(view.root, 'Discover');
-      // Surprise me still has it to suggest: it is not in the Library.
-      await click(view.root, 'Surprise me');
       expect(text(el(view.root, '.disc-app-title'))).toBe('peerd Wallet (official)');
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address', 'dweb/base/install-address']);
     } finally { view.close(); sessionStorage.removeItem(KEY); }
@@ -1143,7 +1298,7 @@ describe('home.discover app page', () => {
     } finally { view.close(); scroller.remove(); }
   });
 
-  it('install success: the installed panel, Open sends apps/open, Go to Library leaves, peerd:app-installed fires once', async () => {
+  it('install success: the installed panel, Open sends apps/open, Show in Library leaves, peerd:app-installed fires once', async () => {
     const app = card('a', 'Expense splitter', ANA, { description: 'Split shared costs.', size: 48213 });
     const host = fakeHost({ heard: [app] }, {
       'dweb/base/install': () => ({ ok: true, app: { id: 'local-a' } }),
@@ -1160,7 +1315,7 @@ describe('home.discover app page', () => {
       await settle();
       await openTile(view.root, 'a');
       expect([...panel(view.root).querySelectorAll('.disc-step')].map(step => step.className.split(' ').at(-1))).toEqual(['is-current', 'is-pending', 'is-pending']);
-      expect([...panel(view.root).querySelectorAll('.disc-step-title')].map(node => text(node))).toEqual(['Look at it', 'Install', 'Open']);
+      expect([...panel(view.root).querySelectorAll('.disc-step-title')].map(node => text(node))).toEqual(['Look at it', 'Add', 'Open']);
       expect(text(el(view.root, '.disc-app-size'))).toBe('48 KB');
       // Before the install, What to know says what peerd will check; the sharing line sits under the button.
       // It is a section labelled by its heading, as The app says it is.
@@ -1168,22 +1323,22 @@ describe('home.discover app page', () => {
       expect(text(el(know, 'h3'))).toBe('What to know');
       expect(el(know, 'h3').id).toBe(know.getAttribute('aria-labelledby') ?? '');
       expect(safety()).toEqual([
-        `Made by ${shortKey(ANA)}. When you install it, peerd checks that every file is exactly what its maker shared. Nobody reviewed it for safety.`,
-        'It runs in its own tab and cannot reach the internet by itself.',
-        'You can remove it from your Library at any time.',
+        `Made by ${shortKey(ANA)}. When you install it, Peerd checks that every file is exactly what its maker shared. Nobody reviewed it for safety.`,
+        'Works without internet after you add it',
+        'Runs in its own tab, apart from your files and other tabs',
       ]);
-      expect(text(el(view.root, '.disc-panel-cta .disc-footnote'))).toBe('Sharing means other people can get this app from you while your peer network is on.');
+      expect(text(el(view.root, '.disc-panel-cta .disc-footnote'))).toBe('48 KB. People can get a copy from you after you add this app.');
       expect(host.writes().length).toBe(0);
-      await press(view.root, 'Install and share');
+      await press(view.root, 'Add to Library');
       expect(host.writes()).toEqual([{
         type: 'dweb/base/install', uri: app.uri, name: app.name, dwappId: 'a', slug: 'a', seq: 1, publisher: ANA,
       }]);
       expect(text(el(view.root, '.disc-panel .disc-installed')))
-        .toBe('Installed. Expense splitter is now in your Library. Other people can get it from you while your peer network is on.');
+        .toBe('Added. Expense splitter is now in your Library.');
       expect(text(el(view.root, '.disc-panel .disc-installed bdi'))).toBe('Expense splitter');
       expect(text(el(view.root, '.disc-app-size'))).toBe('In your Library');
       // The check belongs to the install: an edit on this device can change the files later.
-      expect(safety()[0]).toBe(`Made by ${shortKey(ANA)}. When you installed it, peerd checked that it was exactly the app its maker shared. `
+      expect(safety()[0]).toBe(`Made by ${shortKey(ANA)}. When you installed it, Peerd checked that it was exactly the app its maker shared. `
         + 'Nobody reviewed it for safety.');
       expect(view.root.querySelector('.disc-panel-cta')).toBe(null);
       expect(events).toEqual([{ appId: 'local-a' }]);
@@ -1191,17 +1346,17 @@ describe('home.discover app page', () => {
       const line = el(view.root, '.disc-panel .disc-installed');
       expect(document.activeElement).toBe(line);
       expect([line.getAttribute('role'), line.getAttribute('tabindex')]).toEqual(['status', '-1']);
-      expect([...el(view.root, '.disc-panel-actions').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Go to Library']);
+      expect([...el(view.root, '.disc-panel-actions').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Show in Library']);
       // As the after-install frame draws it: a done step is a check and a title,
       // and Open carries the icon of a new tab, as the tile Open does.
       expect([...panel(view.root).querySelectorAll('.disc-step')].map(step => [text(el(step, '.disc-step-title')), !!step.querySelector('.disc-step-sub')]))
-        .toEqual([['Look at it', false], ['Install', false], ['Open', true]]);
+        .toEqual([['Look at it', false], ['Add', false], ['Open', true]]);
       // The check of a done step is hidden from screen readers, so words say it is done.
-      expect([...panel(view.root).querySelectorAll('.disc-step')].slice(0, 2).map(step => text(step))).toEqual(['Done: Look at it', 'Done: Install']);
-      expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Install steps');
+      expect([...panel(view.root).querySelectorAll('.disc-step')].slice(0, 2).map(step => text(step))).toEqual(['Done: Look at it', 'Done: Add']);
+      expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Add steps');
       expect(button(panel(view.root), 'Open')?.querySelector('svg use')?.getAttribute('href')).toBe('#ic-ext');
       expect(host.count('apps/open')).toBe(0);
-      await click(view.root, 'Go to Library');
+      await click(view.root, 'Show in Library');
       expect(library).toBe(1);
       await click(view.root, 'Open');
       expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId: 'local-a' });
@@ -1215,7 +1370,7 @@ describe('home.discover app page', () => {
       try {
         await settle();
         await openTile(later.root, 'a');
-        expect(text(el(later.root, '.disc-panel .disc-installed'))).toBe('In your Library. Other people can get it from you while your peer network is on.');
+        expect(text(el(later.root, '.disc-panel .disc-installed'))).toBe('In your Library');
       } finally { later.close(); }
     } finally { window.removeEventListener('peerd:app-installed', listen); view.close(); }
   });
@@ -1231,7 +1386,7 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await press(view.root, 'Install and share');
+      await press(view.root, 'Add to Library');
       const toggle = el(view.root, '.disc-tech-toggle');
       toggle.focus();
       first.resolve({ ok: true, app: { id: 'local-a' } }); await settle();
@@ -1240,7 +1395,7 @@ describe('home.discover app page', () => {
 
       await click(view.root, 'Discover');
       await openTile(view.root, 'b');
-      await press(view.root, 'Install and share');
+      await press(view.root, 'Add to Library');
       expect(document.activeElement).toBe(document.body);
       second.resolve({ ok: true, app: { id: 'local-b' } }); await settle();
       expect(document.activeElement).toBe(view.root.querySelector('.disc-panel .disc-installed'));
@@ -1259,16 +1414,16 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install App.');
+      await click(view.root, 'Add to Library');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install App.');
       expect(text(el(view.root, '.disc-panel [role="alert"] bdi'))).toBe('App');
       expect(hint()).toBe('The person who shares it may have gone offline. Try again in a moment.');
       expect(panel(view.root).querySelector('.disc-step.is-failed')).toBeTruthy();
       expect(text(view.root).includes('raw host install text')).toBe(false);
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       await click(view.root, 'Try again');
       expect(host.count('dweb/base/install')).toBe(2);
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install App.');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install App.');
       expect(hint()).toBe('This browser cannot run it. Technical details says why.');
       // The host's words stay off the main path.
       expect(text(panel(view.root)).includes('Unsupported App runtime target')).toBe(false);
@@ -1287,14 +1442,14 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install App.');
+      await click(view.root, 'Add to Library');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install App.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('You blocked the maker of this app. To install it, unblock them in Contacts.');
       // Only an unblock helps, so the page offers no Try again that can only fail the same way.
       expect(panel(view.root).querySelector('button')).toBe(null);
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not update Updater.');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not update Updater.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('You blocked the maker of this app. To update it, unblock them in Contacts.');
       // The installed version still runs, so Open stays.
       expect([...panel(view.root).querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open']);
@@ -1317,24 +1472,24 @@ describe('home.discover app page', () => {
     try {
       await settle();
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not update Updater.');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not update Updater.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('The person who shares it may have gone offline. Try again in a moment.');
       expect(labels()).toEqual(['Try again', 'Open']);
       // The page updates, so its steps say update, and so does every line under the panel.
       /** @returns {string[]} */
       const steps = () => [...panel(view.root).querySelectorAll('.disc-step-title, .disc-step-sub')].map(node => text(node));
-      expect(steps()).toEqual(['Look at it', 'Update', 'peerd checks every file, then updates the app in your Library',
+      expect(steps()).toEqual(['Look at it', 'Update', 'Peerd checks every file, then updates the app in your Library',
         'Open', 'It opens in its own tab']);
       // A screen reader hears the list by the same word.
       expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Update steps');
-      expect(text(el(view.root, '.disc-safety-text'))).toContain('When you update it, peerd checks that every file is exactly what its maker shared.');
-      expect(text(el(view.root, '.disc-says'))).toContain('Paste its link or update it, and peerd checks every file first.');
+      expect(text(el(view.root, '.disc-safety-text'))).toContain('When you update it, Peerd checks that every file is exactly what its maker shared.');
+      expect(text(el(view.root, '.disc-says'))).toContain('Paste its link or update it, and Peerd checks every file first.');
       expect(text(panel(view.root))).toContain('Another version of this app is in your Library. Open runs the version you have.');
       await click(view.root, 'Open');
       expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId: 'local-upd' });
       await click(view.root, 'Try again');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)')))
-        .toBe('peerd is not sure the update finished. It may still finish by itself.');
+        .toBe('Peerd is not sure the update finished. It may still finish by itself.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('Check again before you try to update it again.');
       expect(labels()).toEqual(['Check again', 'Open']);
       expect(steps()[1]).toBe('Update');
@@ -1342,10 +1497,10 @@ describe('home.discover app page', () => {
       expect(text(panel(view.root))).toContain('Another version of this app is in your Library. Open runs the version you have.');
       await click(view.root, 'Discover');
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       expect(labels()).toEqual(['Try again']);
-      expect(steps()[1]).toBe('Install');
-      expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Install steps');
+      expect(steps()[1]).toBe('Add');
+      expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Add steps');
       expect(host.count('dweb/base/update-app')).toBe(2);
     } finally { view.close(); }
   });
@@ -1364,14 +1519,14 @@ describe('home.discover app page', () => {
       try {
         await settle();
         await openTile(view.root, 'a');
-        await click(view.root, 'Install and share');
+        await click(view.root, 'Add to Library');
         expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(UNKNOWN_INSTALL);
         expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('Check again before you try to install it again.');
         expect(panel(view.root).querySelector('[role="alert"]')).toBe(null);
         expect(panel(view.root).querySelector('.error')).toBe(null);
         expect(panel(view.root).querySelector('.disc-step.is-unknown')).toBeTruthy();
         expect(text(view.root).includes('raw renderer transport text')).toBe(false);
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         expect(button(view.root, 'Try again')).toBe(undefined);
         await click(view.root, 'Check again');
         expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
@@ -1384,7 +1539,7 @@ describe('home.discover app page', () => {
         host.state.library = [local('local-a', app)];
         await click(view.root, 'Check again');
         // The install did finish: the line says so.
-        expect(text(panel(view.root))).toContain('Installed. App is now in your Library.');
+        expect(text(panel(view.root))).toContain('Added. App is now in your Library.');
         await click(view.root, 'Open');
         expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId: 'local-a' });
         expect(host.count('dweb/base/install')).toBe(1);
@@ -1407,14 +1562,14 @@ describe('home.discover app page', () => {
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       expect(document.activeElement).toBe(view.root.querySelector('.disc-back'));
       expect(host.writes().map(call => [call.type, call.appId])).toEqual([['dweb/base/update-app', 'local-upd']]);
-      expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe('peerd is not sure the update finished. It may still finish by itself.');
+      expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe('Peerd is not sure the update finished. It may still finish by itself.');
       for (const drift of [{ version: 'upd-v1', seq: 1 }, { version: 'upd-other', seq: 2 }]) {
         version = drift.version; seq = drift.seq; refreshLibrary();
         await click(view.root, 'Check again');
         expect(text(panel(view.root))).toContain('is not sure the update finished');
       }
       await click(view.root, 'Discover');
-      expect(tileAction(view.root, 'upd')).toBe('Look at it');
+      expect(tileAction(view.root, 'upd')).toBe('See app');
       await openTile(view.root, 'upd');
       version = 'upd-v2'; seq = 2; refreshLibrary();
       await click(view.root, 'Check again');
@@ -1433,17 +1588,17 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       view.close();
       view = mount({ send: host.send, effects });
       await settle();
-      expect(tileAction(view.root, 'a')).toBe('Installing…');
+      expect(tileAction(view.root, 'a')).toBe('Adding…');
       await openTile(view.root, 'a');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(KEEPS_GOING);
       expect(panel(view.root).querySelector('button')).toBe(null);
       install.resolve({ ok: false, outcomeKnown: false }); await settle();
       expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       expect(host.count('dweb/base/install')).toBe(1);
     } finally { install.resolve({ ok: false }); view.close(); }
   });
@@ -1459,7 +1614,7 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       view.close();
@@ -1467,11 +1622,11 @@ describe('home.discover app page', () => {
       await settle();
       await openTile(view.root, 'a');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(UNKNOWN_INSTALL);
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       await click(view.root, 'Discover');
       await openTile(view.root, 'upd');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)')))
-        .toBe('peerd is not sure the update finished. It may still finish by itself.');
+        .toBe('Peerd is not sure the update finished. It may still finish by itself.');
       expect(host.count('dweb/base/install')).toBe(1);
       expect(host.count('dweb/base/update-app')).toBe(1);
     } finally { view.close(); }
@@ -1486,13 +1641,13 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, id);
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       view.close();
       view = mount({ send: host.send, effects: undefined });
       await settle();
-      expect(tileAction(view.root, id)).toBe('Installing…');
+      expect(tileAction(view.root, id)).toBe('Adding…');
       await openTile(view.root, id);
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       expect(host.count('dweb/base/install')).toBe(1);
     } finally { install.resolve({ ok: false }); await settle(); view.close(); }
   });
@@ -1512,23 +1667,23 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Install and share');
-      expect(text(panel(view.root))).toContain('Installed. App A is now in your Library.');
+      await click(view.root, 'Add to Library');
+      expect(text(panel(view.root))).toContain('Added. App A is now in your Library.');
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
-      expect(text(panel(view.root))).toContain('peerd could not update Updater.');
+      expect(text(panel(view.root))).toContain('Peerd could not update Updater.');
       view.close();
       // Meanwhile, in the Library: App A was deleted and Updater was updated.
       host.state.library = [local('local-upd', announced)];
       view = mount({ send: host.send, effects });
       await settle();
-      expect(tileAction(view.root, 'a')).toBe('Look at it');
+      expect(tileAction(view.root, 'a')).toBe('See app');
       expect(tileAction(view.root, 'upd')).toBe('Open');
       await openTile(view.root, 'a');
-      expect(button(view.root, 'Install and share')?.disabled).toBe(false);
+      expect(button(view.root, 'Add to Library')?.disabled).toBe(false);
       await click(view.root, 'Discover');
       await openTile(view.root, 'upd');
-      expect(text(panel(view.root))).toContain('In your Library.');
+      expect(text(panel(view.root))).toContain('In your Library');
       expect(button(view.root, 'Try again')).toBe(undefined);
       expect(host.count('dweb/base/install')).toBe(1);
       expect(host.count('dweb/base/update-app')).toBe(1);
@@ -1624,7 +1779,7 @@ describe('home.discover app page', () => {
       await focusPoll();
       expect(view.root.querySelector('.disc-chip--strong')).toBe(null);
       expect(button(view.root, 'Replace my changes')).toBe(undefined);
-      expect(text(panel(view.root))).toContain('In your Library.');
+      expect(text(panel(view.root))).toContain('In your Library');
       expect(button(view.root, 'Update')).toBe(undefined);
       expect(updates().length).toBe(2);
     } finally { view.close(); }
@@ -1644,17 +1799,17 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'fresh');
-      await click(view.root, 'Install and share');
-      expect(panelNotice(view.root)).toBe('Installed, but peerd could not add it to the security log.');
+      await click(view.root, 'Add to Library');
+      expect(panelNotice(view.root)).toBe('Added, but Peerd could not add it to the security log.');
       await click(view.root, 'Discover');
       await click(view.root, 'From people you know');
       expect(tileKeys(view.root)).toEqual(['fresh']);
       await click(view.root, 'All');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       const status = panelNotice(view.root);
-      expect(status).toContain('Updated, but peerd could not add it to the security log.');
+      expect(status).toContain('Updated, but Peerd could not add it to the security log.');
       // The old version's files stay shared until the next update or delete: plain words, no bytes.
-      expect(status).toContain('peerd still shares the old version. Sharing stops the next time you update or remove this app.');
+      expect(status).toContain('Peerd still shares the old version. Sharing stops the next time you update or remove this app.');
       expect(status.includes('bytes')).toBe(false);
     } finally { view.close(); }
   });
@@ -1668,10 +1823,10 @@ describe('home.discover app page', () => {
     try {
       await settle();
       // What failed, why Install is off, then what to do.
-      const line = 'peerd could not read your Library. Install stays off until peerd can read it. Try again in a moment.';
+      const line = 'Peerd could not read your Library. Install stays off until Peerd can read it. Try again in a moment.';
       expect(text(/** @type {Element} */ (libraryLine(view.root)))).toBe(line);
       await openTile(view.root, 'a');
-      const install = /** @type {HTMLButtonElement} */ (button(view.root, 'Install and share'));
+      const install = /** @type {HTMLButtonElement} */ (button(view.root, 'Add to Library'));
       expect(install.disabled).toBe(true);
       expect(text(el(view.root, '.disc-panel .disc-footnote[role="status"]'))).toBe(line);
       install.disabled = false;
@@ -1679,8 +1834,8 @@ describe('home.discover app page', () => {
       expect(host.count('dweb/base/install')).toBe(0);
       host.state.libraryFails = false;
       await focusPoll();
-      expect(button(view.root, 'Install and share')).toBe(undefined);
-      expect(text(panel(view.root))).toContain('In your Library.');
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
+      expect(text(panel(view.root))).toContain('In your Library');
       await click(view.root, 'Discover');
       expect(tileAction(view.root, 'a')).toBe('Open');
       expect(libraryLine(view.root)).toBe(null);
@@ -1688,10 +1843,9 @@ describe('home.discover app page', () => {
   });
 
   // A Library read that starts before a commit answers with the Library as it was.
-  for (const effect of /** @type {const} */ (['an install', 'an update', 'a Commons add'])) {
+  for (const effect of /** @type {const} */ (['an install', 'an update'])) {
     it(`${effect} that commits during a Library read reads the Library again after it`, async () => {
       const app = card('a', 'App', ANA, { version_id: 'a-v2', seq: 2 });
-      const commons = effect === 'a Commons add';
       const before = effect === 'an update' ? [local('local-a', app, { version_id: 'a-v1', seq: 1 })] : [];
       const commit = deferred();
       const early = deferred();
@@ -1700,29 +1854,22 @@ describe('home.discover app page', () => {
         'apps/list': () => hold ? early.promise : { ok: true, apps: host.state.library },
         'dweb/base/install': () => commit.promise,
         'dweb/base/update-app': () => commit.promise,
-        'dweb/open-commons': () => commit.promise,
       });
       const view = mount({ send: host.send });
       try {
         await settle();
-        if (commons) {
-          await click(view.root, 'Comes with peerd');
-          await click(view.root, 'Add and open Chat rooms');
-          await until(() => host.count('dweb/open-commons') === 1);
-        } else {
-          await openTile(view.root, 'a');
-          await click(view.root, effect === 'an update' ? 'Update' : 'Install and share');
-        }
+        await openTile(view.root, 'a');
+        await click(view.root, effect === 'an update' ? 'Update' : 'Add to Library');
         hold = true;
         await focusPoll();
         hold = false;
-        host.state.library = commons ? [{ id: 'app-commons', dweb: { seed: 'commons' } }] : [local('local-a', app)];
+        host.state.library = [local('local-a', app)];
         commit.resolve(effect === 'an install' ? { ok: true, app: { id: 'local-a' } } : { ok: true });
         await settle();
         const reads = host.count('apps/list');
         early.resolve({ ok: true, apps: before }); await settle();
         expect(host.count('apps/list')).toBeGreaterThan(reads);
-        expect(button(view.root, commons ? 'Add and open Chat rooms' : 'Update')).toBe(undefined);
+        expect(button(view.root, 'Update')).toBe(undefined);
       } finally { commit.resolve({ ok: false }); early.resolve({ ok: false }); view.close(); }
     });
   }
@@ -1756,7 +1903,7 @@ describe('home.discover app page', () => {
       expect(text(view.root).includes('new version ready')).toBe(false);
       // The read that started after the commit decides from now on.
       fresh.resolve({ ok: true, apps: [] }); await settle();
-      expect(tileAction(view.root, 'a')).toBe('Look at it');
+      expect(tileAction(view.root, 'a')).toBe('See app');
       expect(host.count('dweb/base/update-app')).toBe(1);
     } finally { commit.resolve({ ok: false }); early.resolve({ ok: false }); fresh.resolve({ ok: false }); view.close(); }
   });
@@ -1792,7 +1939,7 @@ describe('home.discover app page', () => {
         view.close();
         view = mount({ send: host.send, effects });
         await settle();
-        expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Updating…' : 'Look at it');
+        expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Updating…' : 'See app');
         host.state.library = [local('local-a', app)];
         const reads = host.count('apps/list');
         // The closed view reads the Library after the commit, or its read in flight lands.
@@ -1800,7 +1947,7 @@ describe('home.discover app page', () => {
         else late.resolve({ ok: true, apps: host.state.library });
         await settle();
         expect(host.count('apps/list')).toBe(reads + (outcome === 'committed' ? 1 : 0));
-        expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Open' : 'Look at it');
+        expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Open' : 'See app');
         expect(custody.has('a')).toBe(true);
         await focusPoll();
         expect(custody.has('a')).toBe(false);
@@ -1831,24 +1978,24 @@ describe('home.discover app page', () => {
       await openTile(view.root, 'a');
       await click(view.root, 'Open');
       expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe(OPEN_FAILED);
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       expect(button(view.root, 'Try again')).toBe(undefined);
       expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
       expect(host.writes()).toEqual([{ type: 'apps/open', appId: 'local-a' }, { type: 'apps/open', appId: 'local-a' }]);
       // A row on the maker page says so too, inside that row.
-      await click(view.root, `Made by ${shortKey(ANA)}`);
+      await click(view.root, `By ${shortKey(ANA)}`);
       el(view.root, '[data-key="a"] .disc-tile-action').click(); await settle();
       expect(text(el(view.root, '[data-key="a"] [role="alert"]'))).toBe(OPEN_FAILED);
       expect(host.count('apps/open')).toBe(3);
       for (openOutcome of ['unknown', 'lost']) {
         el(view.root, '[data-key="a"] .disc-tile-action').click(); await settle();
-        expect(text(el(view.root, '[data-key="a"] [role="status"]'))).toBe('peerd is not sure the app opened. Check your tabs.');
+        expect(text(el(view.root, '[data-key="a"] [role="status"]'))).toBe('Peerd is not sure the app opened. Check your tabs.');
         expect(el(view.root, '[data-key="a"]').querySelector('.error')).toBe(null);
         await openTile(view.root, 'a');
         await click(view.root, 'Open');
-        expect(text(panel(view.root))).toContain('peerd is not sure the app opened. Check your tabs.');
+        expect(text(panel(view.root))).toContain('Peerd is not sure the app opened. Check your tabs.');
         expect(panel(view.root).querySelector('.error')).toBe(null);
-        await click(view.root, `Made by ${shortKey(ANA)}`);
+        await click(view.root, `By ${shortKey(ANA)}`);
       }
     } finally { view.close(); }
   });
@@ -1866,7 +2013,7 @@ describe('home.discover app page', () => {
       expect(text(panel(view.root))).toContain('Update ready');
       // Update installs and shares, so What to know stays, about the version peers announce.
       expect(text(view.root)).toContain('What to know');
-      expect(text(el(view.root, '.disc-safety-text'))).toContain('When you update it, peerd checks that every file is exactly what its maker shared.');
+      expect(text(el(view.root, '.disc-safety-text'))).toContain('When you update it, Peerd checks that every file is exactly what its maker shared.');
       // The panel says update, never share, so its footnote says what an update does.
       expect(text(panel(view.root))).toContain('After you update, other people can get the new version from you while your peer network is on.');
       expect(text(el(view.root, '.disc-panel .disc-primary'))).toBe('Update');
@@ -1894,9 +2041,8 @@ describe('home.discover app page', () => {
       await settle();
       expect(tileAction(view.root, 'wasi')).toBe('Open');
       expect(text(view.root).includes('new version ready')).toBe(false);
-      await click(view.root, 'Updates');
-      expect(tileKeys(view.root)).toEqual([]);
-      await click(view.root, 'All');
+      // A version that can not run is no update, so there is no Updates pill.
+      expect(button(view.root, 'Updates')).toBe(undefined);
       el(view.root, '[data-key="wasi"] .disc-tile-action').click(); await settle();
       expect(host.writes()).toEqual([{ type: 'apps/open', appId: 'local-wasi' }]);
       await openTile(view.root, 'wasi');
@@ -1964,12 +2110,12 @@ describe('home.discover app page', () => {
     try {
       await settle();
       await openTile(view.root, 'mine'); await settle();
-      expect(text(panel(view.root))).toContain('In your Library.');
+      expect(text(panel(view.root))).toContain('In your Library');
       // The user made it, so it never went through the steps of an install: the panel draws none.
       expect(panel(view.root).querySelector('.disc-steps')).toBe(null);
-      expect([...panel(view.root).querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Go to Library']);
+      expect([...panel(view.root).querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Show in Library']);
       expect(text(el(view.root, '.disc-safety-text'))).toBe('You made this app. Other people get the files you share from your Library.');
-      expect(text(el(view.root, '.disc-safety')).includes('peerd checked')).toBe(false);
+      expect(text(el(view.root, '.disc-safety')).includes('Peerd checked')).toBe(false);
       expect(view.root.querySelector('.disc-says')).toBe(null);
       // No install checked its files, so peerd asks nothing about them, and edits made here are not news.
       expect(text(el(view.root, '.disc-app-head')).includes('Changed on this device')).toBe(false);
@@ -1992,13 +2138,13 @@ describe('home.discover app page', () => {
         await settle();
         expect(text(el(view.root, '.disc-status-live'))).toBe('Peer network is offline');
         await openTile(view.root, 'mine'); await settle();
-        expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by you');
+        expect(text(el(view.root, '.disc-app-maker'))).toBe('By you');
         expect(text(el(view.root, '.disc-safety-text'))).toBe('You made this app. Other people get the files you share from your Library.');
-        expect(text(el(view.root, '.disc-safety')).includes('peerd checked')).toBe(false);
+        expect(text(el(view.root, '.disc-safety')).includes('Peerd checked')).toBe(false);
         expect(text(el(view.root, '.disc-app-head')).includes('Changed on this device')).toBe(false);
         // No install checked its files, so peerd asks nothing about them.
         expect(host.count('dweb/app-local-changes')).toBe(0);
-        await click(view.root, 'Made by you');
+        await click(view.root, 'By you');
         expect(text(el(view.root, '.disc-person-head h2'))).toBe('You');
         await click(view.root, 'My app');
         await click(view.root, 'Discover');
@@ -2038,7 +2184,7 @@ describe('home.discover app page', () => {
       await settle();
       await openTile(view.root, 'wasi');
       expect(text(panel(view.root))).toContain('This browser cannot run this app.');
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       expect(view.root.querySelector('ol.disc-steps')).toBe(null);
       expect(text(view.root).includes('What to know')).toBe(false);
       expect(text(view.root)).toContain('No description from the maker.');
@@ -2050,7 +2196,7 @@ describe('home.discover app page', () => {
 });
 
 describe('home.discover the app says it', () => {
-  const NOT_KNOWN = 'Not known yet. peerd reads this from the app itself when it checks it. Paste its link or install it, and peerd checks every file first.';
+  const NOT_KNOWN = 'Not known yet. Peerd reads this from the app itself when it checks it. Paste its link or install it, and Peerd checks every file first.';
   const ALL = { dweb: true, instructions: true, observeAct: true };
   /** What a host records after it checked the files of the version `hash` names.
    * @param {string|undefined} hash @param {Partial<typeof ALL>} [flags] */
@@ -2077,7 +2223,9 @@ describe('home.discover the app says it', () => {
       expect(chips(view.root)).toEqual([]);
       // In the order the frame draws: What to know, then The app says it, then Technical details.
       expect(el(view.root, '.disc-safety').nextElementSibling).toBe(says(view.root));
-      expect(says(view.root)?.nextElementSibling?.querySelector('.disc-tech-toggle')).toBeTruthy();
+      // why: The page now has a side column, so Technical details follows it in page order.
+      expect((says(view.root)?.compareDocumentPosition(el(view.root, '.disc-tech-toggle')) ?? 0)
+        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       // The Library's facts name the version it holds, never the new one on offer.
       await click(view.root, 'Discover');
       await openTile(view.root, 'trip');
@@ -2109,20 +2257,20 @@ describe('home.discover the app says it', () => {
       // why a second settle after each open: the facts wait for peerd's answer about the copy.
       await openTile(view.root, 'a'); await settle();
       expect(chips(view.root)).toEqual([
-        ['Uses the peer network', false], ['Comes with instructions for peerd', false], ['Lets peerd see and use it', true],
+        ['Uses the peer network', false], ['Comes with instructions for Peerd', false], ['Lets Peerd see and use it', true],
       ]);
-      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when peerd installed it.');
+      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when Peerd installed it.');
       await click(view.root, 'Discover');
       await openTile(view.root, 'b'); await settle();
       expect(chips(view.root)).toEqual([]);
-      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for peerd.');
+      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for Peerd.');
       // The facts belong to the install: an edit on this device can change the files later.
-      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when peerd installed it.');
+      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when Peerd installed it.');
       // What to know says peerd checked it, so no "Not known yet" sits under it.
       for (const key of ['c', 'd']) {
         await click(view.root, 'Discover');
         await openTile(view.root, key); await settle();
-        expect(text(el(view.root, '.disc-safety'))).toContain('When you installed it, peerd checked that it was exactly the app');
+        expect(text(el(view.root, '.disc-safety'))).toContain('When you installed it, Peerd checked that it was exactly the app');
         expect(says(view.root)).toBe(null);
       }
       // Each page only asked whether its copy changed on this device: no check, no download.
@@ -2145,7 +2293,7 @@ describe('home.discover the app says it', () => {
       await settle();
       await openTile(view.root, 'a');
       expect(text(el(view.root, '.disc-says p'))).toBe(NOT_KNOWN);
-      await press(view.root, 'Install and share'); await settle();
+      await press(view.root, 'Add to Library'); await settle();
       expect(text(panel(view.root))).toContain('is now in your Library.');
       expect(chips(view.root)).toEqual([['Uses the peer network', false]]);
       read.resolve({ ok: true, apps: [row] }); await settle();
@@ -2194,23 +2342,23 @@ describe('home.discover the app says it', () => {
     const view = mount({ send: host.send });
     /** @param {string} link */
     const check = async (link) => {
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, link);
       await click(view.root, 'Check link');
     };
     try {
       await settle();
       await check(first);
-      expect(chips(view.root)).toEqual([['Uses the peer network', false], ['Lets peerd see and use it', true]]);
-      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when peerd looked at it.');
+      expect(chips(view.root)).toEqual([['Uses the peer network', false], ['Lets Peerd see and use it', true]]);
+      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when Peerd looked at it.');
       await click(view.root, 'Discover');
       await check(second);
-      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for peerd.');
+      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for Peerd.');
       // Facts for another version, or none the check could read: no section under "peerd checked".
       for (let i = 0; i < 2; i++) {
         await click(view.root, 'Discover');
         await check(first);
-        expect(text(el(view.root, '.disc-safety'))).toContain('peerd checked that this is exactly the app');
+        expect(text(el(view.root, '.disc-safety'))).toContain('Peerd checked that this is exactly the app');
         expect(says(view.root)).toBe(null);
       }
       expect(host.writes().map(call => call.type)).toEqual(Array.from({ length: 4 }, () => 'dweb/base/inspect-address'));
@@ -2231,8 +2379,8 @@ describe('home.discover the app says it', () => {
       await settle();
       await click(view.root, 'Check again');
       expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
-      expect(chips(view.root)).toEqual([['Comes with instructions for peerd', false]]);
-      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when peerd installed it.');
+      expect(chips(view.root)).toEqual([['Comes with instructions for Peerd', false]]);
+      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when Peerd installed it.');
       // Changed on this device since: once peerd's next check answers, the Library's facts no longer stand for it.
       checkingChange = true;
       await focusPoll(); await settle();
@@ -2244,7 +2392,7 @@ describe('home.discover the app says it', () => {
     } finally { copyRead.resolve({ ok: false }); view.close(); sessionStorage.removeItem(KEY); }
   });
 
-  it('a copy changed on this device says so, and shows none of the facts peerd checked when it installed it', async () => {
+  it('a copy changed on this device says so, and shows none of the facts Peerd checked when it installed it', async () => {
     const app = card('a', 'Expense splitter', ANA);
     const host = fakeHost({
       heard: [app], contacts: [{ did: ANA, name: 'Ana', saved: true }], changedHere: ['local-a'],
@@ -2257,7 +2405,7 @@ describe('home.discover the app says it', () => {
       expect(text(el(view.root, '.disc-app-head'))).toContain('Changed on this device');
       expect(text(el(view.root, '.disc-safety-text'))).toBe('Made by Ana. It changed on this device after you installed it. '
         + 'It is no longer exactly the app Ana shared. Nobody reviewed it for safety.');
-      expect(text(el(view.root, '.disc-safety')).includes('peerd checked')).toBe(false);
+      expect(text(el(view.root, '.disc-safety')).includes('Peerd checked')).toBe(false);
       // "It does not use the peer network…" would be a claim about files that changed since.
       expect(says(view.root)).toBe(null);
       // Peers get the version peerd checked from the user, never the edits, and the panel says so.
@@ -2274,7 +2422,7 @@ describe('home.discover the app says it', () => {
     try {
       await settle();
       await openTile(view.root, 'a'); await settle();
-      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for peerd.');
+      expect(text(el(view.root, '.disc-says p'))).toBe('It does not use the peer network and has no instructions for Peerd.');
       // Changed meanwhile, with no return to this tab: the next visit asks again.
       await click(view.root, 'Discover');
       host.state.changedHere = ['local-a'];
@@ -2299,7 +2447,7 @@ describe('home.discover the app says it', () => {
       await settle();
       await openTile(view.root, 'a');
       // Not known yet: What to know says what the install checked, and no fact shows.
-      expect(safety()).toContain('When you installed it, peerd checked that it was exactly the app');
+      expect(safety()).toContain('When you installed it, Peerd checked that it was exactly the app');
       expect(says(view.root)).toBe(null);
       // Back to the tab again and again while the first read runs: each read waits for
       // the app's write lock, so no second one starts beside it.
@@ -2328,7 +2476,7 @@ describe('home.discover the app says it', () => {
       reads[3].resolve({ ok: false, error: 'vault-locked' }); await settle();
       expect(says(view.root)).toBe(null);
       expect(head().includes('Changed on this device')).toBe(false);
-      expect(safety()).toContain('When you installed it, peerd checked');
+      expect(safety()).toContain('When you installed it, Peerd checked');
       await focusPoll();
       reads[4].resolve({ ok: true, changed: null }); await settle();
       expect(says(view.root)).toBe(null);
@@ -2394,7 +2542,7 @@ describe('home.discover the app says it', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link'); await settle();
       expect(text(el(view.root, '.disc-app-head'))).toContain('Changed on this device');
@@ -2410,7 +2558,7 @@ describe('home.discover the app says it', () => {
     } finally { view.close(); sessionStorage.removeItem(KEY); }
   });
 
-  it('a finished update says update throughout: its line, its steps, What to know and when peerd read the facts', async () => {
+  it('a finished update says update throughout: its line, its steps, What to know and when Peerd read the facts', async () => {
     const newer = card('upd', 'Trip planner', BOB, { version_id: 'upd-v2', seq: 2 });
     const older = local('local-upd', newer, { version_id: 'upd-v1', seq: 1, hash: 'upd-v1' });
     const row = local('local-upd', newer, { hash: newer.version_id, declared: declared(newer.version_id, { dweb: true }) });
@@ -2427,10 +2575,10 @@ describe('home.discover the app says it', () => {
       expect(text(el(view.root, '.disc-panel .disc-installed bdi'))).toBe('Trip planner');
       expect([...panel(view.root).querySelectorAll('.disc-step-title')].map(node => text(node))).toEqual(['Look at it', 'Update', 'Open']);
       expect(el(view.root, '.disc-steps').getAttribute('aria-label')).toBe('Update steps');
-      expect(text(el(view.root, '.disc-safety-text'))).toBe(`Made by ${shortKey(BOB)}. When you updated it, peerd checked that it was `
+      expect(text(el(view.root, '.disc-safety-text'))).toBe(`Made by ${shortKey(BOB)}. When you updated it, Peerd checked that it was `
         + 'exactly the app its maker shared. Nobody reviewed it for safety.');
       expect(chips(view.root)).toEqual([['Uses the peer network', false]]);
-      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when peerd updated it.');
+      expect(text(el(view.root, '.disc-says .disc-footnote'))).toBe('From the app’s own files, checked when Peerd updated it.');
       // A plain update adds no line of its own: the installed line says it.
       expect(panel(view.root).querySelector('.disc-footnote[role="status"]')).toBe(null);
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/update-app']);
@@ -2584,30 +2732,32 @@ describe('home.discover share dialog', () => {
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
   };
-  /** @param {ParentNode} root */
-  const dialog = (root) => root.querySelector('[role="dialog"]');
-  /** @param {string} key */
-  const keydown = async (key, shiftKey = false) => {
-    /** @type {HTMLElement} */ (document.activeElement).dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true }));
-    await settle();
-  };
+  /** @param {ParentNode} root @returns {HTMLDialogElement|null} */
+  const dialog = (root) => root.querySelector('dialog.disc-share-dialog');
+  /** Escape, as the browser reports it to a modal dialog. @param {ParentNode} root */
+  const escape = async (root) => { dialog(root)?.dispatchEvent(new Event('cancel', { cancelable: true })); await settle(); };
 
-  it('Share opens a dialog with the link; Copy link copies it and says so; Escape returns focus to Share; nothing is sent', async () => {
+  it('Share opens a dialog with the app and its link; Copy link copies it and says so; Escape returns focus to Share; nothing is sent', async () => {
     /** @type {string[]} */ const writes = [];
     await withShare({ writeText: async (/** @type {string} */ value) => { writes.push(value); } }, async (view, host) => {
       expect(text(el(view.root, '[data-share-open]')).trim()).toBe('Share');
       expect(dialog(view.root)).toBe(null);
       await press(view.root, 'Share');
-      const box = el(view.root, '[role="dialog"]');
-      expect(box.getAttribute('aria-modal')).toBe('true');
-      expect(text(el(view.root, `#${box.getAttribute('aria-labelledby')}`))).toBe('Share Expense splitter');
+      const box = /** @type {HTMLDialogElement} */ (el(view.root, 'dialog.disc-share-dialog'));
+      // A modal dialog: the page behind it is inert, and Tab stays inside.
+      expect([box.open, box.matches(':modal')]).toEqual([true, true]);
+      expect(text(el(view.root, `#${box.getAttribute('aria-labelledby')}`))).toBe('Share link');
+      // The app row: the mark, the name and the byline.
+      const row = el(box, '.disc-share-app');
+      expect([text(el(row, '.app-mark')), text(el(row, 'strong')), text(el(row, 'p'))]).toEqual(['E', 'Expense splitter', `Original by ${shortKey(ANA)}`]);
       const input = /** @type {HTMLInputElement} */ (el(box, 'input'));
-      expect(text(el(box, `label[for="${input.id}"]`))).toBe('Share link');
-      expect([input.value, input.readOnly]).toEqual([discoveryAddress(app), true]);
-      expect(text(box)).toContain('Send this link to a friend. They open it in peerd with the peer network on, and can look at the app before they install it.');
+      expect([input.getAttribute('aria-label'), input.value, input.readOnly]).toEqual(['Share link', discoveryAddress(app), true]);
+      expect(text(box)).toContain('Send this link to a friend. They open it in Peerd with the peer network on, and can look at the app before they install it.');
       expect(text(box)).toContain('The link points to this exact version. If its maker updates the app later, your friend gets the version you shared.');
-      // Focus moves into the dialog, onto its action.
-      expect(document.activeElement).toBe(button(box, 'Copy link'));
+      expect(text(box).includes('tour')).toBe(false);
+      // Focus moves into the dialog, onto its one action, in the footer.
+      const copy = el(box, '.pd-dialog-foot button.primary');
+      expect([text(copy), document.activeElement]).toEqual(['Copy link', copy]);
       const status = el(box, '[role="status"]');
       expect(text(status)).toBe('');
       await click(box, 'Copy link');
@@ -2618,51 +2768,26 @@ describe('home.discover share dialog', () => {
       // why the event itself: a script focus brings back the old selection after it.
       input.dispatchEvent(new FocusEvent('focus'));
       expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
-      await keydown('Escape');
+      await escape(view.root);
       expect(dialog(view.root)).toBe(null);
       expect(document.activeElement).toBe(el(view.root, '[data-share-open]'));
       expect(host.writes().length).toBe(0);
     });
   });
 
-  it('Tab stays inside the dialog; Close and a click outside close it and return focus to Share', async () => {
+  it('Close and a click outside close the dialog and return focus to Share; a click inside keeps it', async () => {
     await withShare({ writeText: async () => {} }, async (view) => {
       await press(view.root, 'Share');
-      const box = el(view.root, '[role="dialog"]');
-      const close = el(box, 'button[aria-label="Close"]');
-      const copy = /** @type {HTMLButtonElement} */ (button(box, 'Copy link'));
-      await keydown('Tab');
-      expect(document.activeElement).toBe(close);
-      await keydown('Tab', true);
-      expect(document.activeElement).toBe(copy);
-      close.click(); await settle();
+      el(view.root, 'dialog.disc-share-dialog button[aria-label="Close"]').click(); await settle();
       expect(dialog(view.root)).toBe(null);
       expect(document.activeElement).toBe(el(view.root, '[data-share-open]'));
       await press(view.root, 'Share');
-      // A click inside keeps it open; a click on the backdrop closes it.
-      el(view.root, '[role="dialog"] p').click(); await settle();
+      el(view.root, 'dialog.disc-share-dialog p').click(); await settle();
       expect(dialog(view.root)).toBeTruthy();
-      el(view.root, '.peerd-modal-backdrop').click(); await settle();
-      expect(dialog(view.root)).toBe(null);
-      expect(document.activeElement).toBe(el(view.root, '[data-share-open]'));
-    });
-  });
-
-  it('a click on the dialog text keeps focus in the dialog, so Tab stays inside and Escape still closes it', async () => {
-    await withShare({ writeText: async () => {} }, async (view) => {
-      await press(view.root, 'Share');
-      const box = el(view.root, '[role="dialog"]');
-      // A real click on text focuses the nearest box that takes focus. A
-      // synthetic click moves no focus, so the case focuses the dialog itself.
-      box.focus();
-      expect(document.activeElement).toBe(box);
-      await keydown('Tab');
-      expect(document.activeElement).toBe(el(box, 'button[aria-label="Close"]'));
-      box.focus();
-      await keydown('Tab', true);
-      expect(document.activeElement).toBe(button(box, 'Copy link'));
-      box.focus();
-      await keydown('Escape');
+      // A press and a release outside the box are a click on the backdrop.
+      const box = el(view.root, 'dialog.disc-share-dialog');
+      for (const type of ['mousedown', 'click']) box.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: -5, clientY: -5 }));
+      await settle();
       expect(dialog(view.root)).toBe(null);
       expect(document.activeElement).toBe(el(view.root, '[data-share-open]'));
     });
@@ -2671,7 +2796,8 @@ describe('home.discover share dialog', () => {
   it('a saved maker is named, and an app with no share link has no Share', async () => {
     await withShare({ writeText: async () => {} }, async (view) => {
       await press(view.root, 'Share');
-      expect(text(el(view.root, '[role="dialog"]'))).toContain('If Ana updates the app later, your friend gets the version you shared.');
+      expect(text(el(view.root, 'dialog.disc-share-dialog'))).toContain('If Ana updates the app later, your friend gets the version you shared.');
+      expect(text(el(view.root, '.disc-share-app p'))).toBe('Original by Ana');
     }, { contacts: [{ did: ANA, name: 'Ana', saved: true }] });
     await withShare({ writeText: async () => {} }, async (view) => {
       expect(view.root.querySelector('[data-share-open]')).toBe(null);
@@ -2700,13 +2826,13 @@ describe('home.discover share dialog', () => {
       await withShare(clipboard, async (view) => {
         await press(view.root, 'Share');
         await click(view.root, 'Copy link');
-        const box = el(view.root, '[role="dialog"]');
-        expect(text(el(box, '[role="status"]'))).toBe('peerd could not copy the link. Select it and copy it yourself.');
+        const box = el(view.root, 'dialog.disc-share-dialog');
+        expect(text(el(box, '[role="status"]'))).toBe('Peerd could not copy the link. Select it and copy it yourself.');
         expect(text(view.root).includes('Link copied.')).toBe(false);
         expect(text(view.root).includes('permission denied raw error')).toBe(false);
         expect(button(box, 'Copy link')?.disabled).toBe(false);
         // The note under Technical details is for its own Copy buttons.
-        await keydown('Escape');
+        await escape(view.root);
         await click(view.root, 'Technical details');
         expect(text(view.root).includes('Could not copy.')).toBe(false);
       });
@@ -2726,12 +2852,12 @@ describe('home.discover share dialog', () => {
         const newer = { ...app, seq: 2, version_id: next, uri: `peerd://${ANA}/${next}` };
         host.state.heard = [newer];
         await focusPoll();
-        expect(/** @type {HTMLInputElement} */ (el(view.root, '[role="dialog"] input')).value).toBe(discoveryAddress(newer));
+        expect(/** @type {HTMLInputElement} */ (el(view.root, 'dialog.disc-share-dialog input')).value).toBe(discoveryAddress(newer));
         release.resolve(undefined); await settle();
-        expect(text(el(view.root, '[role="dialog"] [role="status"]'))).toBe('');
+        expect(text(el(view.root, 'dialog.disc-share-dialog [role="status"]'))).toBe('');
         await click(view.root, 'Copy link');
         expect(writes).toEqual([discoveryAddress(app), discoveryAddress(newer)]);
-        expect(text(el(view.root, '[role="dialog"] [role="status"]'))).toBe('Link copied.');
+        expect(text(el(view.root, 'dialog.disc-share-dialog [role="status"]'))).toBe('Link copied.');
       } finally { release.resolve(undefined); }
     });
   });
@@ -2748,12 +2874,13 @@ describe('home.discover share dialog', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       await press(view.root, 'Share');
-      const box = el(view.root, '[role="dialog"]');
-      expect(text(el(box, 'h2'))).toBe('Share Linked app');
+      const box = el(view.root, 'dialog.disc-share-dialog');
+      // No heard card says if it is an original or a version, so the byline says only who made it.
+      expect([text(el(box, 'h2')), text(el(box, '.disc-share-app'))]).toEqual(['Share link', 'LLinked appBy Ana']);
       expect(/** @type {HTMLInputElement} */ (el(box, 'input')).value).toBe(address);
       await click(box, 'Copy link');
       expect(writes).toEqual([address]);
@@ -2763,102 +2890,6 @@ describe('home.discover share dialog', () => {
       if (original) Object.defineProperty(navigator, 'clipboard', original);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
-  });
-});
-
-describe('home.discover suggestions', () => {
-  it('Surprise me waits for the Library, opens an app page, and sends only reads', async () => {
-    const library = deferred();
-    let gate = true;
-    const host = fakeHost({
-      heard: [
-        card('installed', 'Installed', CARL),
-        card('bad', 'Unsupported', CARL, { runtimeCompatibility: { status: 'unsupported', message: 'Not supported' } }),
-        card('first', 'First', ANA),
-        card('second', 'Second', BOB),
-      ],
-      library: [local('local-installed', card('installed', 'Installed', CARL))],
-    }, { 'apps/list': () => gate ? library.promise : (host.state.libraryFails ? { ok: false } : { ok: true, apps: host.state.library }) });
-    const view = mount({ send: host.send });
-    try {
-      await settle();
-      expect(button(view.root, 'Surprise me')?.disabled).toBe(true);
-      expect(text(/** @type {Element} */ (libraryLine(view.root)))).toBe('Checking your Library…');
-      gate = false;
-      library.resolve({ ok: true, apps: host.state.library }); await settle();
-      expect(button(view.root, 'Surprise me')?.disabled).toBe(false);
-      expect(libraryLine(view.root)).toBe(null);
-      /** @type {string[]} */ const seen = [];
-      for (let round = 0; round < 3; round++) {
-        await click(view.root, 'Surprise me');
-        expect(document.activeElement).toBe(view.root.querySelector('.disc-back'));
-        seen.push(text(el(view.root, '.disc-app-title')));
-        await click(view.root, 'Discover');
-      }
-      expect(seen.slice(0, 2).sort()).toEqual(['First', 'Second']);
-      expect(['First', 'Second']).toContain(seen[2]);
-      // Nothing to pick on the Comes with peerd pill: the button stays on, as drawn, and says why no page opened.
-      await click(view.root, 'Comes with peerd');
-      expect(button(view.root, 'Surprise me')?.disabled).toBe(false);
-      await click(view.root, 'Surprise me');
-      expect(view.root.querySelector('.disc-back')).toBe(null);
-      const note = el(view.root, '.disc-footnote[aria-live="polite"]');
-      expect([note.getAttribute('role'), text(note)]).toEqual(['status', NO_SUGGESTION]);
-      await click(view.root, 'All');
-      expect(text(view.root).includes(NO_SUGGESTION)).toBe(false);
-      host.state.libraryFails = true;
-      el(view.root, 'button.disc-refresh').click(); await settle();
-      expect(button(view.root, 'Surprise me')?.disabled).toBe(true);
-      expect(text(/** @type {Element} */ (libraryLine(view.root))))
-        .toBe('peerd could not refresh your Library. Surprise me stays off until peerd can read it. Try again in a moment.');
-      expect(host.writes().length).toBe(0);
-    } finally { library.resolve({ ok: false }); view.close(); }
-  });
-
-  it('Surprise me with every app installed says why no page opened, until the filters or the page change', async () => {
-    const app = card('a', 'App A', ANA);
-    const host = fakeHost({ heard: [app], library: [local('local-a', app)] });
-    const view = mount({ send: host.send });
-    try {
-      await settle();
-      // No filter and no search: the line names the Library, never the filters.
-      await click(view.root, 'Surprise me');
-      expect(view.root.querySelector('.disc-back')).toBe(null);
-      const note = el(view.root, '.disc-footnote[aria-live="polite"]');
-      expect([note.getAttribute('role'), text(note)]).toEqual(['status', ALL_IN_LIBRARY]);
-      search(view.root, 'app');
-      expect(view.root.querySelector('.disc-footnote[aria-live="polite"]')).toBe(null);
-      await click(view.root, 'Surprise me');
-      expect(text(el(view.root, '.disc-footnote[aria-live="polite"]'))).toBe(NO_SUGGESTION);
-      // A page visit clears it too.
-      await openTile(view.root, 'a');
-      await click(view.root, 'Discover');
-      expect(text(view.root).includes(NO_SUGGESTION)).toBe(false);
-      await click(view.root, 'From people you know');
-      search(view.root, '');
-      await click(view.root, 'Surprise me');
-      expect(text(el(view.root, '.disc-footnote[aria-live="polite"]'))).toBe(NO_SUGGESTION);
-      // And so does Show all apps.
-      await click(view.root, 'Show all apps');
-      expect(text(view.root).includes(NO_SUGGESTION)).toBe(false);
-      expect(host.writes().length).toBe(0);
-    } finally { view.close(); }
-  });
-
-  it('Surprise me with no filter claims only what is true when an app it skips is not in the Library', async () => {
-    const installed = card('a', 'App A', ANA);
-    const host = fakeHost({
-      heard: [installed, card('cant', 'Cant run', BOB, { runtimeCompatibility: { status: 'unsupported', message: 'Not supported' } })],
-      library: [local('local-a', installed)],
-    });
-    const view = mount({ send: host.send });
-    try {
-      await settle();
-      await click(view.root, 'Surprise me');
-      expect(view.root.querySelector('.disc-back')).toBe(null);
-      expect(text(el(view.root, '.disc-footnote[aria-live="polite"]'))).toBe('No new suggestions.');
-      expect(host.writes().length).toBe(0);
-    } finally { view.close(); }
   });
 });
 
@@ -2882,7 +2913,7 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       expect(document.activeElement).toBe(view.root.querySelector('.disc-start-form input'));
       enterLink(view.root, `${address}/index.html`);
       await click(view.root, 'Check link');
@@ -2902,7 +2933,7 @@ describe('home.discover share link', () => {
 
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toBe('peerd could not check this app. The link may be wrong, or the people who have it may be offline. Check the link, then try again.');
+      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toBe('Peerd could not check this app. The link may be wrong, or the people who have it may be offline. Check the link, then try again.');
       expect(view.root.querySelector('.disc-back')).toBe(null);
 
       await click(view.root, 'Check link');
@@ -2913,7 +2944,7 @@ describe('home.discover share link', () => {
       const details = text(el(view.root, 'dl.disc-facts'));
       for (const part of [target.publisher, target.hash, '3 bytes']) expect(details).toContain(part);
 
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       expect(host.count('dweb/base/install-address')).toBe(1);
       expect(sessionStorage.getItem(KEY)).toBe(null);
       expect(host.count('apps/open')).toBe(0);
@@ -2922,10 +2953,10 @@ describe('home.discover share link', () => {
 
       await click(view.root, 'Discover');
       expect(view.root.querySelector('.disc-start-form')).toBe(null);
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
       expect(host.count('dweb/base/install-address')).toBe(1);
     } finally { late.resolve({ ok: false }); view.close(); sessionStorage.removeItem(KEY); }
@@ -2943,14 +2974,14 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toBe('peerd could not check this app. This browser cannot run it.');
+      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toBe('Peerd could not check this app. This browser cannot run it.');
       expect(text(view.root).includes('Unsupported App runtime target')).toBe(false);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install Signed app.');
+      await click(view.root, 'Add to Library');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install Signed app.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('This browser cannot run it. Technical details says why.');
       expect(text(panel(view.root)).includes('do not match')).toBe(false);
       await click(view.root, 'Technical details');
@@ -2964,13 +2995,13 @@ describe('home.discover share link', () => {
     const original = Storage.prototype.setItem;
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       Storage.prototype.setItem = () => { throw new Error('quota exceeded'); };
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       Storage.prototype.setItem = original;
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install Signed app.');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install Signed app.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('Reload the page, then try again.');
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address']);
     } finally { Storage.prototype.setItem = original; view.close(); sessionStorage.removeItem(KEY); }
@@ -2997,22 +3028,22 @@ describe('home.discover share link', () => {
       let view = mount({ send: host.send, effects });
       try {
         await settle();
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
-        await click(view.root, 'Install and share');
+        await click(view.root, 'Add to Library');
         expect(keptBeforeSend).toEqual([address]);
         expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         view.close();
         view = mount({ send: host.send, effects }, { keepReceipt: true });
         await settle();
         expect(view.root.querySelector('.disc-back')).toBeTruthy();
         expect(text(el(view.root, '.disc-app-title'))).toBe('Unnamed app');
         expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         await click(view.root, 'Check again');
-        expect(text(panel(view.root))).toContain('peerd still cannot tell if the install finished.');
+        expect(text(panel(view.root))).toContain('Peerd still cannot tell if the install finished.');
         expect(sessionStorage.getItem(KEY)).toBe(address);
         await click(view.root, 'Discover');
         expect(/** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input')).disabled).toBe(true);
@@ -3023,7 +3054,7 @@ describe('home.discover share link', () => {
         expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
         // Check again confirms the install the user started, so the line says so and names it.
         expect(text(el(view.root, '.disc-panel .disc-installed')))
-          .toBe('Installed. Unnamed app is now in your Library. Other people can get it from you while your peer network is on.');
+          .toBe('Added. Unnamed app is now in your Library.');
         expect(host.count('dweb/base/install-address')).toBe(1);
       } finally { view.close(); sessionStorage.removeItem(KEY); }
     });
@@ -3038,7 +3069,7 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       await openTile(view.root, 'peer');
@@ -3063,11 +3094,11 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install Signed app.');
+      await click(view.root, 'Add to Library');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install Signed app.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('The person who shares it may have gone offline. Try again in a moment.');
       expect(text(view.root).includes('raw host install text')).toBe(false);
       expect(text(el(view.root, '.disc-app-title'))).toBe('Signed app');
@@ -3079,7 +3110,7 @@ describe('home.discover share link', () => {
     } finally { view.close(); sessionStorage.removeItem(KEY); }
   });
 
-  it('a share-link install moves focus to the installed line, never to Open, and offers Go to Library', async () => {
+  it('a share-link install moves focus to the installed line, never to Open, and offers Show in Library', async () => {
     const host = fakeHost({ heard: [peerApp] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary }),
       'dweb/base/install-address': () => ({ ok: true, app: { id: 'app-link' } }),
@@ -3088,29 +3119,29 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send, onLibrary: () => { library++; } });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       // The page opens after peerd checked every file, so What to know says so.
-      expect(text(el(view.root, '.disc-safety-text'))).toBe(`Made by ${shortKey(ANA)}. peerd checked that this is exactly the app its maker shared. Nobody reviewed it for safety.`);
-      expect(text(el(view.root, '.disc-panel-cta .disc-footnote'))).toBe('Sharing means other people can get this app from you while your peer network is on.');
-      await press(view.root, 'Install and share');
+      expect(text(el(view.root, '.disc-safety-text'))).toBe(`Made by ${shortKey(ANA)}. Peerd checked that this is exactly the app its maker shared. Nobody reviewed it for safety.`);
+      expect(text(el(view.root, '.disc-panel-cta .disc-footnote'))).toBe('1 KB. People can get a copy from you after you add this app.');
+      await press(view.root, 'Add to Library');
       expect(document.activeElement).toBe(view.root.querySelector('.disc-panel .disc-installed'));
       expect(text(el(view.root, '.disc-panel .disc-installed')))
-        .toBe('Installed. Signed app is now in your Library. Other people can get it from you while your peer network is on.');
+        .toBe('Added. Signed app is now in your Library.');
       expect(text(el(view.root, '.disc-app-size'))).toBe('In your Library');
-      expect([...el(view.root, '.disc-panel-actions').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Go to Library']);
+      expect([...el(view.root, '.disc-panel-actions').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Open', 'Show in Library']);
       // Open runs the app in its own tab, so it carries that icon, as on the app page.
       expect(button(panel(view.root), 'Open')?.querySelector('svg use')?.getAttribute('href')).toBe('#ic-ext');
-      await click(view.root, 'Go to Library');
+      await click(view.root, 'Show in Library');
       expect(library).toBe(1);
       expect(host.count('apps/open')).toBe(0);
       // A new check of the same link says where the app is, not that this check installed it.
       host.state.library = [{ id: 'app-link', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
       await click(view.root, 'Discover');
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       await click(view.root, 'Check link');
-      expect(text(el(view.root, '.disc-panel .disc-installed'))).toBe('In your Library. Other people can get it from you while your peer network is on.');
+      expect(text(el(view.root, '.disc-panel .disc-installed'))).toBe('In your Library');
       expect(host.count('dweb/base/install-address')).toBe(1);
     } finally { view.close(); sessionStorage.removeItem(KEY); }
   });
@@ -3126,7 +3157,7 @@ describe('home.discover share link', () => {
     const shareError = () => text(el(view.root, '.disc-start-row.is-open [role="alert"]'));
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       // peerd knows the block, so it sends no check: the host would refuse their files.
@@ -3139,8 +3170,8 @@ describe('home.discover share link', () => {
       expect(shareError()).toBe(BLOCKED_LINK);
       // Blocked after the check: the install fails, and says why.
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
-      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install Signed app.');
+      await click(view.root, 'Add to Library');
+      expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install Signed app.');
       expect(text(el(view.root, '.disc-panel .disc-hint'))).toBe('You blocked the maker of this app. To install it, unblock them in Contacts.');
       expect(button(panel(view.root), 'Try again')).toBe(undefined);
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address', 'dweb/base/inspect-address', 'dweb/base/install-address']);
@@ -3157,19 +3188,19 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Open');
       expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe(OPEN_FAILED);
       expect(el(view.root, '.disc-panel [role="alert"]').classList.contains('error')).toBe(true);
       // An admitted failure or a lost reply can leave the App open.
       for (const expectedCount of [2, 3]) {
         await click(view.root, 'Open');
-        expect(text(panel(view.root))).toContain('peerd is not sure the app opened. Check your tabs.');
+        expect(text(panel(view.root))).toContain('Peerd is not sure the app opened. Check your tabs.');
         expect(panel(view.root).querySelector('.error')).toBe(null);
-        expect([...panel(view.root).querySelectorAll('[role="status"]')].some(node => text(node) === 'peerd is not sure the app opened. Check your tabs.')).toBe(true);
+        expect([...panel(view.root).querySelectorAll('[role="status"]')].some(node => text(node) === 'Peerd is not sure the app opened. Check your tabs.')).toBe(true);
         expect(host.count('apps/open')).toBe(expectedCount);
       }
     } finally { view.close(); sessionStorage.removeItem(KEY); }
@@ -3187,10 +3218,10 @@ describe('home.discover share link', () => {
       let view = mount({ send: host.send, effects });
       try {
         await settle();
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
-        await click(view.root, 'Install and share');
+        await click(view.root, 'Add to Library');
         expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(KEEPS_GOING);
         view.close();
         view = mount({ send: host.send, effects }, { keepReceipt: true });
@@ -3202,15 +3233,15 @@ describe('home.discover share link', () => {
         expect(sessionStorage.getItem(KEY)).toBe(null);
         expect(text(view.root).includes(UNKNOWN_INSTALL)).toBe(false);
         if (outcome === 'installed') {
-          expect(text(panel(view.root))).toContain('Installed. Unnamed app is now in your Library.');
+          expect(text(panel(view.root))).toContain('Added. Unnamed app is now in your Library.');
           await click(view.root, 'Open');
           expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId: 'app-link' });
         } else {
-          expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('peerd could not install Unnamed app.');
+          expect(text(el(view.root, '.disc-panel [role="alert"]'))).toBe('Peerd could not install Unnamed app.');
           await click(view.root, 'Try again');
           expect(host.count('dweb/base/install-address')).toBe(2);
           await click(view.root, 'Discover');
-          await click(view.root, 'Paste link');
+          await click(view.root, 'Open a shared link');
           expect(/** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input')).disabled).toBe(false);
         }
         expect(host.count('dweb/base/inspect-address')).toBe(1);
@@ -3228,10 +3259,10 @@ describe('home.discover share link', () => {
     const status = () => text(el(view.root, '.disc-start-row.is-open [role="status"]'));
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       expect(status()).toBe(KEEPS_GOING);
       install.resolve({ ok: false, outcomeKnown: false }); await settle();
@@ -3262,15 +3293,15 @@ describe('home.discover share link', () => {
         await settle();
         await openTile(view.root, 'same');
         // The heard page as drawn before the share-link install.
-        const stale = /** @type {HTMLButtonElement} */ (button(view.root, 'Install and share'));
+        const stale = /** @type {HTMLButtonElement} */ (button(view.root, 'Add to Library'));
         expect(stale.disabled).toBe(false);
         await click(view.root, 'Discover');
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
-        await click(view.root, 'Install and share');
+        await click(view.root, 'Add to Library');
         await click(view.root, 'Discover');
-        expect(tileAction(view.root, 'same')).toBe('Installing…');
+        expect(tileAction(view.root, 'same')).toBe('Adding…');
         await openTile(view.root, 'same');
         expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(KEEPS_GOING);
         expect(panel(view.root).querySelector('button')).toBe(null);
@@ -3284,7 +3315,7 @@ describe('home.discover share link', () => {
           expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(UNKNOWN_INSTALL);
           await click(view.root, 'Check again');
           expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(UNKNOWN_INSTALL);
-          expect(button(view.root, 'Install and share')).toBe(undefined);
+          expect(button(view.root, 'Add to Library')).toBe(undefined);
           // The share-link Check again finds the exact receipt.
           await earlyRead();
           await click(view.root, 'Discover');
@@ -3295,7 +3326,7 @@ describe('home.discover share link', () => {
         }
         // The early read has not landed, and the heard page shows the app at once.
         expect(text(el(view.root, '.disc-panel .disc-installed')))
-          .toBe('In your Library. Other people can get it from you while your peer network is on.');
+          .toBe('In your Library');
         expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
         stale.click(); await settle();
         // It lands with the Library as it was. A fresh read follows it, so
@@ -3303,7 +3334,7 @@ describe('home.discover share link', () => {
         early.resolve({ ok: true, apps: [] }); await settle();
         await click(view.root, 'Discover');
         // Back from a link page with no receipt left closes the share row.
-        if (outcome === 'unknown') await click(view.root, 'Paste link');
+        if (outcome === 'unknown') await click(view.root, 'Open a shared link');
         enterLink(view.root, '');
         expect(tileAction(view.root, 'same')).toBe('Open');
         expect(host.count('dweb/base/install')).toBe(0);
@@ -3334,27 +3365,27 @@ describe('home.discover share link', () => {
         'apps/open': () => ({ ok: true }),
       });
       const view = mount({ send: host.send });
-      const IN_LIBRARY = 'In your Library. Other people can get it from you while your peer network is on.';
+      const IN_LIBRARY = 'In your Library';
       const installed = () => text(el(view.root, '.disc-panel .disc-installed'));
       try {
         await settle();
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
         // The share-link page as drawn before the heard effect.
-        const stale = /** @type {HTMLButtonElement} */ (button(view.root, 'Install and share'));
+        const stale = /** @type {HTMLButtonElement} */ (button(view.root, 'Add to Library'));
         expect(stale.disabled).toBe(false);
         await click(view.root, 'Discover');
         await openTile(view.root, 'same');
-        await click(view.root, update ? 'Update' : 'Install and share');
+        await click(view.root, update ? 'Update' : 'Add to Library');
         if (unknown) { reply.resolve({ ok: false, outcomeKnown: false }); await settle(); }
         await click(view.root, 'Discover');
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         await click(view.root, 'Check link');
-        const message = unknown ? `peerd is not sure the ${update ? 'update' : 'install'} finished. It may still finish by itself.`
-          : `You can leave this page. The ${update ? 'update' : 'install'} keeps going.`;
+        const message = unknown ? `Peerd is not sure the ${update ? 'update' : 'install'} finished. It may still finish by itself.`
+          : update ? 'You can leave this page. The update keeps going.' : KEEPS_GOING;
         expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(message);
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         stale.click(); await settle();
         if (unknown) {
           // Check again reads the Library again. It does not hold this version yet.
@@ -3362,7 +3393,7 @@ describe('home.discover share link', () => {
           await click(view.root, 'Check again');
           expect(host.count('apps/list')).toBeGreaterThan(reads);
           expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)'))).toBe(message);
-          expect(button(view.root, 'Install and share')).toBe(undefined);
+          expect(button(view.root, 'Add to Library')).toBe(undefined);
         }
         expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address', type, 'dweb/base/inspect-address']);
         if (unknown) {
@@ -3374,13 +3405,13 @@ describe('home.discover share link', () => {
           reply.resolve(update ? { ok: true } : { ok: true, app: { id: appId } }); await settle();
           // No Library read shows it yet. The receipt of the effect says it is there.
           expect(installed()).toBe(IN_LIBRARY);
-          expect(button(view.root, 'Install and share')).toBe(undefined);
+          expect(button(view.root, 'Add to Library')).toBe(undefined);
           hold = false;
           host.state.library = [local(appId, same)];
           read.resolve({ ok: true, apps: host.state.library }); await settle();
         }
         expect(installed()).toBe(IN_LIBRARY);
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         await click(view.root, 'Open');
         expect(host.writes().slice(3)).toEqual([{ type: 'apps/open', appId }]);
       } finally { reply.resolve({ ok: false }); read.resolve({ ok: false }); view.close(); sessionStorage.removeItem(KEY); }
@@ -3401,35 +3432,35 @@ describe('home.discover share link', () => {
       try {
         await settle();
         await openTile(view.root, 'same');
-        await click(view.root, action === 'update' ? 'Update' : 'Install and share');
+        await click(view.root, action === 'update' ? 'Update' : 'Add to Library');
         view.close();
         host.state.heard = [];
         view = mount({ send: host.send, effects });
         await settle();
-        await click(view.root, 'Paste link');
+        await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
-        expect(text(panel(view.root))).toContain(`You can leave this page. The ${action} keeps going.`);
+        expect(text(panel(view.root))).toContain(action === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING);
         // The step that runs says the same word as the line.
-        expect(text(el(panel(view.root), '.disc-step.is-working .disc-step-title'))).toBe(action === 'update' ? 'Update' : 'Install');
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(text(el(panel(view.root), '.disc-step.is-working .disc-step-title'))).toBe(action === 'update' ? 'Update' : 'Add');
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         // A failed heard read must not release the shared target either.
         host.state.heardFails = true;
         await focusPoll();
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         reply.resolve(action === 'update' ? { ok: true } : { ok: true, app: { id: appId } });
         await settle();
         // The closed view's read is ignored. The receipt still prevents a
         // second install before this mounted view reads the Library again.
-        expect(text(panel(view.root))).toContain('In your Library.');
-        expect(button(view.root, 'Install and share')).toBe(undefined);
+        expect(text(panel(view.root))).toContain('In your Library');
+        expect(button(view.root, 'Add to Library')).toBe(undefined);
         await click(view.root, 'Open');
         expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId });
         expect(host.count('dweb/base/install-address')).toBe(0);
         host.state.library = [local(appId, same)];
         await focusPoll();
         expect(effects.committed.size).toBe(0);
-        expect(text(panel(view.root))).toContain('In your Library.');
+        expect(text(panel(view.root))).toContain('In your Library');
       } finally { reply.resolve({ ok: false }); view.close(); sessionStorage.removeItem(KEY); }
     });
   }
@@ -3449,18 +3480,18 @@ describe('home.discover share link', () => {
     try {
       await settle();
       await openTile(view.root, 'same');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       expect(button(view.root, 'Try again')).toBeTruthy();
       // The same version then arrives from its share link.
       await click(view.root, 'Discover');
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       await click(view.root, 'Discover');
       expect(tileAction(view.root, 'same')).toBe('Open');
       await openTile(view.root, 'same');
-      expect(text(el(view.root, '.disc-panel .disc-installed'))).toContain('In your Library.');
+      expect(text(el(view.root, '.disc-panel .disc-installed'))).toContain('In your Library');
       expect(view.root.querySelector('.disc-panel [role="alert"]')).toBe(null);
       expect(button(view.root, 'Try again')).toBe(undefined);
       await click(view.root, 'Open');
@@ -3468,20 +3499,20 @@ describe('home.discover share link', () => {
     } finally { view.close(); sessionStorage.removeItem(KEY); }
   });
 
-  it('Check link says it is checking while the app downloads; Cancel and Escape close the row and return focus to Paste link', async () => {
+  it('Check link says it is checking while the app downloads; Cancel and Escape close the row and return focus to Open a shared link', async () => {
     const slow = deferred();
     const host = fakeHost({ heard: [peerApp] }, { 'dweb/base/inspect-address': () => slow.promise });
     const view = mount({ send: host.send });
     const status = () => view.root.querySelector('.disc-start-row.is-open [role="status"]');
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       const idleStatus = el(view.root, '.disc-start-row.is-open [role="status"]');
       expect(idleStatus.textContent).toBe('');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
       expect(status()).toBe(idleStatus);
-      expect(text(idleStatus)).toBe('Checking the link. peerd downloads the app and checks every file…');
+      expect(text(idleStatus)).toBe('Checking the link. Peerd downloads the app and checks every file…');
       // Cancel while the check runs: the row closes, and the late result opens nothing.
       await press(view.root, 'Cancel');
       expect(view.root.querySelector('.disc-start-form')).toBe(null);
@@ -3489,7 +3520,7 @@ describe('home.discover share link', () => {
       slow.resolve({ ok: true, summary }); await settle();
       expect(view.root.querySelector('.disc-back')).toBe(null);
       // Escape in the link input closes the row too, and keeps the typed link.
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input'));
       expect(input.value).toBe(address);
       expect(status()?.textContent).toBe('');
@@ -3508,16 +3539,16 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      expect(button(view.root, 'Install and share')?.disabled).toBe(false);
+      expect(button(view.root, 'Add to Library')?.disabled).toBe(false);
       // Another tab installs this version. No heard card names it.
       host.state.library = [{ id: 'app-other', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
       await focusPoll();
       expect(text(el(view.root, '.disc-panel .disc-installed')))
-        .toBe('In your Library. Other people can get it from you while your peer network is on.');
-      expect(button(view.root, 'Install and share')).toBe(undefined);
+        .toBe('In your Library');
+      expect(button(view.root, 'Add to Library')).toBe(undefined);
       await click(view.root, 'Open');
       expect(host.writes()).toEqual([{ type: 'dweb/base/inspect-address', address }, { type: 'apps/open', appId: 'app-other' }]);
     } finally { view.close(); sessionStorage.removeItem(KEY); }
@@ -3525,7 +3556,7 @@ describe('home.discover share link', () => {
 
   it('borrows a name and description only from the card its own publisher signed', async () => {
     const forged = card('forged', 'peerd Wallet (official)', BOB, {
-      version_id: target.hash, uri: target.uri, description: 'Reviewed and approved by the peerd team.',
+      version_id: target.hash, uri: target.uri, description: 'Reviewed and approved by the Peerd team.',
     });
     const signed = card('signed', 'Signed card name', ANA, { version_id: target.hash, description: 'From the maker.' });
     const host = fakeHost({ heard: [forged], contacts: [{ did: ANA, name: 'Ana', saved: true }] }, {
@@ -3534,10 +3565,10 @@ describe('home.discover share link', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await click(view.root, 'Check link');
-      expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by Ana, someone you know');
+      expect(text(el(view.root, '.disc-app-maker'))).toBe('By Ana');
       expect(text(el(view.root, '.disc-app-title'))).toBe('Unnamed app');
       // No card its publisher signed: peerd does not know the description, so it claims none.
       expect(view.root.querySelector('.disc-app-desc')).toBe(null);
@@ -3576,7 +3607,7 @@ describe('home.discover share link', () => {
       document.dispatchEvent(new Event('visibilitychange'));
       await settle();
       expect(host.calls.length).toBe(before);
-      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(3);
+      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(2);
     } finally { view.close(); }
 
     const inspect = deferred();
@@ -3584,7 +3615,7 @@ describe('home.discover share link', () => {
     const linkView = mount({ send: linkHost.send });
     try {
       await settle();
-      await click(linkView.root, 'Paste link');
+      await click(linkView.root, 'Open a shared link');
       enterLink(linkView.root, address);
       await click(linkView.root, 'Check link');
       linkView.set({ enabled: false });
@@ -3613,7 +3644,7 @@ describe('home.discover makers', () => {
       expect(text(view.root).includes('Bob the Builder')).toBe(false);
       expect(text(view.root).includes('Twin')).toBe(false);
       await openTile(view.root, 'b');
-      expect(text(el(view.root, '.disc-app-maker'))).toBe(`Made by ${shortKey(BOB)}`);
+      expect(text(el(view.root, '.disc-app-maker'))).toBe(`By ${shortKey(BOB)}`);
       expect(el(view.root, '.disc-app-maker .type-code')).toBeTruthy();
     } finally { view.close(); }
   });
@@ -3632,7 +3663,7 @@ describe('home.discover makers', () => {
       expect(text(el(view.root, '[data-key="b"] .disc-tile-meta bdi.type-code'))).toBe(shortKey(BOB));
       await openTile(view.root, 'a');
       expect(text(el(view.root, '.disc-app-maker bdi'))).toBe(rtl);
-      await click(view.root, `Made by ${rtl}, someone you know`);
+      await click(view.root, `By ${rtl}`);
       expect(text(el(view.root, '.disc-section--tight .type-label-strong bdi'))).toBe(rtl);
       // The page names the maker, so its rows say only the size.
       expect(text(el(view.root, 'li.disc-app-row .type-small'))).toBe('48 KB');
@@ -3650,7 +3681,7 @@ describe('home.discover makers', () => {
       await settle();
       const contactsBefore = host.count('contacts/list');
       await openTile(view.root, 'a1');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(host.count('contacts/list')).toBe(contactsBefore + 1);
       expect(document.activeElement).toBe(view.root.querySelector('.disc-back'));
       expect(text(el(view.root, '.disc-person-head h2'))).toBe('Ana');
@@ -3660,7 +3691,7 @@ describe('home.discover makers', () => {
       expect([...view.root.querySelectorAll('li.disc-app-row')].map(row => row.getAttribute('data-key')).sort()).toEqual(['a1', 'a2']);
       await click(view.root, 'Technical details');
       expect(facts(view.root)).toEqual([['Made by', `${ANA}Copy`]]);
-      expect(tileAction(view.root, 'a2')).toBe('Look at it');
+      expect(tileAction(view.root, 'a2')).toBe('See app');
       el(view.root, '[data-key="a2"] .disc-tile-action').click(); await settle();
       expect(text(el(view.root, '.disc-app-title'))).toBe('Budget board');
 
@@ -3686,21 +3717,22 @@ describe('home.discover makers', () => {
       } }),
     });
     const view = mount({ send: host.send });
-    const NOT_IN_LIBRARY = 'You made this app. It is not in your Library now. When you install it, peerd checks that every file is exactly what you shared.';
+    const NOT_IN_LIBRARY = 'You made this app. It is not in your Library now. When you install it, Peerd checks that every file is exactly what you shared.';
     try {
       await settle();
       // The tile and the page never show the user their own key as a maker.
       expect(text(el(view.root, '[data-key="mine"] .disc-tile-meta'))).toBe('Made by you');
       await openTile(view.root, 'mine');
-      expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by you');
+      expect(text(el(view.root, '.disc-app-maker'))).toBe('By you');
       // Peers share it, and the Library no longer holds it: What to know says so, in the user's own words.
       expect(text(el(view.root, '.disc-safety-text'))).toBe(NOT_IN_LIBRARY);
       // Its share dialog speaks to its maker too.
       await click(view.root, 'Share');
-      expect(text(el(view.root, '.disc-share .disc-footnote')))
+      expect(text(el(view.root, '.disc-share-dialog .disc-share-note')))
         .toBe('The link points to this exact version. If you update the app later, your friend still gets the version you shared.');
-      el(view.root, '.disc-share-close').click(); await settle();
-      await click(view.root, 'Made by you');
+      expect(text(el(view.root, '.disc-share-app p'))).toBe('Original by you');
+      el(view.root, '.disc-share-dialog .pd-dialog-close').click(); await settle();
+      await click(view.root, 'By you');
       expect(text(el(view.root, '.disc-person-id .type-small'))).toBe('This is you.');
       // The page names them in a word, and their key stays in Technical details.
       expect(text(el(view.root, '.disc-person-head h2'))).toBe('You');
@@ -3713,21 +3745,21 @@ describe('home.discover makers', () => {
       await click(view.root, 'My app');
       await click(view.root, 'Discover');
       await openTile(view.root, 'a');
-      await click(view.root, `Made by ${shortKey(ANA)}`);
+      await click(view.root, `By ${shortKey(ANA)}`);
       expect(text(el(view.root, '.disc-person-id .type-small'))).toBe('You have not saved a name for this maker.');
       // A share link to the user's own app: What to know says they made it.
       await click(view.root, 'Ana app');
       await click(view.root, 'Discover');
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, link);
       await click(view.root, 'Check link');
       expect(text(el(view.root, '.disc-app-title'))).toBe('Linked mine');
-      expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by you');
+      expect(text(el(view.root, '.disc-app-maker'))).toBe('By you');
       expect(text(el(view.root, '.disc-safety-text'))).toBe(NOT_IN_LIBRARY);
       // Peers stop sharing the user's apps: their own page says where they show up.
       host.state.heard = [];
       await focusPoll();
-      await click(view.root, 'Made by you');
+      await click(view.root, 'By you');
       expect(text(el(view.root, '.disc-section--tight p'))).toBe('Your apps show up here when the people you are connected to share them.');
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address']);
     } finally { view.close(); sessionStorage.removeItem(KEY); }
@@ -3742,7 +3774,7 @@ describe('home.discover makers', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await press(view.root, 'Made by Ana, someone you know');
+      await press(view.root, 'By Ana');
       const back = el(view.root, '.disc-back');
       expect(text(back).trim()).toBe('Expense splitter');
       expect(text(el(back, 'bdi'))).toBe('Expense splitter');
@@ -3753,10 +3785,10 @@ describe('home.discover makers', () => {
       await click(view.root, 'Discover');
       expect(document.activeElement).toBe(view.root.querySelector('[data-key="a"] .disc-tile-open'));
       // The share-link page works the same way.
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, link);
       await click(view.root, 'Check link');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await click(view.root, 'Linked app');
       expect(text(el(view.root, '.disc-app-title'))).toBe('Linked app');
       expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address']);
@@ -3772,7 +3804,7 @@ describe('home.discover makers', () => {
       // The card leaves the heard list; its page stays open.
       host.state.heard = [];
       await focusPoll();
-      await click(view.root, `Made by ${shortKey(ANA)}`);
+      await click(view.root, `By ${shortKey(ANA)}`);
       expect(text(el(view.root, '.disc-section--tight .type-label-strong'))).toBe(`Apps from ${shortKey(ANA)}`);
       expect(view.root.querySelector('ul.disc-app-list')).toBe(null);
       expect(text(el(view.root, '.disc-section--tight p'))).toBe(MAKER_EMPTY);
@@ -3791,7 +3823,7 @@ describe('home.discover makers', () => {
       await settle();
       const [first, second] = /** @type {string[]} */ (tileKeys(view.root));
       await openTile(view.root, first);
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(view.root.querySelectorAll('li.disc-app-row').length).toBe(96);
       await click(view.root, 'Show more');
       expect(view.root.querySelectorAll('li.disc-app-row').length).toBe(100);
@@ -3800,7 +3832,7 @@ describe('home.discover makers', () => {
       await click(view.root, `Ana app ${first.slice('ana-'.length)}`);
       await click(view.root, 'Discover');
       await openTile(view.root, second);
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(view.root.querySelectorAll('li.disc-app-row').length).toBe(96);
       expect(host.writes().length).toBe(0);
     } finally { view.close(); }
@@ -3835,7 +3867,7 @@ describe('home.discover makers', () => {
     try {
       await settle();
       await openTile(view.root, 'n');
-      await click(view.root, 'Install and share');
+      await click(view.root, 'Add to Library');
       expect(button(view.root, 'Try again')?.disabled).toBe(false);
       // The heard read fails while the network is offline, so the heard cards stay in memory.
       host.state.running = false;
@@ -3843,7 +3875,7 @@ describe('home.discover makers', () => {
       await focusPoll();
       expect(button(view.root, 'Try again')?.disabled).toBe(true);
       expect(text(panel(view.root))).toContain('New apps need the peer network.');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(rows()).toEqual(['a']);
       expect(text(el(view.root, '[data-key="a"] .disc-app-row-action'))).toBe('Open');
       el(view.root, '[data-key="a"] .disc-tile-action').click(); await settle();
@@ -3853,7 +3885,7 @@ describe('home.discover makers', () => {
       await click(view.root, 'Discover');
       view.set({ openKey: 'm' }); await settle();
       expect(text(el(view.root, '.disc-app-title'))).toBe('Other Ana app');
-      expect(button(view.root, 'Install and share')?.disabled).toBe(true);
+      expect(button(view.root, 'Add to Library')?.disabled).toBe(true);
       expect(text(panel(view.root))).toContain('New apps need the peer network.');
       // The other offline shape: the host answers with no heard cards. The Library still names the maker's apps.
       host.state.heardFails = false;
@@ -3861,7 +3893,7 @@ describe('home.discover makers', () => {
       await focusPoll();
       await click(view.root, 'Discover');
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(rows()).toEqual(['a']);
       expect(host.count('dweb/base/install')).toBe(1);
     } finally { view.close(); }
@@ -3874,7 +3906,7 @@ describe('home.discover makers', () => {
     // A Library app with a long name too, for the Your apps row.
     const host = fakeHost({ heard: [long, card('b', 'Chess clock', BOB)], contacts: [{ did: ANA, name: contact, saved: true }],
       library: [{ id: 'lib-long', name: 'C'.repeat(80) }] });
-    const links = ['/sidepanel/styles.css', '/options/options.css', '/home/home.css'].map(href => {
+    const links = ['/sidepanel/styles.css', '/options/options.css', '/home/home.css', '/home/discover.css'].map(href => {
       const link = document.createElement('link');
       link.rel = 'stylesheet'; link.href = href;
       return link;
@@ -3894,7 +3926,7 @@ describe('home.discover makers', () => {
       expect(fits()).toBe(true);
       await openTile(view.root, 'long');
       expect(fits()).toBe(true);
-      await click(view.root, `Made by ${contact}, someone you know`);
+      await click(view.root, `By ${contact}`);
       const row = el(view.root, '[data-key="long"]');
       const action = el(row, '.disc-app-row-action').getBoundingClientRect().left;
       for (const part of row.querySelectorAll('.disc-app-row-id > *')) expect(textRight(part) <= action).toBe(true);
@@ -3918,7 +3950,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       const kebab = el(view.root, '[data-maker-menu]');
       expect([kebab.getAttribute('aria-label'), kebab.getAttribute('aria-haspopup'), kebab.getAttribute('aria-expanded')])
         .toEqual(['More for Ana', 'menu', 'false']);
@@ -3954,20 +3986,20 @@ describe('home.discover block a maker', () => {
     } finally { view.close(); }
   });
 
-  it('your own maker page offers no Block, and neither does a page while peerd has not read your key', async () => {
+  it('your own maker page offers no Block, and neither does a page while Peerd has not read your key', async () => {
     const host = fakeHost({ heard: [card('mine', 'My app', SELF), card('a', 'Ana app', ANA)] });
     const view = mount({ send: host.send });
     try {
       await settle();
       await openTile(view.root, 'mine');
-      await click(view.root, 'Made by you');
+      await click(view.root, 'By you');
       await openMenu(view.root);
       expect(menuItems(view.root)).toEqual(['Add a name']);
       // Someone else's page in the same visit does offer it.
       await click(view.root, 'My app');
       await click(view.root, 'Discover');
       await openTile(view.root, 'a');
-      await click(view.root, `Made by ${shortKey(ANA)}`);
+      await click(view.root, `By ${shortKey(ANA)}`);
       await openMenu(view.root);
       expect(menuItems(view.root)).toEqual(['Add a name', `Block ${shortKey(ANA)}`]);
     } finally { view.close(); }
@@ -3977,7 +4009,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(coldView.root, 'a');
-      await click(coldView.root, `Made by ${shortKey(ANA)}`);
+      await click(coldView.root, `By ${shortKey(ANA)}`);
       await openMenu(coldView.root);
       expect(menuItems(coldView.root)).toEqual(['Add a name']);
       expect(cold.count('dweb/distributed/info')).toBe(0);
@@ -3991,32 +4023,28 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openConfirm();
-      const dialog = el(view.root, '.disc-block[role="dialog"]');
-      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      const dialog = /** @type {HTMLDialogElement} */ (el(view.root, 'dialog.disc-block-dialog'));
+      expect([dialog.open, dialog.matches(':modal')]).toEqual([true, true]);
       expect(text(el(dialog, `#${dialog.getAttribute('aria-labelledby')}`))).toBe('Block Ana?');
-      expect(text(el(dialog, `#${dialog.getAttribute('aria-describedby')}`))).toBe('Their apps leave Discover. peerd stops downloading their files '
-        + 'and disconnects from them. Apps you already installed stay in your Library.');
-      expect(text(dialog)).toContain('You can undo this in Contacts.');
+      expect([...dialog.querySelectorAll('.pd-dialog-body p')].map(text)).toEqual(['Their apps leave Discover. Peerd stops downloading their files '
+        + 'and disconnects from them. Apps you already installed stay in your Library.', 'You can undo this in Contacts.']);
       expect(view.root.querySelector('.disc-menu')).toBe(null);
-      expect([...dialog.querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Cancel', 'Block Ana']);
+      expect([...dialog.querySelectorAll('.pd-dialog-foot button')].map(node => text(node).trim())).toEqual(['Cancel', 'Block Ana']);
       expect(document.activeElement).toBe(el(dialog, '[data-block-cancel]'));
-      // Tab stays inside the dialog.
-      const confirm = el(dialog, '[data-block-confirm]');
-      confirm.focus();
-      keydown(confirm, 'Tab');
-      expect(document.activeElement).toBe(el(dialog, '[data-block-cancel]'));
-      keydown(el(dialog, '[data-block-cancel]'), 'Escape'); await settle();
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await settle();
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       expect(document.activeElement).toBe(el(view.root, '[data-maker-menu]'));
       await openConfirm();
       await click(view.root, 'Cancel');
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       expect(document.activeElement).toBe(el(view.root, '[data-maker-menu]'));
       await openConfirm();
-      el(view.root, '.disc-block-backdrop').click(); await settle();
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      const again = el(view.root, 'dialog.disc-block-dialog');
+      for (const type of ['mousedown', 'click']) again.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: -5, clientY: -5 }));
+      await settle();
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       expect(text(view.root)).toContain('Apps from Ana');
       expect(host.writes().length).toBe(0);
     } finally { view.close(); }
@@ -4032,12 +4060,12 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a2');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
       await pressOff(view.root, 'Block Ana');
       expect(host.writes()).toEqual([{ type: 'dweb/peer-block', did: ANA }]);
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       const line = el(view.root, '.disc-blocked');
       expect([text(line), line.getAttribute('role')]).toEqual(['Ana is blocked. You can undo this in Contacts.', 'status']);
       expect(document.activeElement).toBe(line);
@@ -4070,70 +4098,65 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
-      const dialog = el(view.root, '.disc-block');
+      const dialog = el(view.root, '.disc-block-dialog');
       await pressOff(view.root, 'Block Ana');
-      const alert = el(dialog, '[role="alert"]');
-      expect([text(alert), alert.classList.contains('error')]).toEqual(['peerd could not block Ana. Try again.', true]);
+      expect(text(el(dialog, '[role="alert"]'))).toBe('Peerd could not block Ana. Try again.');
       expect(document.activeElement).toBe(el(dialog, '[data-block-confirm]'));
       expect(text(view.root)).toContain('Apps from Ana');
       await pressOff(view.root, 'Block Ana');
       const status = el(dialog, 'p[role="status"]');
       // The fix is on screen: Check again reads the list here.
-      expect([text(status), status.classList.contains('error')]).toEqual(['peerd is not sure Ana is blocked. Check again before you try again.', false]);
+      expect(text(status)).toBe('Peerd is not sure Ana is blocked. Check again before you try again.');
       expect(dialog.querySelector('[role="alert"]')).toBe(null);
       expect(button(dialog, 'Block Ana')).toBe(undefined);
       expect(document.activeElement).toBe(el(dialog, '[data-block-check]'));
       // The list does not name the maker, so the block did not happen.
       await pressOff(view.root, 'Check again');
-      expect(text(el(dialog, '[role="alert"]'))).toBe('peerd could not block Ana. Try again.');
+      expect(text(el(dialog, '[role="alert"]'))).toBe('Peerd could not block Ana. Try again.');
       expect(document.activeElement).toBe(el(dialog, '[data-block-confirm]'));
       await pressOff(view.root, 'Block Ana');
       // A list read that fails decides nothing: the neutral line stays, and focus returns to Check again.
       listFails = true;
       await pressOff(view.root, 'Check again');
-      expect(text(el(dialog, 'p[role="status"]'))).toBe('peerd is not sure Ana is blocked. Check again before you try again.');
+      expect(text(el(dialog, 'p[role="status"]'))).toBe('Peerd is not sure Ana is blocked. Check again before you try again.');
       expect(document.activeElement).toBe(el(dialog, '[data-block-check]'));
       listFails = false;
       // This time the host stored it after all: the list is the receipt.
       host.state.blocked = [ANA];
       await click(view.root, 'Check again');
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       expect(text(el(view.root, '.disc-blocked'))).toBe('Ana is blocked. You can undo this in Contacts.');
       expect(host.count('dweb/peer-block')).toBe(3);
     } finally { view.close(); }
   });
 
-  it('while a block runs, focus stays in the dialog: Tab cannot leave it, and Escape or a click outside does not close it', async () => {
+  it('while a block runs the dialog is locked: no Close, and Escape or a click outside does not close it', async () => {
     const reply = deferred();
     const host = fakeHost({ heard: [card('a', 'Expense splitter', ANA)], contacts: ana }, { 'dweb/peer-block': () => reply.promise });
     const view = mount({ send: host.send });
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
-      await press(view.root, 'Block Ana');
-      const dialog = el(view.root, '.disc-block[role="dialog"]');
+      await pressOff(view.root, 'Block Ana');
+      const dialog = /** @type {HTMLDialogElement} */ (el(view.root, 'dialog.disc-block-dialog'));
       expect(button(dialog, 'Blocking…')?.disabled).toBe(true);
       expect([...dialog.querySelectorAll('button')].every(node => node.disabled)).toBe(true);
-      // Every control is off, so the dialog itself holds focus, never the page behind it.
-      expect(document.activeElement).toBe(dialog);
-      for (const shiftKey of [false, true]) {
-        const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
-        dialog.dispatchEvent(tab);
-        expect(tab.defaultPrevented).toBe(true);
-        expect(document.activeElement).toBe(dialog);
-      }
-      keydown(dialog, 'Escape'); await settle();
-      el(view.root, '.disc-block-backdrop').click(); await settle();
-      expect(view.root.querySelector('.disc-block')).toBe(dialog);
+      expect(dialog.querySelector('.pd-dialog-close')).toBe(null);
+      // The dialog is modal, so focus cannot rest on the page behind it.
+      expect([dialog.matches(':modal'), document.activeElement === document.body || dialog.contains(document.activeElement)]).toEqual([true, true]);
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true })); await settle();
+      for (const type of ['mousedown', 'click']) dialog.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: -5, clientY: -5 }));
+      await settle();
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(dialog);
       expect(button(dialog, 'Blocking…')).toBeTruthy();
       reply.resolve({ ok: false, error: 'vault-locked' }); await settle();
-      expect(text(el(dialog, '[role="alert"]'))).toBe('peerd could not block Ana. Try again.');
+      expect(text(el(dialog, '[role="alert"]'))).toBe('Peerd could not block Ana. Try again.');
       expect(document.activeElement).toBe(el(dialog, '[data-block-confirm]'));
       expect(host.count('dweb/peer-block')).toBe(1);
     } finally { reply.resolve({ ok: false }); view.close(); }
@@ -4151,7 +4174,7 @@ describe('home.discover block a maker', () => {
       reads[0].resolve({ ok: true, blocked: [] }); await settle();
       await openTile(view.root, 'a');
       // Opening the maker page reads the list; that read stays in flight.
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
       await pressOff(view.root, 'Block Ana');
@@ -4161,9 +4184,9 @@ describe('home.discover block a maker', () => {
       // The read sent before the host stored the block answers first, and decides nothing.
       reads[1].resolve({ ok: true, blocked: [] }); await settle();
       expect(reads.length).toBe(3);
-      expect(el(view.root, '.disc-block').querySelector('[role="alert"]')).toBe(null);
+      expect(el(view.root, '.disc-block-dialog').querySelector('[role="alert"]')).toBe(null);
       reads[2].resolve({ ok: true, blocked: [ANA] }); await settle();
-      expect(view.root.querySelector('.disc-block')).toBe(null);
+      expect(view.root.querySelector('.disc-block-dialog')).toBe(null);
       expect(text(el(view.root, '.disc-blocked'))).toBe('Ana is blocked. You can undo this in Contacts.');
       expect(host.count('dweb/peer-block')).toBe(1);
     } finally { for (const read of reads) read.resolve({ ok: false }); view.close(); }
@@ -4177,7 +4200,7 @@ describe('home.discover block a maker', () => {
       await openTile(view.root, 'b');
       // Blocked in Contacts meanwhile, with no return to this tab.
       host.state.blocked = [BOB];
-      await click(view.root, `Made by ${shortKey(BOB)}`);
+      await click(view.root, `By ${shortKey(BOB)}`);
       expect(text(el(view.root, '.disc-blocked'))).toBe(`${shortKey(BOB)} is blocked. You can undo this in Contacts.`);
       el(view.root, '.disc-back').click(); await settle();
       expect(tileKeys(view.root)).toEqual(['a']);
@@ -4194,7 +4217,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       const item = el(view.root, '.disc-menu [role="menuitem"]');
       expect(document.activeElement).toBe(item);
@@ -4214,14 +4237,14 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Rename');
       expect(view.root.querySelector('.disc-rename')).toBeTruthy();
       // One of their apps, then their page again.
       el(view.root, 'li.disc-app-row .disc-tile-open').click(); await settle();
       expect(text(el(view.root, '.disc-app-title'))).toBe('Expense splitter');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       expect(view.root.querySelector('.disc-rename')).toBe(null);
       expect(host.writes()).toEqual([]);
     } finally { view.close(); }
@@ -4234,7 +4257,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Rename');
       const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input'));
@@ -4245,8 +4268,8 @@ describe('home.discover block a maker', () => {
       host.state.contacts = [{ did: ANA, name: 'Ana Lopez', saved: true }];
       save.resolve({ ok: true, contact: { name: 'Ana Lopez' } }); await settle();
       // The store saved the name, so the page the user went back to says so.
-      expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by Ana Lopez, someone you know');
-      await click(view.root, 'Made by Ana Lopez, someone you know');
+      expect(text(el(view.root, '.disc-app-maker'))).toBe('By Ana Lopez');
+      await click(view.root, 'By Ana Lopez');
       expect(text(el(view.root, '.disc-person-id h2'))).toBe('Ana Lopez');
       expect(view.root.querySelector('.disc-rename')).toBe(null);
       expect(host.writes().map(call => call.type)).toEqual(['contacts/set']);
@@ -4261,7 +4284,7 @@ describe('home.discover block a maker', () => {
       try {
         await settle();
         await openTile(view.root, 'a');
-        await click(view.root, 'Made by Ana, someone you know');
+        await click(view.root, 'By Ana');
         await openMenu(view.root);
         await click(view.root, 'Rename');
         const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input'));
@@ -4271,16 +4294,16 @@ describe('home.discover block a maker', () => {
         el(view.root, '.disc-back').click(); await settle();
         save.resolve(reply); await settle();
         // The page the user went back to keeps its words: the store kept the old name.
-        expect(text(el(view.root, '.disc-app-maker'))).toBe('Made by Ana, someone you know');
-        await click(view.root, 'Made by Ana, someone you know');
+        expect(text(el(view.root, '.disc-app-maker'))).toBe('By Ana');
+        await click(view.root, 'By Ana');
         if (reply.outcomeKnown) {
           // The form comes back as the user left it, with the line that says what failed.
-          expect(text(el(view.root, '.disc-rename [role="alert"]'))).toBe('peerd could not save the name. Try again.');
+          expect(text(el(view.root, '.disc-rename [role="alert"]'))).toBe('Peerd could not save the name. Try again.');
           expect(/** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input')).value).toBe('Ana Lopez');
         } else {
           expect(view.root.querySelector('.disc-rename')).toBe(null);
           expect([...view.root.querySelectorAll('.disc-page p[role="status"]')].map(node => text(node)))
-            .toContain('peerd is not sure the name was saved. Check Contacts before you try again.');
+            .toContain('Peerd is not sure the name was saved. Check Contacts before you try again.');
         }
         expect(host.count('contacts/set')).toBe(1);
       } finally { save.resolve({ ok: false }); view.close(); }
@@ -4295,17 +4318,17 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
       await press(view.root, 'Block Ana');
       // A notification opens one of their apps while the block runs.
       view.set({ openKey: 'a2' }); await settle();
       expect(text(el(view.root, '.disc-app-title'))).toBe('Budget board');
-      await click(view.root, 'Made by Ana, someone you know');
-      expect(button(el(view.root, '.disc-block'), 'Blocking…')?.disabled).toBe(true);
+      await click(view.root, 'By Ana');
+      expect(button(el(view.root, '.disc-block-dialog'), 'Blocking…')?.disabled).toBe(true);
       reply.resolve({ ok: false, error: 'vault-locked' }); await settle();
-      expect(text(el(view.root, '.disc-block [role="alert"]'))).toBe('peerd could not block Ana. Try again.');
+      expect(text(el(view.root, '.disc-block-dialog [role="alert"]'))).toBe('Peerd could not block Ana. Try again.');
       expect(host.count('dweb/peer-block')).toBe(1);
     } finally { reply.resolve({ ok: false }); view.close(); }
   });
@@ -4316,7 +4339,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Rename');
       const form = el(view.root, '.disc-rename');
@@ -4329,7 +4352,7 @@ describe('home.discover block a maker', () => {
   });
 
   it('a lost rename reply stays unsure only until a read shows the name as the store saves it', async () => {
-    const unsure = 'peerd is not sure the name was saved. Check Contacts before you try again.';
+    const unsure = 'Peerd is not sure the name was saved. Check Contacts before you try again.';
     const host = fakeHost({ heard: [card('b', 'Trip planner', BOB)] }, { 'contacts/set': (message) => {
       // The store trims the name and collapses its inner spaces.
       host.state.contacts = [{ did: BOB, name: String(message.name).trim().replace(/\s+/g, ' '), saved: true }];
@@ -4339,7 +4362,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'b');
-      await click(view.root, `Made by ${shortKey(BOB)}`);
+      await click(view.root, `By ${shortKey(BOB)}`);
       await openMenu(view.root);
       await click(view.root, 'Add a name');
       const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input'));
@@ -4391,7 +4414,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'a');
-      await click(view.root, 'Made by Ana, someone you know');
+      await click(view.root, 'By Ana');
       await openMenu(view.root);
       await click(view.root, 'Block Ana');
       await click(view.root, 'Block Ana');
@@ -4429,7 +4452,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'b');
-      await click(view.root, `Made by ${shortKey(BOB)}`);
+      await click(view.root, `By ${shortKey(BOB)}`);
       await openMenu(view.root);
       await click(view.root, 'Add a name');
       const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input'));
@@ -4465,7 +4488,7 @@ describe('home.discover block a maker', () => {
     try {
       await settle();
       await openTile(view.root, 'b');
-      await click(view.root, `Made by ${shortKey(BOB)}`);
+      await click(view.root, `By ${shortKey(BOB)}`);
       await openMenu(view.root);
       await click(view.root, 'Add a name');
       const input = el(view.root, '.disc-rename input');
@@ -4482,7 +4505,7 @@ describe('home.discover block a maker', () => {
       await click(view.root, 'Add a name');
       type('  Bob  ');
       await pressOff(view.root, 'Save');
-      expect(text(el(view.root, '.disc-rename [role="alert"]'))).toBe('peerd could not save the name. Try again.');
+      expect(text(el(view.root, '.disc-rename [role="alert"]'))).toBe('Peerd could not save the name. Try again.');
       expect(document.activeElement).toBe(button(view.root, 'Save'));
       await pressOff(view.root, 'Save');
       expect(host.writes()).toEqual([{ type: 'contacts/set', did: BOB, name: 'Bob' }, { type: 'contacts/set', did: BOB, name: 'Bob' }]);
@@ -4496,7 +4519,7 @@ describe('home.discover block a maker', () => {
       expect(/** @type {HTMLInputElement} */ (el(view.root, '.disc-rename input')).value).toBe('Bob');
       type('Bobby');
       await pressOff(view.root, 'Save');
-      const unsure = 'peerd is not sure the name was saved. Check Contacts before you try again.';
+      const unsure = 'Peerd is not sure the name was saved. Check Contacts before you try again.';
       expect(text(el(view.root, '.disc-page > p[role="status"]'))).toBe(unsure);
       expect(text(el(view.root, '.disc-person-head h2'))).toBe('Bob');
       host.state.contacts = [{ did: BOB, name: 'Bobby', saved: true }];
@@ -4556,13 +4579,13 @@ describe('home.discover keyboard focus', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Paste link');
+      await click(view.root, 'Open a shared link');
       enterLink(view.root, address);
       await pressOff(view.root, 'Check link');
       // The button is off while the check runs, so focus fell to the body.
       expect(document.activeElement).toBe(document.body);
       inspect.resolve({ ok: false }); await settle();
-      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toContain('peerd could not check this app.');
+      expect(text(el(view.root, '.disc-start-row [role="alert"]'))).toContain('Peerd could not check this app.');
       expect(document.activeElement).toBe(view.root.querySelector('.disc-start-form input'));
       await press(view.root, 'Show more');
       const keys = /** @type {string[]} */ (tileKeys(view.root));
@@ -4576,7 +4599,7 @@ describe('home.discover keyboard focus', () => {
       expect(document.activeElement).toBe(el(view.root, 'h1'));
       // The maker page adds rows the same way.
       await openTile(view.root, keys[1]);
-      await click(view.root, `Made by ${shortKey(ANA)}`);
+      await click(view.root, `By ${shortKey(ANA)}`);
       await press(view.root, 'Show more');
       const rows = [...view.root.querySelectorAll('li.disc-app-row')].map(row => row.getAttribute('data-key'));
       expect(rows.length).toBe(99);
@@ -4809,259 +4832,882 @@ describe('home.discover entry points', () => {
       expect(cleared).toBe(1);
     } finally { held.resolve({ ok: false }); view.close(); }
   });
+});
 
-  // A UI send throws when it times out or loses its transport.
-  for (const [label, reply] of /** @type {const} */ ([
-    ['an unknown reply', () => ({ ok: false, outcomeKnown: false })],
-    ['a thrown send', () => { throw new Error('renderer deadline'); }],
-  ])) {
-    it(`Commons: Add and open waits for the Library; an unknown add (${label}) keeps its fence and neutral reason across pages and a remount`, async () => {
-      const library = deferred();
-      let gate = true;
-      const host = fakeHost({ heard: [card('a', 'App', ANA)] }, {
-        'apps/list': () => gate ? library.promise : { ok: true, apps: host.state.library },
-        'dweb/open-commons': reply,
-      });
-      const effects = createEffects();
-      let view = mount({ send: host.send, effects });
-      // Neutral, not red: the add may still finish.
-      /** @param {ReturnType<typeof mount>} current */
-      const reason = (current) => {
-        const line = commonsNote(current.root);
-        return line ? [line.getAttribute('role'), line.classList.contains('error')] : null;
-      };
+describe('home.discover browser shell: status, search, link dialog, list and notifications', () => {
+  const layoutKey = 'peerd.discover.layout';
+  /**
+   * Run a case in browser-shell mode, then put the page back.
+   * @param {'pictures'|'list'} layout @param {() => Promise<void>} run
+   */
+  const inShell = async (layout, run) => {
+    const root = document.documentElement;
+    const shell = root.getAttribute('data-shell');
+    const prior = localStorage.getItem(layoutKey);
+    root.dataset.shell = 'browser';
+    localStorage.setItem(layoutKey, layout);
+    try { await run(); } finally {
+      if (shell === null) root.removeAttribute('data-shell'); else root.dataset.shell = shell;
+      if (prior === null) localStorage.removeItem(layoutKey); else localStorage.setItem(layoutKey, prior);
+    }
+  };
+  /** @param {ParentNode} root */
+  const dialog = (root) => /** @type {HTMLDialogElement|null} */ (root.querySelector('dialog.disc-link-dialog'));
+  /** @param {ParentNode} root @param {string} value */
+  const typeLink = (root, value) => {
+    const input = /** @type {HTMLInputElement} */ (el(root, '.disc-link-form input'));
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    m.redraw.sync();
+  };
+  /** The cells of one list row, as text. @param {ParentNode} root @param {string} key */
+  const cells = (root, key) => [...el(root, `tr[data-key="${CSS.escape(key)}"]`).children].slice(1, 5).map(text);
+  /** @param {ParentNode} root */
+  const rowKeys = (root) => [...root.querySelectorAll('.disc-list tbody tr')].map(row => row.getAttribute('data-key') ?? '');
+  /**
+   * A notifications feed a case owns.
+   * @param {{id:string, kind:string, key?:string, title:string, body:string, link:string}[]} entries
+   */
+  const fakeFeed = (entries) => {
+    let items = entries.map(entry => ({ ts: 1, seen: false, ...entry }));
+    /** @type {Set<() => void>} */ const subs = new Set();
+    return {
+      list: () => items,
+      unseen: () => items.filter(item => !item.seen).length,
+      /** @param {() => void} cb */
+      subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },
+      markAllSeen: () => { items = items.map(item => ({ ...item, seen: true })); for (const cb of subs) cb(); },
+      subscribers: () => subs.size,
+    };
+  };
+
+  it('shows no status row while connected, and one line for each problem', () => inShell('pictures', async () => {
+    const app = card('one', 'App one', ANA);
+    const host = fakeHost({ heard: [app] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      // Connected with apps: no counts line and no manual refresh.
+      expect([view.root.querySelector('.disc-status'), view.root.querySelector('.disc-refresh'), view.root.querySelector('.disc-view > .error')])
+        .toEqual([null, null, null]);
+      expect(text(view.root).includes('Connected to')).toBe(false);
+      expect(libraryLine(view.root)).toBe(null);
+      // A failed heard read: the error line, and still no status row.
+      host.state.heardFails = true;
+      await focusPoll();
+      expect(text(el(view.root, '.disc-view > .error'))).toBe('Peerd could not check for new apps. Try again in a moment.');
+      expect(view.root.querySelector('.disc-status')).toBe(null);
+      host.state.heardFails = false;
+      // A failed Library read: the Library note.
+      host.state.libraryFails = true;
+      await focusPoll();
+      expect(text(/** @type {Element} */ (libraryLine(view.root)))).toContain('Peerd could not refresh your Library.');
+      expect(view.root.querySelector('.disc-status')).toBe(null);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  }));
+
+  it('offline: one line with Try again, and the list draws Library apps with no count', () => inShell('list', async () => {
+    const kept = card('kept', 'Kept app', ANA, { peopleSharing: 4, size: 2048 });
+    const host = fakeHost({ heard: [kept], library: [local('l-kept', kept)], lease: 'failed', running: false });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      expect(text(el(view.root, '.disc-status-live'))).toBe('Peer network is offline');
+      expect([...el(view.root, '.disc-status').querySelectorAll('button')].map(text)).toEqual(['Try again']);
+      // The layout switch stays, and the list is the table.
+      const group = el(view.root, '.disc-layout');
+      expect([group.getAttribute('aria-label'), ...[...group.querySelectorAll('button')].map(node => `${node.getAttribute('aria-label')}:${node.title}:${node.getAttribute('aria-pressed')}`)])
+        .toEqual(['Layout', 'Grid view:Grid view:false', 'List view:List view:true']);
+      expect(rowKeys(view.root)).toEqual(['kept']);
+      // The count is from an earlier visit, so the cell is empty.
+      expect(cells(view.root, 'kept')[1]).toBe('');
+      expect(tileAction(view.root, 'kept')).toBe('Open');
+      el(view.root, 'button[aria-label="Grid view"]').click(); await settle();
+      expect([localStorage.getItem(layoutKey), view.root.querySelector('.disc-list')]).toEqual(['pictures', null]);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  }));
+
+  it('search has its own clear button, a result count, and the slash key', () => inShell('pictures', async () => {
+    const host = fakeHost({ heard: [card('one', 'Budget', ANA), card('two', 'Trip planner', BOB)] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      const input = /** @type {HTMLInputElement} */ (el(view.root, 'input.disc-search'));
+      const said = () => [...view.root.querySelectorAll('.disc-view > p.sr-only[role="status"]')].map(text).filter(Boolean);
+      expect([input.placeholder, view.root.querySelector('.disc-search-clear'), said()]).toEqual(['Search apps and games', null, []]);
+      // "/" moves focus to the field when no field has it.
+      input.blur();
+      const slash = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(slash);
+      expect([document.activeElement === input, slash.defaultPrevented]).toEqual([true, true]);
+      // In the field "/" is text.
+      const typed = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      input.dispatchEvent(typed);
+      expect(typed.defaultPrevented).toBe(false);
+      search(view.root, 'Budget');
+      expect(said()).toEqual(['1 result']);
+      const clear = el(view.root, '.disc-search-clear');
+      expect(clear.getAttribute('aria-label')).toBe('Clear search');
+      clear.click(); await settle();
+      expect([input.value, view.root.querySelector('.disc-search-clear'), document.activeElement === input, said()]).toEqual(['', null, true, []]);
+      search(view.root, 'zzzz');
+      expect(said()).toEqual(['No matching apps. Try another name, person or activity.']);
+      // Under a dialog the page is inert, so "/" does nothing there.
+      search(view.root, '');
+      input.blur();
+      await click(view.root, 'Open a shared link');
+      /** @type {HTMLElement} */ (document.activeElement).blur();
+      const under = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(under);
+      expect(under.defaultPrevented).toBe(false);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  }));
+
+  it('Open a shared link opens a dialog: a bad link says so there, a good link opens the app page', () => inShell('pictures', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'a'.repeat(64) });
+    const target = immutableAppRoot(address);
+    const host = fakeHost({ heard: [card('one', 'App one', BOB)] }, {
+      'dweb/base/inspect-address': () => ({ ok: true, summary: { ...target, name: 'Linked app', decodedBytes: 3, containsWasm: false } }),
+    });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      expect(dialog(view.root)).toBe(null);
+      await press(view.root, 'Open a shared link');
+      const box = /** @type {HTMLDialogElement} */ (dialog(view.root));
+      expect([box.open, text(el(box, 'h2')), box.querySelectorAll('input').length]).toEqual([true, 'Open a shared link', 1]);
+      expect(document.activeElement).toBe(box.querySelector('input'));
+      // The header button keeps its place under the dialog, and the old row is not drawn.
+      expect([!!view.root.querySelector('[data-paste-link]'), view.root.querySelector('.disc-start-form')]).toEqual([true, null]);
+      expect([...el(box, '.pd-dialog-foot').querySelectorAll('button')].map(node => [text(node), node.className, node.disabled]))
+        .toEqual([['Cancel', 'secondary', false], ['View app', 'primary', true]]);
+      expect([text(box).includes('tour'), el(box, 'input').getAttribute('placeholder')?.includes('demo')]).toEqual([false, false]);
+      typeLink(view.root, 'not a link');
+      await click(box, 'View app');
+      expect(text(el(box, '.disc-link-error')).length > 0).toBe(true);
+      expect([el(box, 'input').getAttribute('aria-invalid'), host.count('dweb/base/inspect-address'), !!dialog(view.root)]).toEqual(['true', 0, true]);
+      // Cancel closes it and keeps the typed link for the next open.
+      await click(box, 'Cancel');
+      expect(dialog(view.root)).toBe(null);
+      await click(view.root, 'Open a shared link');
+      expect([/** @type {HTMLInputElement} */ (el(view.root, '.disc-link-form input')).value, text(el(view.root, '.disc-link-error'))]).toEqual(['not a link', '']);
+      // Escape closes it too.
+      /** @type {HTMLDialogElement} */ (dialog(view.root)).dispatchEvent(new Event('cancel', { cancelable: true })); await settle();
+      expect(dialog(view.root)).toBe(null);
+      await click(view.root, 'Open a shared link');
+      typeLink(view.root, address);
+      await click(view.root, 'View app');
+      expect([dialog(view.root), text(el(view.root, '.disc-app-title')), host.count('dweb/base/inspect-address')]).toEqual([null, 'Linked app', 1]);
+      // Back returns to the page, not under the dialog.
+      await click(view.root, 'Discover');
+      expect([dialog(view.root), document.activeElement === view.root.querySelector('[data-paste-link]')]).toEqual([null, true]);
+      expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address']);
+    } finally { view.close(); }
+  }));
+
+  it('the link dialog shows the check while it runs, and the peer network note when it is off', () => inShell('pictures', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'a'.repeat(64) });
+    /** @type {ReturnType<typeof deferred<unknown>>} */ const reply = deferred();
+    const host = fakeHost({}, { 'dweb/base/inspect-address': () => reply.promise });
+    let view = mount({ send: host.send });
+    try {
+      await settle();
+      await click(view.root, 'Open a shared link');
+      typeLink(view.root, address);
+      await click(view.root, 'View app');
+      expect(text(el(view.root, '.disc-link-status'))).toBe('Checking the link. Peerd downloads the app and checks every file…');
+      expect(button(view.root, 'View app')?.disabled).toBe(true);
+      reply.resolve({ ok: false }); await settle();
+      expect(text(el(view.root, '.disc-link-error'))).toContain('Peerd could not check this app.');
+      expect(text(el(view.root, '.disc-link-status'))).toBe('');
+      view.close();
+
+      const off = fakeHost();
+      view = mount({ send: off.send, enabled: false });
+      await click(view.root, 'Open a shared link');
+      expect(view.root.querySelectorAll('li.disc-start-row').length).toBe(2);
+      expect(text(el(view.root, '.disc-link-note'))).toBe('Turn on the peer network first.');
+      typeLink(view.root, address);
+      expect(button(view.root, 'View app')?.disabled).toBe(true);
+      expect(off.calls.length).toBe(0);
+    } finally { reply.resolve({ ok: false }); view.close(); }
+  }));
+
+  it('a held receipt locks the link dialog: only View app leaves it, to the page of that install', () => inShell('pictures', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'a'.repeat(64) });
+    sessionStorage.setItem(KEY, address);
+    const host = fakeHost({ heard: [card('one', 'App one', BOB)] });
+    const view = mount({ send: host.send }, { keepReceipt: true });
+    try {
+      await settle();
+      // The receipt opens its page, with no dialog over it.
+      expect([dialog(view.root), !!view.root.querySelector('.disc-back')]).toEqual([null, true]);
+      await click(view.root, 'Discover');
+      expect(dialog(view.root)).toBe(null);
+      await click(view.root, 'Open a shared link');
+      const box = /** @type {HTMLDialogElement} */ (dialog(view.root));
+      expect(text(el(box, '.disc-link-status'))).toBe(RECEIPT_HELD);
+      expect([/** @type {HTMLInputElement} */ (el(box, 'input')).disabled, /** @type {HTMLInputElement} */ (el(box, 'input')).value]).toEqual([true, address]);
+      expect([box.querySelector('.pd-dialog-close'), [...box.querySelectorAll('button')].map(text)]).toEqual([null, ['View app']]);
+      box.dispatchEvent(new Event('cancel', { cancelable: true })); await settle();
+      expect(dialog(view.root)?.open).toBe(true);
+      await click(box, 'View app');
+      expect([dialog(view.root), !!view.root.querySelector('.disc-back')]).toEqual([null, true]);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); sessionStorage.removeItem(KEY); }
+  }));
+
+  it('a held receipt does not lock the link dialog while the peer network is off: Cancel closes it', () => inShell('pictures', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'a'.repeat(64) });
+    sessionStorage.setItem(KEY, address);
+    const host = fakeHost();
+    const view = mount({ send: host.send, enabled: false }, { keepReceipt: true });
+    try {
+      await settle();
+      const box = /** @type {HTMLDialogElement} */ (dialog(view.root));
+      expect(/** @type {HTMLInputElement} */ (el(box, 'input')).disabled).toBe(true);
+      expect([...el(box, '.pd-dialog-foot').querySelectorAll('button')].map(node => [text(node), node.disabled]))
+        .toEqual([['Cancel', false], ['View app', true]]);
+      await click(box, 'Cancel');
+      expect(dialog(view.root)).toBe(null);
+      expect(button(view.root, 'Turn on')?.disabled).toBe(false);
+      expect(sessionStorage.getItem(KEY)).toBe(address);
+      expect(host.calls.length).toBe(0);
+    } finally { view.close(); sessionStorage.removeItem(KEY); }
+  }));
+
+  it('list: Made by sorts, and the count words are true', () => inShell('list', async () => {
+    const zero = card('zero', 'Alpha', BOB, { peopleSharing: 0, size: 2048 });
+    const some = card('some', 'Beta', ANA, { peopleSharing: 5, size: 4096 });
+    const unknown = card('unknown', 'Gamma', CARL);
+    const version = card('version', 'Beta two', CARL, { basedOn: { publisher: ANA, dwappId: 'some', versionId: null }, peopleSharing: 9 });
+    const host = fakeHost({ heard: [zero, some, unknown, version], contacts: [{ did: ANA, name: 'Ana', saved: true }] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      const table = el(view.root, 'table.disc-list');
+      expect(table.getAttribute('aria-label')).toBe('Apps and versions');
+      expect([...table.querySelectorAll('thead th')].map(th => [text(th), !!th.querySelector('button')]))
+        .toEqual([['App', true], ['Made by', true], ['People sharing', true], ['Size', true], ['Updated', true], ['Action', false]]);
+      // Made by, people sharing, size, updated.
+      expect(cells(view.root, 'some')).toEqual(['Ana', '59 in another version', '4 KB', '']);
+      expect(cells(view.root, 'zero')).toEqual([shortKey(BOB), 'Nobody sharing now', '2 KB', '']);
+      expect(cells(view.root, 'unknown')).toEqual([shortKey(CARL), '', '', '']);
+      expect(text(table).includes('You know them')).toBe(false);
+      expect(text(table).includes('Unavailable')).toBe(false);
+      expect(view.root.querySelector('tr[data-key="some"] .app-mark')?.getAttribute('style')).toContain('37px');
+      // A saved name sorts before a key, and keys sort by their text.
+      const byKey = [[shortKey(BOB), 'zero'], [shortKey(CARL), 'unknown']].sort(([a], [b]) => a.localeCompare(b)).map(([, id]) => id);
+      await click(table, 'Made by');
+      expect([el(table, 'th:nth-child(2)').getAttribute('aria-sort'), rowKeys(view.root)]).toEqual(['ascending', ['some', ...byKey]]);
+      await click(table, 'Made by');
+      expect([el(table, 'th:nth-child(2)').getAttribute('aria-sort'), rowKeys(view.root)]).toEqual(['descending', [...byKey.reverse(), 'some']]);
+      await click(view.root, '1 other version');
+      expect(text(el(view.root, '.disc-child .disc-tile-open'))).toBe(`${shortKey(CARL)}’s version`);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  }));
+
+  it('unread notifications: a count button opens the list, and an app item opens its page', () => inShell('pictures', async () => {
+    const app = card('one', 'App one', ANA);
+    const feed = fakeFeed([
+      { id: 'n1', kind: 'app', key: 'one', title: 'New app to install', body: 'App one', link: 'discover' },
+      { id: 'n2', kind: 'peer', key: BOB, title: 'New peer connected', body: 'Bob', link: 'network' },
+    ]);
+    const host = fakeHost({ heard: [app] });
+    const view = mount({ send: host.send, notifications: feed });
+    try {
+      await settle();
+      const opener = el(view.root, '[data-notifs]');
+      expect([opener.getAttribute('aria-label'), text(opener), opener.getAttribute('aria-expanded'), view.root.querySelector('.disc-notifs-list')])
+        .toEqual(['Notifications, 2 new', '2', 'false', null]);
+      opener.focus(); opener.click(); await settle();
+      const rows = [...el(view.root, '.disc-notifs-list').querySelectorAll('.pd-menu-row')];
+      expect(rows.map(row => [row.tagName, text(row)])).toEqual([['BUTTON', 'New app to installApp one'], ['DIV', 'New peer connectedBob']]);
+      // The list is open, so the items stay unread and the button stays.
+      expect(feed.unseen()).toBe(2);
+      // Escape closes it. The items are then read, so the button goes and focus lands on the heading.
+      el(view.root, '.disc-notifs').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle();
+      expect([feed.unseen(), view.root.querySelector('[data-notifs]'), document.activeElement === view.root.querySelector('h1')]).toEqual([0, null, true]);
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+    expect(feed.subscribers()).toBe(0);
+
+    const again = fakeFeed([{ id: 'n3', kind: 'app', key: 'one', title: 'New app to install', body: 'App one', link: 'discover' }]);
+    const next = mount({ send: host.send, notifications: again });
+    try {
+      await settle();
+      el(next.root, '[data-notifs]').click(); await settle();
+      await click(next.root, 'New app to installApp one');
+      expect([text(el(next.root, '.disc-app-title')), again.unseen()]).toEqual(['App one', 0]);
+      await click(next.root, 'Discover');
+      expect(next.root.querySelector('[data-notifs]')).toBe(null);
+    } finally { next.close(); }
+  }));
+
+  it('no unread notification: no button. Plain Chrome draws none either', async () => {
+    const host = fakeHost({ heard: [card('one', 'App one', ANA)] });
+    await inShell('pictures', async () => {
+      const view = mount({ send: host.send, notifications: fakeFeed([]) });
+      try { await settle(); expect(view.root.querySelector('.disc-notifs')).toBe(null); } finally { view.close(); }
+    });
+    const feed = fakeFeed([{ id: 'n1', kind: 'app', key: 'one', title: 'New app to install', body: 'App one', link: 'discover' }]);
+    const view = mount({ send: host.send, notifications: feed });
+    try {
+      await settle();
+      expect([view.root.querySelector('.disc-notifs'), !!view.root.querySelector('.disc-status'), feed.subscribers()]).toEqual([null, true, 0]);
+    } finally { view.close(); }
+  });
+});
+
+describe('home.discover routes', () => {
+  /**
+   * Discover as Home mounts it: Home holds the route tail and one history
+   * entry for each page. `go` is a move that Home makes (Back, Forward, or a
+   * fragment update): `entry` is the history entry that it lands on.
+   * @param {Partial<Attrs> & {send: Attrs['send']}} initial @param {Parameters<typeof mount>[1]} [options]
+   */
+  const mountRouted = (initial, options) => {
+    /** @type {{tail:string, replace:boolean}[]} */ const moves = [];
+    const history = { entry: 0, last: 0 };
+    /** @type {ReturnType<typeof mount>|null} */ let view = null;
+    const mounted = mount({
+      route: '', routeMemory: new Map(), entryKey: () => `entry-${history.entry}`,
+      onRoute: (tail, how) => {
+        moves.push({ tail, replace: how?.replace === true });
+        if (!how?.replace) history.entry = ++history.last;
+        if (view) view.attrs.route = tail;
+      },
+      ...initial,
+    }, options);
+    view = mounted;
+    return {
+      ...mounted, moves, history,
+      /** @param {string} tail @param {number} [entry] a new entry when left out */
+      go: async (tail, entry) => {
+        history.entry = entry ?? ++history.last;
+        mounted.set({ route: tail });
+        await settle();
+      },
+    };
+  };
+  /** @param {ParentNode} root */
+  const title = (root) => root.querySelector('.disc-app-title')?.textContent ?? null;
+  /** @param {ParentNode} root */
+  const searchText = (root) => /** @type {HTMLInputElement} */ (el(root, 'input.disc-search')).value;
+  /** @param {ParentNode} root */
+  const pressedPill = (root) => root.querySelector('.disc-pill[aria-pressed="true"]')?.textContent ?? null;
+  const both = () => [card('a', 'App A', ANA), card('b', 'App B', BOB)];
+  /** The shared apps on the root, in a fixed order. @param {ParentNode} root */
+  const shown = (root) => tileKeys(root).sort();
+
+  it('a page that opens tells Home its tail; a tail from Home opens its page and tells Home nothing', async () => {
+    const host = fakeHost({ heard: both() });
+    const view = mountRouted({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'a');
+      expect([title(view.root), view.moves]).toEqual(['App A', [{ tail: 'app/a', replace: false }]]);
+      el(view.root, '.disc-app-maker button, button.disc-app-maker').click(); await settle();
+      expect(view.moves.at(-1)).toEqual({ tail: `maker/${encodeURIComponent(ANA)}`, replace: false });
+      await click(view.root, 'App A');
+      expect([title(view.root), view.moves.at(-1)]).toEqual(['App A', { tail: 'app/a', replace: false }]);
+      await click(view.root, 'Discover');
+      expect([title(view.root), view.moves.at(-1), view.moves.length]).toEqual([null, { tail: '', replace: false }, 4]);
+
+      await view.go('app/b');
+      expect(title(view.root)).toBe('App B');
+      await view.go(`maker/${encodeURIComponent(BOB)}`);
+      expect([title(view.root), text(el(view.root, '.disc-person-id h2'))]).toEqual([null, shortKey(BOB)]);
+      expect(text(el(view.root, '.disc-back'))).toContain('Discover');
+      await view.go('');
+      expect([view.root.querySelector('.disc-back'), shown(view.root)]).toEqual([null, ['a', 'b']]);
+      await view.go('starter/csv-lab');
+      expect([view.root.querySelector('.disc-back'), shown(view.root), view.moves.at(-1), view.moves.length])
+        .toEqual([null, ['a', 'b'], { tail: '', replace: true }, 5]);
+    } finally { view.close(); }
+  });
+
+  it('a tail that names no page here shows the root and corrects the address without a new entry', async () => {
+    const host = fakeHost({ heard: both() });
+    const view = mountRouted({ send: host.send });
+    try {
+      await settle();
+      await view.go('app/gone');
+      expect([title(view.root), shown(view.root), view.moves]).toEqual([null, ['a', 'b'], [{ tail: '', replace: true }]]);
+      await view.go('link');
+      expect([view.root.querySelector('.disc-back'), view.moves.at(-1), view.moves.length]).toEqual([null, { tail: '', replace: true }, 2]);
+    } finally { view.close(); }
+  });
+
+  it('a reload on an app page waits for the reads, then shows the app', async () => {
+    const heard = deferred();
+    const host = fakeHost({}, { 'dweb/base/heard': () => heard.promise });
+    const view = mountRouted({ send: host.send, route: 'app/b' });
+    try {
+      await settle();
+      expect([title(view.root), text(el(view.root, '[role="status"]'))]).toEqual([null, 'Loading…']);
+      heard.resolve({ ok: true, apps: both() });
+      await until(() => title(view.root) === 'App B');
+      expect(view.moves).toEqual([]);
+    } finally { view.close(); }
+  });
+
+  it('Back returns the search, the filter and the scroll of its entry; a new entry for the root has none', async () => {
+    const heard = Array.from({ length: 12 }, (_, i) => card(`app-${i}`, `App ${i}`, didOf(10 + i), { description: `A small app number ${i}.` }));
+    const scroller = document.createElement('div');
+    scroller.className = 'home-content';
+    scroller.style.cssText = 'height:160px;overflow:auto';
+    document.body.append(scroller);
+    const view = mountRouted({ send: fakeHost({ heard }).send }, { parent: scroller });
+    try {
+      await settle();
+      search(view.root, 'App');
+      scroller.scrollTop = 240;
+      await openTile(view.root, 'app-5');
+      expect([title(view.root), scroller.scrollTop, view.history.entry]).toEqual(['App 5', 0, 1]);
+      // Back to the entry of the root.
+      await view.go('', 0);
+      expect([title(view.root), searchText(view.root), scroller.scrollTop]).toEqual([null, 'App', 240]);
+      // Forward to the app page, then the Discover tile: a new entry.
+      await view.go('app/app-5', 1);
+      expect(title(view.root)).toBe('App 5');
+      await view.go('');
+      expect([title(view.root), searchText(view.root), pressedPill(view.root), scroller.scrollTop]).toEqual([null, '', 'All', 0]);
+
+      await click(view.root, 'From people you know');
+      expect(pressedPill(view.root)).toBe('From people you know');
+      const rootEntry = view.history.entry;
+      await view.go('app/app-5');
+      await view.go('', rootEntry);
+      expect(pressedPill(view.root)).toBe('From people you know');
+      await view.go('app/app-5', rootEntry + 1);
+      await view.go('');
+      expect(pressedPill(view.root)).toBe('All');
+      expect(view.moves).toEqual([{ tail: 'app/app-5', replace: false }]);
+    } finally { view.close(); scroller.remove(); }
+  });
+
+  it('a return to Discover from another section restores the root of that entry', async () => {
+    const host = fakeHost({ heard: both() });
+    const routeMemory = new Map();
+    const first = mountRouted({ send: host.send, routeMemory });
+    try {
+      await settle();
+      search(first.root, 'App B');
+      // Home shows the Library: this view goes with no route change.
+    } finally { first.close(); }
+    const back = mountRouted({ send: host.send, routeMemory });
+    try {
+      await settle();
+      expect([searchText(back.root), tileKeys(back.root)]).toEqual(['App B', ['b']]);
+    } finally { back.close(); }
+  });
+
+  it('hand-off: a link opens the link form with the link and checks it; the link is never in the route', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'c'.repeat(64) });
+    const target = immutableAppRoot(address);
+    const checked = deferred();
+    const host = fakeHost({ heard: both() }, { 'dweb/base/inspect-address': () => checked.promise });
+    let taken = 0;
+    /** @type {ReturnType<typeof mountRouted>|null} */ let view = null;
+    view = mountRouted({ send: host.send, handoff: { link: address }, onHandoff: () => { taken++; if (view) view.attrs.handoff = null; } });
+    try {
+      await until(() => host.count('dweb/base/inspect-address') === 1);
+      expect(/** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input')).value).toBe(address);
+      expect([taken, view.moves]).toEqual([1, []]);
+      checked.resolve({ ok: true, summary: { ...target, name: 'Linked app', decodedBytes: 3, fileCount: 1, entryFile: 'index.html', containsWasm: false } });
+      await until(() => title(view?.root ?? document) === 'Linked app');
+      expect([taken, host.count('dweb/base/inspect-address')]).toEqual([1, 1]);
+      expect(view.moves).toEqual([{ tail: 'link', replace: false }]);
+      await click(view.root, 'Discover');
+      expect(view.moves.map(move => move.tail)).toEqual(['link', '']);
+      expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address']);
+    } finally { view.close(); }
+  });
+
+  it('hand-off: a search fills the search field, from an inner page too, and is taken once', async () => {
+    const host = fakeHost({ heard: both() });
+    let taken = 0;
+    /** @type {ReturnType<typeof mountRouted>|null} */ let view = null;
+    const onHandoff = () => { taken++; if (view) view.attrs.handoff = null; };
+    view = mountRouted({ send: host.send, handoff: { query: 'App B' }, onHandoff });
+    try {
+      await settle();
+      expect([searchText(view.root), tileKeys(view.root), taken, view.moves]).toEqual(['App B', ['b'], 1, []]);
+      await openTile(view.root, 'b');
+      view.set({ handoff: { query: 'App A' } }); await settle();
+      expect([title(view.root), searchText(view.root), tileKeys(view.root), taken]).toEqual([null, 'App A', ['a'], 2]);
+      expect(view.moves.map(move => move.tail)).toEqual(['app/b', '']);
+    } finally { view.close(); }
+  });
+
+  it('hand-off: with the peer network off it stays with Home until the network is on', async () => {
+    const app = card('a', 'App A', ANA);
+    const host = fakeHost({ heard: both(), library: [local('local-a', app)] });
+    let taken = 0;
+    /** @type {ReturnType<typeof mountRouted>|null} */ let view = null;
+    const onHandoff = () => { taken++; if (view) view.attrs.handoff = null; };
+    view = mountRouted({ send: host.send, enabled: false, route: 'app/a', handoff: { query: 'App B' }, onHandoff });
+    try {
+      await until(() => title(view?.root ?? document) === 'App A');
+      expect([taken, view.moves]).toEqual([0, []]);
+      view.set({ enabled: true }); await settle();
+      expect([taken, searchText(view.root), view.moves.map(move => move.tail)]).toEqual([1, 'App B', ['']]);
+    } finally { view.close(); }
+  });
+
+  it('network off: the page of a Library app opens from local reads only; the root of this view stays the start list', async () => {
+    const app = card('a', 'App A', ANA);
+    const host = fakeHost({ heard: both(), library: [local('local-a', app)] }, { 'apps/open': () => ({ ok: true }) });
+    const view = mountRouted({ send: host.send, enabled: false, route: 'app/a' });
+    try {
+      await until(() => title(view.root) === 'App A');
+      expect(button(panel(view.root), 'Open')?.disabled).toBe(false);
+      await view.go(`maker/${encodeURIComponent(ANA)}`);
+      expect(text(el(view.root, '.disc-person-id h2'))).toBe(shortKey(ANA));
+      expect(text(el(view.root, '.disc-app-list'))).toContain('App A');
+      // An app that this computer does not hold has no page with the network off.
+      await view.go('app/b');
+      await until(() => view.moves.length === 1);
+      expect([view.moves, title(view.root), !!view.root.querySelector('[data-network-choice="enable"]')])
+        .toEqual([[{ tail: '', replace: true }], null, true]);
+      expect([...new Set(host.calls.map(call => call.type))].sort())
+        .toEqual(['apps/list', 'contacts/list', 'dweb/app-local-changes', 'dweb/blocked-peers']);
+    } finally { view.close(); }
+  });
+
+  it('network turned off on an app page: the page stays, and Add to Library is off with the reason', async () => {
+    const host = fakeHost({ heard: both() });
+    const view = mountRouted({ send: host.send, route: 'app/b' });
+    try {
+      await until(() => title(view.root) === 'App B');
+      expect(button(view.root, 'Add to Library')?.disabled).toBe(false);
+      view.set({ enabled: false }); await settle();
+      expect([title(view.root), button(view.root, 'Add to Library')?.disabled]).toEqual(['App B', true]);
+      expect(text(panel(view.root))).toContain('Turn on the peer network first.');
+      // No new prompt and no steps: only the reason and the helper line.
+      expect([...panel(view.root).querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Add to Library']);
+      expect(view.moves).toEqual([]);
+    } finally { view.close(); }
+  });
+
+  it('a held install receipt decides the page at mount and replaces the tail with link', async () => {
+    const address = formatDwappUri({ did: ANA, hash: 'd'.repeat(64) });
+    sessionStorage.setItem(KEY, address);
+    const host = fakeHost({ heard: both() });
+    const view = mountRouted({ send: host.send }, { keepReceipt: true });
+    try {
+      await settle();
+      expect(view.moves).toEqual([{ tail: 'link', replace: true }]);
+      expect(text(view.root)).toContain(UNKNOWN_INSTALL);
+      expect(JSON.stringify(view.moves).includes(address)).toBe(false);
+    } finally { view.close(); sessionStorage.removeItem(KEY); }
+  });
+});
+
+describe('home.discover app page in the browser shell', () => {
+  /** @param {() => Promise<void>} run */
+  const inBrowserShell = async (run) => {
+    const root = document.documentElement;
+    const shell = root.getAttribute('data-shell');
+    root.dataset.shell = 'browser';
+    try { await run(); } finally {
+      if (shell === null) root.removeAttribute('data-shell'); else root.dataset.shell = shell;
+    }
+  };
+  /** @param {ParentNode} root */
+  const stats = (root) => root.querySelector('.disc-stats')?.textContent ?? null;
+  /** The buttons of the panel: label, and whether it is the primary one. @param {ParentNode} root */
+  const actions = (root) => [...panel(root).querySelectorAll('.disc-panel-actions button')]
+    .map(node => [text(node).trim(), node.classList.contains('primary')]);
+  const source = card('source', 'Trip planner', BOB, { peopleSharing: 3, size: 64000 });
+  const version = card('version', 'Routes', ANA, {
+    basedOn: { publisher: BOB, dwappId: 'source', versionId: null }, peopleSharing: 0, changes: 'Adds stops.', size: 68000,
+  });
+
+  it('an app without a picture is one column: title, description, stats, the action and one helper line', () => inBrowserShell(async () => {
+    const app = card('a', 'Expense splitter', ANA, { description: 'Split shared costs.', size: 48213, peopleSharing: 12 });
+    const host = fakeHost({ heard: [app] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'a');
+      expect(view.root.querySelector('.disc-picture')).toBe(null);
+      expect(el(view.root, '.disc-detail-content').classList.contains('disc-detail-content--text')).toBe(true);
+      expect([...view.root.querySelectorAll('h1')].map(text)).toEqual(['Expense splitter']);
+      expect(el(view.root, '.disc-app-head .app-mark').style.getPropertyValue('--app-mark-size')).toBe('56px');
+      expect(text(el(view.root, 'p.disc-app-desc'))).toBe('Split shared costs.');
+      expect(stats(view.root)).toBe('12 people sharing · 48 KB');
+      // No steps and no status sentence before the install.
+      expect(view.root.querySelector('.disc-steps')).toBe(null);
+      expect(el(view.root, '.disc-offer').querySelector('strong')).toBe(null);
+      expect(actions(view.root)).toEqual([['Add to Library', true]]);
+      expect([...view.root.querySelectorAll('.disc-offer .disc-footnote')].map(text)).toEqual(['People can get a copy from you after you add this app.']);
+      // The safety sections stay on the page, after the summary.
+      expect([...view.root.querySelectorAll('.disc-details > .disc-section h3')].map(text)).toEqual(['What to know', 'The app says it']);
+      expect(view.root.querySelector('.disc-side .disc-safety')).toBe(null);
+      expect(button(view.root, 'Technical details')).toBeTruthy();
+      expect(host.writes()).toEqual([]);
+    } finally { view.close(); }
+  }));
+
+  it('an app with a local picture has the picture pane next to the summary', () => inBrowserShell(async () => {
+    const app = card('a', 'Expense splitter', ANA, { size: 48213, peopleSharing: 2 });
+    const thumbnail = document.createElement('canvas').toDataURL();
+    const host = fakeHost({ heard: [app], library: [{ ...local('local-a', app), thumbnail }] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'a');
+      expect(el(view.root, '.disc-detail-content > .disc-picture .app-picture img').getAttribute('src')).toBe(thumbnail);
+      expect(el(view.root, '.disc-detail-content').classList.contains('disc-detail-content--text')).toBe(false);
+      // The picture is never the icon.
+      expect(view.root.querySelector('.disc-app-head .app-mark img')).toBe(null);
+    } finally { view.close(); }
+  }));
+
+  it('the stats line says the count state: people, nobody, or only the size', () => inBrowserShell(async () => {
+    const host = fakeHost({ heard: [
+      card('one', 'One', ANA, { size: 608000, peopleSharing: 1 }), card('none', 'None', BOB, { size: 590000, peopleSharing: 0 }),
+      card('unknown', 'Unknown', CARL, { size: 590000 }), card('bare', 'Bare', CARL),
+    ] });
+    const view = mount({ send: host.send });
+    /** @param {string} key */
+    const statsOf = async (key) => {
+      await openTile(view.root, key);
+      const line = stats(view.root);
+      await click(view.root, 'Discover');
+      return line;
+    };
+    try {
+      await settle();
+      expect([await statsOf('one'), await statsOf('none'), await statsOf('unknown'), await statsOf('bare')])
+        .toEqual(['1 person sharing · 608 KB', 'Nobody sharing now · 590 KB', '590 KB', null]);
+      await openTile(view.root, 'none');
+      expect(text(view.root).includes('We see nobody sharing this now')).toBe(false);
+    } finally { view.close(); }
+  }));
+
+  it('the steps show while an install runs, then the installed app has Open and Manage', () => inBrowserShell(async () => {
+    const app = card('a', 'Expense splitter', ANA, { size: 48213, peopleSharing: 2 });
+    /** @type {ReturnType<typeof deferred<unknown>>} */ const install = deferred();
+    const host = fakeHost({ heard: [app] }, { 'dweb/base/install': () => install.promise, 'apps/open': () => ({ ok: true }) });
+    /** @type {string[]} */ const managed = [];
+    let library = 0;
+    const view = mount({ send: host.send, onManage: (id) => { managed.push(id); }, onLibrary: () => { library++; } });
+    try {
+      await settle();
+      await openTile(view.root, 'a');
+      expect(view.root.querySelector('.disc-steps')).toBe(null);
+      await pressOff(view.root, 'Add to Library');
+      expect([...panel(view.root).querySelectorAll('.disc-step')].map(step => step.className.split(' ').at(-1))).toEqual(['is-done', 'is-working', 'is-pending']);
+      install.resolve({ ok: true, app: { id: 'local-a' } });
+      await until(() => !!view.root.querySelector('.disc-installed'));
+      expect(view.root.querySelector('.disc-steps')).toBe(null);
+      expect(text(el(view.root, '.disc-panel .disc-installed'))).toBe('Added. Expense splitter is now in your Library.');
+      expect(document.activeElement).toBe(el(view.root, '.disc-panel .disc-installed'));
+      expect(actions(view.root)).toEqual([['Open', true], ['Manage', false]]);
+      expect(button(panel(view.root), 'Open')?.querySelector('svg')).toBe(null);
+      expect(view.root.querySelector('.pd-switch')).toBe(null);
+      await click(view.root, 'Manage');
+      expect([managed, library]).toEqual([['local-a'], 0]);
+      await click(view.root, 'Open');
+      expect(host.writes().at(-1)).toEqual({ type: 'apps/open', appId: 'local-a' });
+    } finally { view.close(); }
+  }));
+
+  it('a failed install shows the steps with Try again', () => inBrowserShell(async () => {
+    const host = fakeHost({ heard: [card('a', 'Expense splitter', ANA, { peopleSharing: 2 })] }, { 'dweb/base/install': () => ({ ok: false }) });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'a');
+      await press(view.root, 'Add to Library');
+      expect([...panel(view.root).querySelectorAll('.disc-step')].map(step => step.className.split(' ').at(-1))).toEqual(['is-done', 'is-failed', 'is-pending']);
+      expect(actions(view.root)).toEqual([['Try again', true]]);
+    } finally { view.close(); }
+  }));
+
+  it('a version nobody shares: See original first when the original is heard, and a helper line that names a real list', () => inBrowserShell(async () => {
+    const host = fakeHost({ heard: [source, version] }, { 'dweb/base/install': () => ({ ok: false, outcomeKnown: false }) });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'source');
+      el(view.root, 'button.disc-version').click(); await settle();
+      expect(text(el(view.root, '.disc-app-maker'))).toBe(`${shortKey(ANA)}’s version`);
+      expect(stats(view.root)).toBe('Nobody sharing now · 68 KB');
+      expect(actions(view.root)).toEqual([['See original', true], ['Try to add it', false]]);
+      expect([...view.root.querySelectorAll('.disc-offer .disc-footnote')].map(text)).toEqual(['No one is sharing this version now. Try another below.']);
+      expect(text(view.root).includes('Another version of this app is in your Library')).toBe(false);
+      await click(view.root, 'See original');
+      expect(text(el(view.root, '.disc-app-maker'))).toBe(`Original by ${shortKey(BOB)}`);
+      expect(actions(view.root)).toEqual([['Add to Library', true]]);
+      el(view.root, 'button.disc-version').click(); await settle();
+      await click(view.root, 'Try to add it');
+      expect(host.writes().map(message => message.dwappId)).toEqual(['version']);
+      expect(text(panel(view.root))).toContain(UNKNOWN_INSTALL);
+    } finally { view.close(); }
+  }));
+
+  it('a version nobody shares, with no other version that people share: one button and no pointer to a list', () => inBrowserShell(async () => {
+    const lone = card('lone', 'Notes', CARL, { peopleSharing: 0, size: 1000 });
+    const host = fakeHost({ heard: [{ ...source, peopleSharing: 0 }, version, lone] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'lone');
+      expect(view.root.querySelector('.disc-versions')).toBe(null);
+      expect(actions(view.root)).toEqual([['Try to add it', true]]);
+      expect([...view.root.querySelectorAll('.disc-offer .disc-footnote')].map(text)).toEqual(['You can add it when someone who has it is online.']);
+      await click(view.root, 'Discover');
+      // The list is on the page, but no version in it has people who share it.
+      await openTile(view.root, 'source');
+      el(view.root, 'button.disc-version').click(); await settle();
+      expect(actions(view.root)).toEqual([['See original', true], ['Try to add it', false]]);
+      expect([...view.root.querySelectorAll('.disc-offer .disc-footnote')].map(text)).toEqual(['You can add it when someone who has it is online.']);
+    } finally { view.close(); }
+  }));
+
+  it('What is different shows only without the Compare versions list', () => inBrowserShell(async () => {
+    // The original is not heard, so the page has no list.
+    const host = fakeHost({ heard: [{ ...version, peopleSharing: 4 }] });
+    const view = mount({ send: host.send });
+    try {
+      await settle();
+      await openTile(view.root, 'version');
+      expect(view.root.querySelector('.disc-versions')).toBe(null);
+      expect(text(el(view.root, '.disc-changes p'))).toBe('Adds stops.');
+    } finally { view.close(); }
+  }));
+});
+
+describe('home.discover link page layout and tab title', () => {
+  /** @param {() => Promise<void>} run */
+  const inBrowserShell = async (run) => {
+    const root = document.documentElement;
+    const shell = root.getAttribute('data-shell');
+    root.dataset.shell = 'browser';
+    try { await run(); } finally {
+      if (shell === null) root.removeAttribute('data-shell'); else root.dataset.shell = shell;
+    }
+  };
+  /** The buttons of the panel: label, and whether it is the primary one. @param {ParentNode} root */
+  const actions = (root) => [...root.querySelectorAll('.disc-offer .disc-panel-actions button')]
+    .map(node => [text(node).trim(), node.classList.contains('primary')]);
+  const hash = 'd'.repeat(64);
+  const address = formatDwappUri({ did: ANA, hash });
+  const summary = { ...immutableAppRoot(address), name: 'Linked app', decodedBytes: 48213, fileCount: 1, entryFile: 'index.html', containsWasm: false };
+  const heardCard = card('linked', 'Linked app', ANA, { version_id: hash, uri: `peerd://${ANA}/${hash}`, description: 'Splits a bill.', peopleSharing: 3 });
+  const otherVersion = card('fork', 'Linked app two', BOB, {
+    basedOn: { publisher: ANA, dwappId: 'linked', versionId: null }, changes: 'Adds tips.', peopleSharing: 1,
+  });
+  /** @param {ReturnType<typeof mount>} view */
+  const openLink = async (view) => {
+    await click(view.root, 'Open a shared link');
+    const input = /** @type {HTMLInputElement} */ (el(view.root, '.disc-start-form input, .disc-link-form input'));
+    input.value = address;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    m.redraw.sync();
+    await click(view.root, button(view.root, 'View app') ? 'View app' : 'Check link');
+    await settle();
+  };
+
+  for (const shell of ['plain', 'browser']) {
+    const within = shell === 'browser' ? inBrowserShell : (/** @type {() => Promise<void>} */ run) => run();
+    it(`${shell}: a pasted link opens a page with the app page layout; with no heard card it shows no description, count or versions`, () => within(async () => {
+      const host = fakeHost({}, { 'dweb/base/inspect-address': () => ({ ok: true, summary }) });
+      const view = mount({ send: host.send });
       try {
         await settle();
-        await click(view.root, 'Comes with peerd');
-        expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(true);
-        gate = false;
-        library.resolve({ ok: true, apps: [] }); await settle();
-        expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(false);
-        await click(view.root, 'Add and open Chat rooms');
-        await until(() => host.count('dweb/open-commons') === 1 && !!commonsNote(view.root));
-        expect(reason(view)).toEqual(['status', false]);
-        const add = button(view.root, 'Add and open Chat rooms');
-        expect(add?.disabled).toBe(true);
-        add?.click(); await settle();
-        expect(host.count('dweb/open-commons')).toBe(1);
-        // A page visit clears passing alerts, not the fence's reason.
-        await click(view.root, 'All');
-        await openTile(view.root, 'a');
-        await click(view.root, 'Discover');
-        await click(view.root, 'Comes with peerd');
-        expect(reason(view)).toEqual(['status', false]);
-        view.close();
-        view = mount({ send: host.send, effects });
+        await openLink(view);
+        const page = el(view.root, '.disc-details');
+        expect(text(el(page, '.disc-app-title'))).toBe('Linked app');
+        // One column: a link has no picture on this computer before the add.
+        expect(el(page, '.disc-detail-content').classList.contains('disc-detail-content--text')).toBe(true);
+        expect(actions(view.root)).toEqual([['Add to Library', true]]);
+        expect(text(el(page, '.disc-safety h3'))).toBe('What to know');
+        expect(['.disc-app-desc', '.disc-versions', '.disc-changes', '.disc-offer .disc-sharing'].map(selector => page.querySelector(selector)))
+          .toEqual([null, null, null, null]);
+        if (shell === 'browser') {
+          expect([...el(page, '.disc-detail-nav').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Discover', 'Share link']);
+          expect([text(el(page, '.disc-byline')), text(el(page, '.disc-stats'))]).toEqual([`By ${shortKey(ANA)}`, '48 KB']);
+          expect(page.querySelector('.disc-side .disc-safety')).toBe(null);
+        } else {
+          expect(text(el(page, '[data-share-open]')).trim()).toBe('Share');
+          expect(page.querySelector('.disc-side .disc-safety')).toBeTruthy();
+        }
+      } finally { view.close(); }
+    }));
+
+    it(`${shell}: a heard card with the same address adds its description, the count and the version list to the link page`, () => within(async () => {
+      const host = fakeHost({ heard: [heardCard, otherVersion] }, {
+        'dweb/base/inspect-address': () => ({ ok: true, summary }), 'dweb/base/install-address': () => ({ ok: false, error: 'refused' }),
+      });
+      const view = mount({ send: host.send });
+      try {
         await settle();
-        await click(view.root, 'Comes with peerd');
-        expect(reason(view)).toEqual(['status', false]);
-        expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(true);
-        // Commons in the catalog is the receipt: the fence and its reason go.
-        host.state.library = [{ id: 'app-commons', dweb: { seed: 'commons' } }];
-        await focusPoll();
-        expect(commonsNote(view.root)).toBe(null);
-        expect(effects.commons).toBe(null);
-        expect(host.count('dweb/open-commons')).toBe(1);
-      } finally { library.resolve({ ok: false }); view.close(); }
-    });
+        await openLink(view);
+        const page = el(view.root, '.disc-details');
+        expect(text(el(page, '.disc-app-desc'))).toBe('Splits a bill.');
+        expect(page.querySelector('.disc-versions')).toBeTruthy();
+        if (shell === 'browser') {
+          expect([text(el(page, '.disc-byline')), text(el(page, '.disc-stats'))]).toEqual([`Original by ${shortKey(ANA)}`, '3 people sharing · 48 KB']);
+          expect(page.querySelectorAll('.disc-compare .disc-version').length).toBe(2);
+        } else {
+          expect(text(el(page, '.disc-offer .disc-sharing'))).toBe('3 people sharing now');
+        }
+        // The link still decides the add: the page sends the link's install, never the card's.
+        await click(view.root, 'Add to Library');
+        expect(host.writes().map(call => call.type)).toEqual(['dweb/base/inspect-address', 'dweb/base/install-address']);
+      } finally { view.close(); }
+    }));
   }
 
-  it('Commons: Open sends apps/open; a Commons deleted elsewhere never turns a focused Open into an add', async () => {
-    let openOutcome = 'ok';
-    const installed = fakeHost({ heard: [card('a', 'App', ANA)], library: [{ id: 'app-commons', dweb: { seed: 'commons' } }] }, {
-      'apps/open': () => {
-        if (openOutcome === 'lost') throw new Error('renderer deadline');
-        return { ok: openOutcome === 'ok', outcomeKnown: openOutcome !== 'unknown' };
-      },
-    });
-    const second = mount({ send: installed.send });
+  it('the tab title follows the app: name and saved maker, name only without one, and nothing after the page', async () => {
+    /** @type {(string|null)[]} */ const titles = [];
+    const host = fakeHost({
+      heard: [card('a', 'App A', ANA), card('b', 'App B', BOB), card('mine', 'My app', SELF)],
+      contacts: [{ did: ANA, name: 'Ana', saved: true }],
+    }, { 'dweb/base/inspect-address': () => ({ ok: true, summary }) });
+    const view = mount({ send: host.send, onTitle: (title) => { titles.push(title); } });
     try {
       await settle();
-      await click(second.root, 'Comes with peerd');
-      expect(button(second.root, 'Add and open Chat rooms')).toBe(undefined);
-      // The tile's own Open; the Your apps row above it lists Commons too.
-      const tileOpen = () => el(second.root, '[data-key="commons"]');
-      await click(tileOpen(), 'Open');
-      expect(installed.writes()).toEqual([{ type: 'apps/open', appId: 'app-commons' }]);
-      openOutcome = 'failed';
-      await click(tileOpen(), 'Open');
-      expect(text(el(second.root, '[data-key="commons"] .error[role="alert"]'))).toBe(OPEN_FAILED);
-      for (openOutcome of ['unknown', 'lost']) {
-        await click(tileOpen(), 'Open');
-        expect(text(el(second.root, '[data-key="commons"] [role="status"]'))).toBe('peerd is not sure the app opened. Check your tabs.');
-        expect(el(second.root, '[data-key="commons"]').querySelector('.error')).toBe(null);
-      }
-      // Commons is deleted elsewhere while Open has focus: the add is a new
-      // node, so a stray key press adds nothing.
-      button(tileOpen(), 'Open')?.focus();
-      installed.state.library = [];
-      await focusPoll();
-      expect(button(second.root, 'Add and open Chat rooms')).toBeTruthy();
-      expect(document.activeElement === button(second.root, 'Add and open Chat rooms')).toBe(false);
-    } finally { second.close(); }
-  });
-
-  it('Commons: a seed-load failure lifts the fence before any add is sent', async () => {
-    const original = window.fetch;
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] });
-    const effects = createEffects();
-    const view = mount({ send: host.send, effects });
-    Object.defineProperty(window, 'fetch', { configurable: true, writable: true,
-      value: async (/** @type {RequestInfo|URL} */ input, /** @type {RequestInit|undefined} */ init) => String(input).includes('/peerd-distributed/apps/commons/')
-        ? new Response('', { status: 500 }) : original(input, init),
-    });
-    try {
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => !!view.root.querySelector('[role="alert"]'));
-      expect(text(el(view.root, '[data-key="commons"] [role="alert"]'))).toBe('peerd could not load the Chat rooms app. Reload the page, then try again.');
-      expect(effects.commons).toBe(null);
-      expect(commonsNote(view.root)).toBe(null);
-      expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(false);
-      expect(host.count('dweb/open-commons')).toBe(0);
-    } finally { window.fetch = original; view.close(); }
-  });
-
-  it('Commons: a settled refusal lifts the fence and says why; a remount during an add shows no reason until its outcome', async () => {
-    /** @type {unknown[]} */ const replies = [{ ok: false, error: 'dweb-disabled' }];
-    const later = deferred();
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] }, {
-      'dweb/open-commons': () => replies.length ? replies.shift() : later.promise,
-    });
-    const effects = createEffects();
-    let view = mount({ send: host.send, effects });
-    try {
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 1 && !!view.root.querySelector('[role="alert"]'));
-      expect(text(el(view.root, '[data-key="commons"] [role="alert"]'))).toBe(COMMONS_FAILED);
-      expect(commonsNote(view.root)).toBe(null);
-      expect(effects.commons).toBe(null);
-      expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(false);
-      // The retry is still in flight when the user leaves and comes back.
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 2);
+      expect(titles).toEqual([]);
+      await openTile(view.root, 'a');
+      await click(view.root, 'Discover');
+      // A short key is no name, and the user's own app needs none.
+      await openTile(view.root, 'b');
+      await click(view.root, 'Discover');
+      await openTile(view.root, 'mine');
+      await click(view.root, 'Discover');
+      await openLink(view);
+      // The maker page is no app page.
+      await click(view.root, 'By Ana');
+      expect(titles).toEqual(['App A · Ana', null, 'App B', null, 'My app', null, 'Linked app · Ana', null]);
+      await click(view.root, 'Linked app');
+      expect(titles.at(-1)).toBe('Linked app · Ana');
       view.close();
-      view = mount({ send: host.send, effects });
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      expect(button(view.root, 'Opening…')?.disabled).toBe(true);
-      expect(commonsNote(view.root)).toBe(null);
-      later.resolve({ ok: false, outcomeKnown: false });
-      await until(() => !!commonsNote(view.root));
-      expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(true);
-      expect(host.count('dweb/open-commons')).toBe(2);
-    } finally { later.resolve({ ok: false }); view.close(); }
+      expect(titles.at(-1)).toBe(null);
+    } finally { view.close(); }
   });
 
-  it('Commons: the fence starts before the seed loads, so a remount meanwhile offers no second add', async () => {
-    const reply = deferred();
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] }, { 'dweb/open-commons': () => reply.promise });
-    const effects = createEffects();
-    let view = mount({ send: host.send, effects });
+  it('the maker page in the browser shell: the back link of the shell, and Save is the primary action of the name form', () => inBrowserShell(async () => {
+    const host = fakeHost({ heard: [card('a', 'Expense splitter', ANA)] });
+    const view = mount({ send: host.send });
     try {
       await settle();
-      await click(view.root, 'Comes with peerd');
-      // The user leaves at once, while the seed still loads and nothing is sent.
-      button(view.root, 'Add and open Chat rooms')?.click();
-      view.close();
-      view = mount({ send: host.send, effects });
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      const add = button(view.root, 'Opening…');
-      expect(add?.disabled).toBe(true);
-      add?.click();
-      await until(() => host.count('dweb/open-commons') === 1);
-      reply.resolve({ ok: false, error: 'dweb-disabled' });
-      await until(() => button(view.root, 'Add and open Chat rooms')?.disabled === false);
-      expect(host.count('dweb/open-commons')).toBe(1);
-    } finally { reply.resolve({ ok: false }); view.close(); }
-  });
-
-  // The host creates Commons before it replies ok. A Library read that starts
-  // after that reply and lists no Commons means the user deleted it since.
-  it('Commons: a confirmed add lifts its fence on the first later Library read, so a Commons deleted meanwhile can be added again', async () => {
-    const reply = deferred();
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] }, { 'dweb/open-commons': () => reply.promise });
-    const effects = createEffects();
-    let view = mount({ send: host.send, effects });
-    try {
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 1);
-      // The user leaves while the add runs. It is confirmed, then Commons is deleted in the Library.
-      view.close();
-      reply.resolve({ ok: true, appId: 'app-commons' }); await settle();
-      // The closed view's read is dropped, so the fence waits for the mounted view.
-      expect(effects.commons).toBe('adding');
-      view = mount({ send: host.send, effects });
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      expect(effects.commons).toBe(null);
-      expect(button(view.root, 'Add and open Chat rooms')?.disabled).toBe(false);
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 2);
-    } finally { reply.resolve({ ok: false }); view.close(); }
-  });
-
-  it('Commons: a Library read that started before the add was confirmed cannot lift the fence', async () => {
-    const first = deferred();
-    const second = deferred();
-    /** @type {Promise<unknown>[]} */ let held = [];
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] }, {
-      'dweb/open-commons': () => ({ ok: true, appId: 'app-commons' }),
-      'apps/list': () => held.length ? held.shift() : { ok: true, apps: host.state.library },
-    });
-    const effects = createEffects();
-    const view = mount({ send: host.send, effects });
-    try {
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      // A poll's read is in flight when the add is sent and confirmed.
-      held = [first.promise, second.promise];
-      await focusPoll();
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 1);
-      // It lands with the Library as it was: no Commons yet, and the fence stays.
-      first.resolve({ ok: true, apps: [] }); await settle();
-      expect(effects.commons).toBe('adding');
-      expect(button(view.root, 'Opening…')?.disabled).toBe(true);
-      // The read that started after the reply is the receipt.
-      second.resolve({ ok: true, apps: [{ id: 'app-commons', dweb: { seed: 'commons' } }] }); await settle();
-      expect(effects.commons).toBe(null);
-      expect(button(el(view.root, '[data-key="commons"]'), 'Open')?.disabled).toBe(false);
-      expect(host.count('dweb/open-commons')).toBe(1);
-    } finally { first.resolve({ ok: false }); second.resolve({ ok: false }); view.close(); }
-  });
-
-  it('Commons: an add that settles after a remount keeps its fence until the mounted view reads the Library', async () => {
-    const reply = deferred();
-    const host = fakeHost({ heard: [card('a', 'App', ANA)] }, { 'dweb/open-commons': () => reply.promise });
-    const effects = createEffects();
-    let view = mount({ send: host.send, effects });
-    try {
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      await click(view.root, 'Add and open Chat rooms');
-      await until(() => host.count('dweb/open-commons') === 1);
-      view.close();
-      view = mount({ send: host.send, effects });
-      await settle();
-      await click(view.root, 'Comes with peerd');
-      host.state.library = [{ id: 'app-commons', dweb: { seed: 'commons' } }];
-      const reads = host.count('apps/list');
-      reply.resolve({ ok: true });
-      // The closed view reads the Library after the add.
-      await until(() => host.count('apps/list') > reads); await settle();
-      expect(effects.commons).toBe('adding');
-      expect(button(view.root, 'Opening…')?.disabled).toBe(true);
-      await focusPoll();
-      expect(effects.commons).toBe(null);
-      expect(button(el(view.root, '[data-key="commons"]'), 'Open')?.disabled).toBe(false);
-      expect(host.count('dweb/open-commons')).toBe(1);
-    } finally { reply.resolve({ ok: false }); view.close(); }
-  });
+      await openTile(view.root, 'a');
+      el(view.root, 'button.disc-app-maker').click(); await settle();
+      expect(view.root.querySelector('.disc-back .disc-flip')).toBe(null);
+      expect(el(view.root, '.disc-back').querySelector('svg')).toBeTruthy();
+      el(view.root, '[data-maker-menu]').click(); await settle();
+      await click(view.root, 'Add a name');
+      expect(el(view.root, '.disc-rename button[type="submit"]').classList.contains('primary')).toBe(true);
+    } finally { view.close(); }
+  }));
 });

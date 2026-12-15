@@ -6,8 +6,8 @@ import { withDeadline } from '../shared/cold-util.js';
 
 /** @param {any} deps */
 export const createKernelDwebReseedOwner = ({
-  active, locked, appRegistry, readSeedBundle, withDwebReseedPublication, withAppLifecycle,
-  repositories, sendMessage, currentHostEpoch, messageTimeoutMs = 10_000,
+  active, locked = () => false, appRegistry, readSeedBundle, withDwebReseedPublication, withAppLifecycle,
+  repositories, sendMessage, currentHostEpoch, readHighWater = undefined, messageTimeoutMs = 10_000,
   newId = () => crypto.randomUUID(), setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout, log = console,
 }) => {
@@ -55,6 +55,11 @@ export const createKernelDwebReseedOwner = ({
       throw Object.assign(new Error(code, { cause }), { code, outcomeKnown: false });
     }
   };
+  /** @param {any} app */
+  const releaseName = (app) => (
+    typeof app?.dweb?.release_name === 'string' && app.dweb.release_name
+      ? app.dweb.release_name : app?.name
+  );
   const reconstructRelease = async (/** @type {any} */ app) => {
     const { dweb } = app;
     const oid = dweb.source_git_oid;
@@ -84,7 +89,7 @@ export const createKernelDwebReseedOwner = ({
       },
       releaseSnapshot: {
         ok: true, oid, totalBytes,
-        record: { name: app.name, entryFile, fileKinds: { ...fileKinds } },
+        record: { name: releaseName(app), entryFile, fileKinds: { ...fileKinds } },
         files,
       },
     };
@@ -166,19 +171,35 @@ export const createKernelDwebReseedOwner = ({
             if (!current() || !exact() || !active() || locked()
                 || !reseedKind(app)) return 'skipped';
             if (reseedFingerprint(app) !== preparedFingerprint) return 'retry';
+            const highWater = app.dweb.local === true && typeof app.dweb.dwapp_id === 'string'
+                && typeof readHighWater === 'function'
+              ? await readBounded(
+                'dweb-reseed-read-timeout', () => readHighWater(app.dweb.dwapp_id),
+              ).catch((cause) => {
+                if (/** @type {Error} */ (cause)?.message === 'dweb-reseed-read-timeout') throw cause;
+                return null;
+              })
+              : null;
+            if (!current() || !exact()) return 'retired';
+            if (!active() || locked()) return 'skipped';
+            const reseedSeq = highWater && highWater.publisher === app.dweb.publisher
+              && highWater.versionId === app.dweb.hash
+              && Number.isSafeInteger(highWater.seq) && highWater.seq > app.dweb.seq
+              ? highWater.seq : app.dweb.seq;
             const reply = await sendBounded({
               type: 'dweb/base-host/share-app',
               expectedHostEpoch: hostEpoch,
               expectedMeshGeneration: meshGeneration,
               appId: app.id,
-              name: app.name,
+              name: releaseName(app),
               entry: app.entryFile,
               fileKinds: app.fileKinds ?? {},
               created: app.dweb.manifest_created,
               expectedHash: app.dweb.hash,
               slug: app.dweb.slug,
-              seq: app.dweb.seq,
+              seq: reseedSeq,
               description: app.dweb.description ?? '',
+              basedOn: app.dweb.based_on, changes: app.dweb.changes || undefined,
               reseed: true,
               reseedAttemptId: newId(),
               ...release,
@@ -193,6 +214,9 @@ export const createKernelDwebReseedOwner = ({
               throw Object.assign(new Error('dweb-reseed-host-reply-invalid'), {
                 code: 'dweb-reseed-host-reply-invalid', outcomeKnown: false,
               });
+            }
+            if (reply.ok === true && reseedSeq > app.dweb.seq && typeof appRegistry.update === 'function') {
+              await appRegistry.update(app.id, { dweb: { ...app.dweb, seq: reseedSeq } }).catch(() => null);
             }
             return reply?.ok === true ? 'seeded' : 'failed';
           });

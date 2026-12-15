@@ -10,6 +10,7 @@ import { resolve, join, dirname, extname, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { packageArtifact } from '../../packaging/package.ts';
+import { checkPeerVersions } from './coop-shell-states.mjs';
 import { acceptanceRuntimeInput } from './acceptance-runtime-input.mjs';
 import { launchPeerd, attach, evalIn, rpc, unlockAndReady, waitFor, capturePage } from './e2e-harness.mjs';
 import { digestTree, PRODUCTION_PREVIEW_CHROME_BACKGROUND_ENTRY } from './passkey-signup-lane.mjs';
@@ -84,10 +85,10 @@ const screenshotReceipt = async name => {
   })()`);
   await screenshot(name);
 };
-// The share row opens in place from "Paste link"; typing goes through the real input handler.
+// The share row opens in place from "Open a shared link"; typing goes through the real input handler.
 const enterLink = async address => {
-  await until('Paste link available', () => evalIn(ctx.page, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Paste link' && !b.disabled)`));
-  await click('Paste link');
+  await until('Open a shared link available', () => evalIn(ctx.page, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Open a shared link' && !b.disabled)`));
+  await click('Open a shared link');
   await until('share link input visible', () => evalIn(ctx.page, `!!document.querySelector('input[aria-label="Share link"]')`));
   await invoke(ctx.page, `function(address) { const input = document.querySelector('input[aria-label="Share link"]'); input.value = address; input.dispatchEvent(new Event('input', { bubbles: true })); }`, [address]);
   // Input updates Mithril state immediately, but the disabled button changes on
@@ -147,13 +148,13 @@ try {
   // Completing the profile does not answer network consent: Home deliberately
   // withholds its navigation until this separate real user choice is recorded.
   await until('onboarding network choice visible', () => evalIn(ctx.page, `!!document.querySelector('[data-network-choice="skip"]:not(:disabled)')`));
-  await click('Not now');
+  await click('Continue without it');
   const declined = await until('onboarding off choice persisted', async () => {
     const result = await rpc(ctx.page, { type: 'state/get' });
     const settings = result?.state?.settings;
     return settings?.dwebChoiceMade === true && settings.dwebEnabled === false ? settings : null;
   });
-  check('onboarding Not now records consent without connecting', declined.dwebEnabled === false && tunnels === 0);
+  check('declining the peer network records consent without connecting', declined.dwebEnabled === false && tunnels === 0);
   await until('Home navigation ready', () => evalIn(ctx.page, `!!document.querySelector('[data-home-view="discover"]')`));
   await evaluate(ctx.page, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Discover'); if (!b) throw new Error('Discover navigation missing'); b.click(); })()`);
   await until('network choice visible', () => evalIn(ctx.page, `!!document.querySelector('[data-network-choice="enable"]')`));
@@ -269,7 +270,7 @@ try {
     await enterLink(published.address);
     await click('Check link', '.disc-start-form');
   }
-  await until('verified inspection rendered', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-page .disc-panel button')].some(b => b.textContent === 'Install and share' && !b.disabled)`));
+  await until('verified inspection rendered', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-page .disc-panel button')].some(b => b.textContent === 'Add to Library' && !b.disabled)`));
   await click('Technical details', '.disc-page');
   await until('Technical details open', () => evalIn(ctx.page, `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`));
   const inspection = await evaluate(ctx.page, `document.querySelector('.disc-page').textContent`);
@@ -281,7 +282,7 @@ try {
   const says = await evaluate(ctx.page, `(() => { const says = document.querySelector('.disc-page .disc-says');
     return says && { chips: [...says.querySelectorAll('li')].map(chip => chip.textContent), text: says.textContent }; })()`);
   if (!randomDiscovery) check('The app says it reads the verified files of the inspected link', JSON.stringify(says?.chips) === '["Uses the peer network"]'
-    && says.text.includes('checked when peerd looked at it.'), says);
+    && says.text.includes('checked when Peerd looked at it.'), says);
   const query = () => invoke(publisher, 'function(did) { return window.manualPublisher.query(did); }', [receiver.did]);
   const before = await query(); evidence.beforeInstallContent = before;
   check('inspection does not seed bytes (explicit negative response)', before?.t === 'NOMANIFEST' && before.hash === published.hash, before);
@@ -293,7 +294,7 @@ try {
     await publisher.send('Debugger.enable');
     await publisher.send('Debugger.pause');
     try {
-      await click('Install and share', '.disc-page .disc-panel');
+      await click('Add to Library', '.disc-page .disc-panel');
       const attempt = await until('cancellable native retrieval', async () => {
         const reply = await call({ type: 'dweb/base/install-status', address: published.address, kind: randomDiscovery ? 'install' : 'address' });
         evidence.installStatus = reply; report();
@@ -315,26 +316,26 @@ try {
     check('cancelled retrieval does not seed bytes', cancelledSeed?.t === 'NOMANIFEST' && cancelledSeed.hash === published.hash, cancelledSeed);
     await click('Try again', '.disc-page .disc-panel');
   } else {
-  await click('Install and share', '.disc-page .disc-panel');
+  await click('Add to Library', '.disc-page .disc-panel');
   }
   await until('install receipt rendered', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-page .disc-panel button')].some(b => b.textContent === 'Open' && !b.disabled)`));
   const catalog = await call({ type: 'apps/list' });
   const installed = catalog.apps.filter(app => app.dweb?.uri === published.uri && app.dweb?.hash === published.hash && app.dweb?.publisher === published.publisher);
   check('one exact installed catalog record', installed.length === 1 && userApps(catalog.apps).length === baselineIds.length + 1, installed);
-  check('the install records what its verified files ask of peerd, bound to their hash',
+  check('the install records what its verified files ask of Peerd, bound to their hash',
     JSON.stringify(installed[0].dweb?.declared) === JSON.stringify({ hash: published.hash, dweb: true, instructions: false, observeAct: false }),
     installed[0].dweb?.declared);
   evidence.installedAppId = installed[0].id;
   const after = await query();
   check('same content query positively observes installed seed', after?.t === 'MANIFEST' && after.hash === published.hash && after.manifest?.publisher === published.publisher, { type: after?.t, hash: after?.hash });
-  check('Install and share does not execute', (await appTabs()).length === baselineTabs.length);
+  check('Add to Library does not execute', (await appTabs()).length === baselineTabs.length);
   // Back, then re-entering the exact link clears the previous receipt through
   // the real input handler, so the next Open cannot be satisfied by stale DOM.
   await click('Discover', '.disc-page');
   await until('previous inspection cleared', () => evalIn(ctx.page, `!document.querySelector('.disc-page')`));
   await enterLink(published.address);
   await click('Check link', '.disc-start-form');
-  await until('reinspection preserves Open', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-page .disc-panel button')].some(b => b.textContent === 'Open' && !b.disabled) && ![...document.querySelectorAll('.disc-page button')].some(b => b.textContent === 'Install and share')`));
+  await until('reinspection preserves Open', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-page .disc-panel button')].some(b => b.textContent === 'Open' && !b.disabled) && ![...document.querySelectorAll('.disc-page button')].some(b => b.textContent === 'Add to Library')`));
   check('reinspection creates no duplicate', (await call({ type: 'apps/list' })).apps.filter(app => app.dweb?.uri === published.uri).length === 1);
   check('no execution before explicit Open', (await appTabs()).length === baselineTabs.length);
   await screenshotReceipt('installed-before-open');
@@ -369,6 +370,47 @@ try {
         && !receipt.sandbox.split(/\s+/).includes('allow-same-origin'), receipt);
       evidence[wasmExecution ? 'wasmExecution' : 'javascriptExecution'] = receipt;
     } finally { appPage.close(); }
+  }
+  if (!randomDiscovery && !wasmExecution && !cancellation) {
+    stage = 'browser shell versions';
+    const versions = await invoke(publisher, `async function(publisher) {
+      const { cardArtForFiles } = await import('/shared/app-art.js');
+      const { base } = window.manualPublisher;
+      const publish = async (version, original) => {
+        const name = version === 1 ? 'Amber calculator' : 'Ocean calculator';
+        const manifest = { schema: 1, kind: 'dwapp', entry: 'index.html', capabilities: ['dweb'],
+          agent: { kind: 'bound-app', profile: 'developer', surface: 'code' },
+          icon: 'icon.png', preview: 'preview.png' };
+        const files = {
+          'index.html': '<!doctype html><title>' + name + '</title><output></output><script>document.querySelector("output").value = 40 + ' + version + ';</script>',
+          'peerd.json': JSON.stringify(manifest),
+        };
+        for (const [path, w, h] of [['icon.png', 64, 64], ['preview.png', 320, 180]]) {
+          const canvas = new OffscreenCanvas(w, h);
+          const paint = canvas.getContext('2d');
+          paint.fillStyle = version === 1 ? '#164d7a' : '#284738';
+          paint.fillRect(0, 0, w, h);
+          files[path] = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
+        }
+        const art = await cardArtForFiles(files, manifest);
+        if (!art?.icon || !art.preview) throw new Error('Missing art hashes');
+        const app = await base.publishApp({ name, entry: manifest.entry, files });
+        const { dwapp_id } = await base.publishMeta({
+          name, slug: 'calculator-' + version, art,
+          head: { version_id: app.hash, content_addr: app.uri, size: app.packedBytes },
+          ...(original ? { based_on: original, changes: 'Add two' } : {}),
+        });
+        return { dwapp_id, publisher, version_id: app.hash };
+      };
+      const first = await publish(1);
+      return [first, await publish(2, first)];
+    }`, [published.publisher]);
+    await until('the receiver heard both signed versions', async () => {
+      const heard = await call({ type: 'dweb/base/heard' });
+      return versions.every(version => heard?.apps?.some(row => row.dwapp_id === version.dwapp_id
+        && row.version_id === version.version_id && row.publisher === version.publisher));
+    });
+    await checkPeerVersions(ctx, versions, check);
   }
   check('packaged product bytes unchanged', (await digestTree(tree)).sha256 === originalDigest.sha256);
   evidence.packageDigest = originalDigest;

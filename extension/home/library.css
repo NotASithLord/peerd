@@ -1,0 +1,297 @@
+.home-content.home-content--library { padding: 28px 32px 40px; }
+.library-page, .start-page { flex: 1; color: var(--text); container-type: inline-size; }
+.library-page > p, .library-heading :is(h1, p), .library-page > section > h2, .start-page p { margin: 0; }
+.library-page :is(input, button, select):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.start-page button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- header ---- */
+.library-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.library-heading { flex: 1 1 290px; }
+.library-heading h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; line-height: 1.2; }
+.library-heading p { margin-top: 4px; font-size: 14px; color: var(--secondary); }
+.library-page > section { margin-top: 30px; }
+.library-page > section > h2 { margin-bottom: 14px; font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
+.library-find {
+  display: flex; align-items: center; gap: 8px; width: min(260px, 100%); height: var(--control-height);
+  padding: 0 7px 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-control);
+  background: var(--bg); color: var(--secondary);
+}
+.library-find:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.library-find .ic { flex: none; }
+.library-page .library-search {
+  flex: 1; min-width: 0; width: auto; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: var(--text); font: inherit; font-size: 14px; outline: 0;
+}
+/* why: the field frame shows the focus ring, so the input does not draw a second one. */
+.library-page .library-search:focus-visible { outline: 0; }
+.library-search::placeholder { color: var(--secondary); opacity: 1; }
+.library-page .library-clear {
+  display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0;
+  border-radius: 50%; background: var(--elev); color: var(--text);
+}
+.library-more-wrap { position: relative; flex: none; }
+.library-page :is(.library-more, .library-refresh) {
+  width: var(--control-height); height: var(--control-height); border: 1px solid var(--border);
+  border-radius: var(--radius-control); background: var(--bg); color: var(--text); box-shadow: 0 1px 3px #12163305;
+}
+.library-page .library-menu {
+  top: calc(100% + 4px); bottom: auto; right: 0; width: max-content; min-width: 220px; max-width: 92cqi; padding: 6px;
+  border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg); box-shadow: var(--sh-menu);
+}
+.library-page .library-menu-item {
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px; height: auto; min-height: 36px;
+  padding: 0 10px; border-radius: 8px;
+  color: var(--text); font: 400 14px/20px var(--font-ui); white-space: nowrap;
+}
+.library-page .library-menu-item:is(:hover, :focus-visible) { background: var(--elev2); }
+.library-menu-item .ic { flex: none; color: var(--secondary); }
+
+/* ---- page buttons ---- */
+.library-page :is(.library-btn, .library-primary) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: auto; min-height: var(--control-height);
+  padding: 0 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg);
+  color: var(--text); font: 600 14px/1.2 var(--font-ui); white-space: nowrap; box-shadow: 0 1px 3px #12163305;
+}
+.library-page .library-primary { border-color: var(--action); background: var(--action); color: var(--on-action); }
+.library-page .library-btn.is-armed { color: var(--danger-ink); border-color: var(--danger-ink); }
+.library-page :is(.library-btn, .library-primary, .library-open, .library-more, .library-refresh, .library-kebab, .library-clear):enabled:hover {
+  box-shadow: inset 0 0 0 80px var(--hover);
+}
+.library-primary { background: var(--text); color: var(--bg); border-radius: 8px; min-height: 38px; border: 1px solid var(--border); font: inherit; font-size: 13px; font-weight: 600; padding: 0 14px; }
+.library-primary:hover { opacity: .9; }
+.library-page .library-primary:hover { opacity: 1; }
+
+/* ---- banners: one quiet line under the header ---- */
+.library-page > .library-banner {
+  margin: 12px 0 0; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0;
+  color: var(--secondary); font-size: 13px; line-height: 18px;
+}
+.library-page > p.error.library-banner, .library-load-error p.error { color: var(--danger-ink); }
+.library-page > p.muted { margin-top: 14px; }
+.library-load-error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.library-load-error p { margin: 0; font-size: 14px; }
+
+/* ---- Recent ---- */
+.library-grid, .library-recent { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 18px; }
+.library-preview, .start-tile, .library-update {
+  background: transparent; color: inherit; padding: 0; border: 0; min-width: 0;
+}
+/* why: the base button rule gives every button a fixed height and one line. */
+.library-page :is(.library-preview, .library-identity, .library-update) { height: auto; white-space: normal; }
+.library-page .library-preview {
+  display: block; align-self: start; border-radius: 13px; text-align: left; font: 400 14px/20px var(--font-ui);
+}
+.library-page .library-preview:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.library-preview .app-picture { width: 100%; aspect-ratio: 1.8; border-radius: 13px; }
+.library-caption { display: flex; align-items: center; gap: 9px; margin-top: 12px; }
+.library-caption strong, .library-name, .library-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-caption strong { flex: 1; min-width: 0; font: 700 15px/21px var(--font-ui); letter-spacing: -.027em; }
+.library-caption > span:last-child {
+  flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--secondary); font-size: 12.5px; line-height: 18px;
+}
+.library-preview:enabled:hover strong { text-decoration: underline; }
+.library-page .library-recent.is-compact .library-preview { padding: 12px; border: 1px solid var(--border); }
+.library-recent.is-compact .library-caption { margin-top: 0; }
+
+/* ---- All apps ---- */
+.library-card { gap: 6px; padding: 10px; border-radius: 12px; min-width: 0; }
+.library-card:hover { background: var(--elev2); box-shadow: none; transform: none; border-color: var(--border); }
+.library-head { align-items: center; gap: 8px; }
+.library-page .library-identity {
+  display: flex; align-items: center; justify-content: flex-start; gap: 11px; flex: 1; min-width: 0; padding: 0;
+  border: 0; border-radius: 9px; background: none; color: inherit; font: 400 14px/20px var(--font-ui); text-align: left;
+}
+.library-identity:hover .library-name { text-decoration: underline; }
+.library-description { display: block; flex: 1; min-width: 0; }
+.library-page .library-description input {
+  width: 100%; height: var(--control-height); padding: 0 11px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control); background: var(--bg); color: var(--text); font: 400 14px/20px var(--font-ui);
+}
+.library-page .library-name { display: block; font: 700 15px/21px var(--font-ui); letter-spacing: -.027em; }
+.library-page .library-meta { display: block; margin: 0; color: var(--secondary); font-size: 12.5px; line-height: 18px; }
+.library-page .library-update {
+  display: inline; flex: none; color: var(--accent); font: 600 13px/18px var(--font-ui); text-decoration: underline; text-underline-offset: 2px;
+}
+.library-page .library-open {
+  flex: none; height: 32px; padding: 0 13px; border: 0; border-radius: 9px; background: var(--elev);
+  color: var(--text); font: 600 13px/1.2 var(--font-ui);
+}
+.library-page .library-kebab { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; color: var(--text); }
+.library-changelog { font-size: 13px; overflow-wrap: anywhere; }
+
+/* ---- empty states ---- */
+/* why: the chat's own .empty-state rules (sidepanel/styles.css) load on this
+ * page too, so the layout from /shared/coop.css is set again here. */
+.library-empty.empty-state { display: flex; width: auto; padding: 12vh 10px; }
+.library-empty.empty-state > p { margin: 0 0 10px; color: var(--secondary); }
+.library-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+
+/* ---- dialogs: Manage app, remove, share ---- */
+.library-manage-id { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.library-manage-id > div { min-width: 0; overflow-wrap: anywhere; }
+.library-manage-id strong { display: block; font: 700 15px/21px var(--font-ui); letter-spacing: -.027em; }
+.library-manage-id p { margin: 1px 0 0; font-size: 13px; line-height: 18px; }
+.library-share form { margin: 0; }
+.library-share form > p { margin: 0 0 8px; }
+.library-share form > button { margin: 0 0 14px; }
+.library-share label {
+  display: block; color: var(--text); font: 600 14px/20px var(--font-ui); letter-spacing: inherit; text-transform: none;
+}
+.library-share label input { margin-top: 6px; font-weight: 400; }
+.library-share p.error { color: var(--danger-ink); }
+.library-facts { display: grid; gap: 8px; margin: 2px 0 0; padding: 0 0 0 18px; color: var(--secondary); line-height: 1.45; }
+
+/* ---- Git import, History & Git, update choice ---- */
+.library-page :is(.library-git-import, .library-repository, .library-update-conflict) {
+  padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg);
+  font: 400 14px/20px var(--font-ui);
+}
+.library-page .library-git-import { margin: 14px 0 0; }
+.library-page :is(.library-git-import > p, .library-repository-head, .library-repository-dirty, .library-remote-actions,
+  .library-repository-clean, .library-commit, .library-update-conflict :is(strong, p)) { font-size: 14px; }
+.library-page :is(.library-repository-help, .library-change-list, .library-diff-summary, .library-repository-head .muted) {
+  font-size: 13px; line-height: 18px;
+}
+.library-page .library-diff pre { border-radius: 8px; font-size: 13px; }
+.library-page :is(.library-git-import, .library-repository) :is(input, select) {
+  height: var(--control-height); padding: 0 11px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control); background-color: var(--bg); color: var(--text); font: 400 14px/20px var(--font-ui);
+}
+.library-page .library-git-import-row { grid-template-columns: minmax(14rem, 2fr) minmax(8rem, 1fr) minmax(8rem, 1fr) auto auto; gap: 8px; }
+.library-page :is(.library-repository-dirty, .library-remote-actions, .library-branch-row, .library-remote-row) { gap: 8px; margin-top: 12px; }
+.library-page .library-commit { grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 10px; padding: 8px 0; }
+.library-page .library-commit .library-btn { height: 32px; min-height: 32px; padding: 0 12px; border-radius: 9px; font-size: 13px; }
+.library-page .library-repository-head button.icon { width: 32px; height: 32px; border: 0; border-radius: 8px; color: var(--text); }
+.library-repository-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 14px; }
+.library-repository-warning p { flex: 1 1 260px; margin: 0; color: var(--text); }
+.library-page .library-actions { flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* ---- new tab page ---- */
+/* why the inner group: the page is the size container, and a container can
+ * not change its own gap and padding from its own width. */
+.start-page { display: flex; flex-direction: column; }
+.start-group {
+  display: flex; flex: none; flex-direction: column; align-items: center; gap: 30px;
+  width: min(700px, 90%); margin-inline: auto; padding-top: min(16vh, 144px); text-align: center;
+}
+:root[data-shell="browser"] .start-group { margin: auto; padding: 55px 0 15vh; gap: 40px; }
+.start-wordmark { display: block; flex: none; width: 184px; height: auto; color: var(--text); }
+.start-page p.error { color: var(--danger-ink); }
+.start-empty { color: var(--secondary); }
+.start-page .new-search {
+  width: 100%; height: 59px; justify-content: flex-start; gap: 14px; padding: 0 20px;
+  border: 1px solid var(--border-strong); border-radius: 14px; background: var(--bg);
+  box-shadow: 0 2px 8px #16182c0d; color: var(--secondary); font: 400 17px/1.2 var(--font-ui); text-align: left;
+}
+.start-page .new-search:hover { box-shadow: inset 0 0 0 80px var(--hover); }
+.new-search .ic { flex: none; }
+.start-tiles { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: center; gap: 12px; max-width: 100%; }
+.start-page .start-tile {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 12px;
+  width: 103px; height: auto; padding: 10px 5px; border-radius: 10px;
+  font: 400 13px/1.37 var(--font-ui); white-space: normal; text-align: center; overflow-wrap: anywhere;
+}
+.start-page .start-tile:focus-visible { outline-offset: 3px; }
+.start-more {
+  display: grid; place-items: center; width: 54px; height: 54px; border-radius: 14px;
+  background: var(--tint); color: var(--accent);
+}
+
+/* ---- find dialog ---- */
+.find-rows { max-height: 49vh; overflow: auto; }
+dialog.find-dialog button.find-row {
+  width: 100%; height: auto; min-height: 49px; justify-content: flex-start; gap: 12px; padding: 10px;
+  border-top: 1px solid var(--border); border-radius: 0; background: none;
+  font: 400 15px/1.2 var(--font-ui); white-space: normal; text-align: left; overflow-wrap: anywhere;
+}
+dialog.find-dialog button.find-row:focus-visible { outline-offset: -2px; }
+.find-row:disabled { color: var(--secondary); cursor: default; }
+.find-row .ic { flex: none; }
+.find-row small { margin-left: auto; color: var(--secondary); font-size: 13px; white-space: nowrap; }
+.find-rows p { padding: 10px; border-top: 1px solid var(--border); }
+@media (max-width: 480px) {
+  dialog.find-dialog button.find-row { gap: 9px; font-size: 14px; }
+}
+@container (max-width: 985px) {
+  .library-grid, .library-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .library-heading { flex-basis: 100%; }
+  .library-find { flex: 1 1 180px; }
+}
+@container (max-width: 760px) {
+  .library-page .library-git-import-row { grid-template-columns: 1fr; }
+  .library-page .library-commit { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+}
+@container (max-width: 650px) {
+  .library-grid, .library-recent { grid-template-columns: minmax(0, 1fr); }
+  .library-preview .app-picture { display: none; }
+  .library-caption { margin: 0; }
+  .library-find { flex-basis: 100%; }
+}
+@container (max-width: 320px) {
+  .library-header { gap: 4px; }
+  .library-head { gap: 4px; }
+  .library-page .library-open { padding: 0 8px; }
+}
+@media (max-width: 680px) {
+  .home-content.home-content--library { padding: 18px 14px; }
+}
+
+:root[data-shell="browser"] :is(.library-page, .start-page) {
+  font: 400 14px/20px var(--font-ui); letter-spacing: -.015em;
+}
+:root[data-shell="browser"] .library-page { flex: none; width: 100%; max-width: 1376px; margin-inline: auto; }
+:root[data-shell="browser"] .library-heading h1 { font: 700 32px/38px var(--font-title); letter-spacing: -.045em; }
+:root[data-shell="browser"] .library-page > section > h2 { font: 700 20px/26px var(--font-title); letter-spacing: -.035em; }
+:root[data-shell="browser"] .library-page > section { margin-top: 32px; }
+:root[data-shell="browser"] .library-page > section > h2 { margin-bottom: 16px; }
+:root[data-shell="browser"] .library-header { gap: 12px; }
+:root[data-shell="browser"] .library-heading { flex: 1 1 180px; }
+/* why: the design measures the field against the page with its side padding (2 x 32px). */
+:root[data-shell="browser"] .library-find { width: clamp(210px, calc(29cqw + 19px), 330px); }
+
+:root[data-shell="browser"] .library-recent { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 20px; }
+:root[data-shell="browser"] .library-preview .app-picture { display: grid; }
+
+:root[data-shell="browser"] .library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 42px; }
+/* why: a long name goes to a second line, so no part of it is hidden. */
+:root[data-shell="browser"] .library-identity :is(.library-name, .library-meta) { white-space: normal; overflow-wrap: anywhere; }
+:root[data-shell="browser"] .library-page .library-card {
+  min-height: 70px; padding: 14px 0; justify-content: center; border: 0; border-top: 1px solid var(--border);
+  border-radius: 0; background: transparent;
+}
+
+@container (max-width: 850px) {
+  :root[data-shell="browser"] .library-heading { flex-basis: 100%; }
+  :root[data-shell="browser"] .library-find { flex: 1 1 180px; }
+  :root[data-shell="browser"] .library-caption {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px;
+  }
+  :root[data-shell="browser"] .library-caption .app-mark { grid-row: span 2; }
+  :root[data-shell="browser"] .library-caption > span:last-child { max-width: 100%; }
+}
+@container (max-width: 700px) {
+  .start-wordmark { width: 145px; }
+  .start-page .new-search { padding: 0 13px; font-size: 14px; white-space: normal; }
+  .start-page .start-tile { width: 92px; }
+  .start-tiles { gap: 4px; }
+  :root[data-shell="browser"] .start-group { gap: 28px; }
+}
+@container (max-width: 680px) {
+  :root[data-shell="browser"] .library-grid { grid-template-columns: minmax(0, 1fr); }
+  :root[data-shell="browser"] .library-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  :root[data-shell="browser"] .library-recent:not(.is-compact) .library-preview:nth-child(3) { display: none; }
+  :root[data-shell="browser"] .library-header { gap: 8px; }
+  :root[data-shell="browser"] .library-page > section { margin-top: 25px; }
+}
+@container (max-width: 540px) {
+  :root[data-shell="browser"] .library-find { flex-basis: 100%; }
+  .start-page .start-tile { width: 85px; }
+  .start-page .new-search { height: auto; min-height: 56px; padding-block: 9px; }
+  :root[data-shell="browser"] .start-group { padding: 40px 0; }
+}
+@container (max-width: 360px) {
+  :root[data-shell="browser"] .library-head { gap: 4px; }
+  :root[data-shell="browser"] .library-page .library-open { padding: 0 8px; }
+  :root[data-shell="browser"] .library-header { gap: 6px; }
+}

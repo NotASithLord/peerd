@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { evalIn, waitFor, PANEL_METRICS } from './e2e-harness.mjs';
-import { discoverSurface } from './starter-visuals.mjs';
+import { discoverSurface, PRODUCT } from './starter-visuals.mjs';
 
 // Reads Discover sends while the peer network is on. Any other route but the
 // inspection is an effect. why the copy read: a link page of an installed app
@@ -43,7 +43,7 @@ const renderSection = (mode) => `(async () => {
   }
 })()`;
 
-// The one-flow Discover: "Paste link" opens the share row in place, and
+// The one-flow Discover: "Open a shared link" opens the share row in place, and
 // "Check link" opens the app page for that exact link.
 const renderShareLink = (mode) => `(async () => {
   const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -105,10 +105,10 @@ const rootHas = (now, before) => `document.querySelector('#e2e-manual-address')?
   .includes(${JSON.stringify(PHASE2 ? now : before)})`;
 const SHARE_LINK_READY = {
   off: rootHas('Turn on the peer network first.', 'Join the peer network first.'),
-  verified: panelButton('Install and share'),
+  verified: panelButton(discoverSurface().versions ? 'Add to Library' : 'Install and share'),
   rejected: rootHas('This link points to one file inside an app.', 'File paths are not supported'),
   unknown: `${panelButton(PHASE2 ? 'Check again' : 'Refresh')}
-    && ${rootHas('peerd is not sure the install finished.', 'peerd could not confirm whether the install finished.')}`,
+    && ${rootHas(`${PRODUCT} is not sure the install finished.`, 'peerd could not confirm whether the install finished.')}`,
   installed: panelButton('Open'),
 };
 

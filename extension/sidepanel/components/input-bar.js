@@ -71,11 +71,26 @@ import {
  * @property {UnconfirmedSend|null} unconfirmedSend
  * @property {string|null} [adoptedOperationId]  the pending record whose text filled the composer
  * @property {HTMLInputElement|null} fileInputEl
- * @property {string|null} [sendAccent]
  * @property {(() => void)|null} [resizeListener]
+ * @property {string} lockedValue
+ * @property {string} stagedLockedDraft
+ * @property {boolean} showingStagedLockedDraft
+ * @property {boolean} _wasUnlocked
+ * @property {number} [lastAdoptDraftNonce]
  */
 
 const CHAT_INPUT_TARGET = 'chat-input';
+const STAGED_LOCKED_DRAFT_KEY = 'peerd.locked-draft.v1';
+const loadStagedLockedDraft = () => {
+  try { return localStorage.getItem(STAGED_LOCKED_DRAFT_KEY) || ''; } catch { return ''; }
+};
+/** @param {string} text */
+const saveStagedLockedDraft = (text) => {
+  try {
+    if (text) localStorage.setItem(STAGED_LOCKED_DRAFT_KEY, text);
+    else localStorage.removeItem(STAGED_LOCKED_DRAFT_KEY);
+  } catch { /* ignore */ }
+};
 
 // The last composerPrefill nonce adopted (§4c). MODULE-level, not component
 // state: the surface never clears composerPrefill, and InputBar unmounts on
@@ -83,15 +98,6 @@ const CHAT_INPUT_TARGET = 'chat-input';
 // state would die with it and the remounted bar would re-adopt the stale
 // prefill over whatever chat's saved draft is now in view.
 let consumedPrefillNonce = 0;
-
-// The five brand custom props (sidepanel :root — same palette as
-// shared/brand.css). The send disc draws ONE of these at random per
-// draft (picked when the draft starts, stable until cleared — no
-// per-keystroke strobing). why: the composer's send moment is the
-// panel chrome's single color accent, and randomizing WHICH brand
-// color keeps the five-color identity alive without ever showing more
-// than one at a time (owner experiment, 2026-06-12).
-const SEND_ACCENTS = ['--cyan', '--red', '--amber', '--green', '--magenta'];
 
 const ARROW_ICON = () => m('svg', {
   viewBox: '0 0 16 16', width: 15, height: 15, 'aria-hidden': 'true',
@@ -278,73 +284,126 @@ export const sendAgentWithCustody = async ({ send, message, pending, currentSess
  *   attrs: {
  *     state: ChatState, send: Send, voiceManager?: any,
  *     goalArmed?: boolean, onGoalSent?: () => void, onSubmit?: () => void,
+ *     onLockedSubmit?: (req: { text: string, goal: boolean }) => void,
+ *     adoptDraft?: { text: string, nonce: number } | null,
  *   },
  * }} InputBarVnode
  */
 
+/**
+ * Single draft-selection function for display, Enter, Send, and goal mode so
+ * blank input never falls back to a hidden draft.
+ * @param {{ showingStagedLockedDraft?: boolean, stagedLockedDraft?: string, value?: string, lockedValue?: string }} ui
+ * @param {boolean} unlockedKnown
+ */
+export const selectActiveComposerDraft = (ui, unlockedKnown) => {
+  if (!unlockedKnown) {
+    const raw = ui.lockedValue ?? '';
+    return { source: /** @type {const} */ ('locked'), raw, text: raw.trim() };
+  }
+  const staged = ui.stagedLockedDraft ?? '';
+  if (ui.showingStagedLockedDraft) {
+    return { source: /** @type {const} */ ('staged'), raw: staged, text: staged.trim() };
+  }
+  const session = ui.value ?? '';
+  return { source: /** @type {const} */ ('session'), raw: session, text: session.trim() };
+};
+
 export const InputBar = {
   /** @param {InputBarVnode} vnode */
   oninit(vnode) {
-    // Restore this chat's saved draft (empty for a fresh / never-drafted chat).
-    // _sid tracks which chat the draft belongs to; the view swaps drafts when the
-    // session changes (keying a lone child among unkeyed siblings throws, so we
-    // handle the switch in-place instead of remounting).
-    vnode.state._sid = vnode.attrs.state?.session?.sessionId;
-    vnode.state.value = loadDraft(vnode.state._sid);
+    const state = vnode.attrs.state;
+    const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
+    const unlockedKnown = !vaultLocked && state?.hydrated !== false;
+    vnode.state._wasUnlocked = unlockedKnown;
+    vnode.state._sid = unlockedKnown ? state?.session?.sessionId : null;
+    vnode.state.value = unlockedKnown ? loadDraft(vnode.state._sid) : '';
+    vnode.state.lockedValue = '';
+    vnode.state.stagedLockedDraft = unlockedKnown ? loadStagedLockedDraft() : '';
+    vnode.state.showingStagedLockedDraft = unlockedKnown && vnode.state.stagedLockedDraft.trim().length > 0;
     vnode.state.busy = false;
-    // why: the transcriber streams partial chunks until it COMMITS
-    // them. We keep a baseline so partials overwrite themselves but
-    // committed chunks stick.
     vnode.state.transcriptBaseline = '';
-    // Composer palette state.
-    vnode.state.trigger = null;       // current activeTrigger() result | null
-    vnode.state.paletteIndex = 0;     // active option in the popup
-    vnode.state.dismissed = null;     // text whose popup Escape closed
-    vnode.state.items = {};           // { commands?, tabs?, files? } cache
-    vnode.state.itemsKey = null;      // which type the cache currently holds
-    vnode.state.el = null;            // the textarea DOM node
-    // File attachments staged for the next send.
-    vnode.state.attachments = [];     // [{ name, mediaType, size, data }]
-    vnode.state.attachError = null;   // one-line refusal shown by the chips
-    vnode.state.unconfirmedSend = loadUnconfirmed(vnode.state._sid)
-      ?? (vnode.state._sid ? loadUnconfirmed(null) : null);
-    if (vnode.state.unconfirmedSend && !vnode.state.value) {
+    vnode.state.trigger = null;
+    vnode.state.paletteIndex = 0;
+    vnode.state.dismissed = null;
+    vnode.state.items = {};
+    vnode.state.itemsKey = null;
+    vnode.state.el = null;
+    vnode.state.attachments = [];
+    vnode.state.attachError = null;
+    vnode.state.unconfirmedSend = unlockedKnown
+      ? (loadUnconfirmed(vnode.state._sid) ?? (vnode.state._sid ? loadUnconfirmed(null) : null))
+      : null;
+    if (unlockedKnown && vnode.state.unconfirmedSend && !vnode.state.value) {
       vnode.state.adoptedOperationId = vnode.state.unconfirmedSend.operationId;
       vnode.state.value = vnode.state.unconfirmedSend.text;
       saveDraft(vnode.state._sid, vnode.state.value);
     }
-    if (vnode.state._sid && vnode.state.unconfirmedSend?.sessionId === null) {
+    if (unlockedKnown && vnode.state._sid && vnode.state.unconfirmedSend?.sessionId === null) {
       saveUnconfirmed(vnode.state._sid, vnode.state.unconfirmedSend);
       saveUnconfirmed(null, null);
     }
     vnode.state.sendError = vnode.state.unconfirmedSend
       ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
       : null;
-    vnode.state.fileInputEl = null;   // the hidden <input type=file>
+    vnode.state.fileInputEl = null;
+    vnode.state.lastAdoptDraftNonce = vnode.attrs.adoptDraft?.nonce ?? 0;
   },
 
   /** @param {InputBarVnode} vnode */
   onremove(vnode) {
-    // Persist the in-progress draft on unmount (chat switch / click-away).
-    saveDraft(vnode.attrs.state?.session?.sessionId, vnode.state.value);
+    if (vnode.state._wasUnlocked) saveDraft(vnode.state._sid, vnode.state.value);
   },
 
   /** @param {InputBarVnode} vnode */
-  view: ({ attrs: { state, send, voiceManager, goalArmed, onGoalSent, onSubmit }, state: ui }) => {
+  view: ({ attrs: { state, send, voiceManager, goalArmed, onGoalSent, onSubmit, onLockedSubmit, adoptDraft = null }, state: ui }) => {
     const streaming = !!state.streaming;
-    const sid = state.session?.sessionId;
-    // Switched chats → save the draft we were holding and load the new chat's.
-    if (sid !== ui._sid) {
+    const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
+    const unlockedKnown = !vaultLocked && state?.hydrated !== false;
+    const sid = unlockedKnown ? state.session?.sessionId : null;
+    if (ui._wasUnlocked && !unlockedKnown) {
+      saveDraft(ui._sid, ui.value);
+      ui._wasUnlocked = false;
+      ui._sid = null;
+      ui.value = '';
+      ui.lockedValue = '';
+      ui.stagedLockedDraft = '';
+      ui.showingStagedLockedDraft = false;
+      ui.transcriptBaseline = '';
+      ui.attachments = [];
+      ui.attachError = null;
+      ui.unconfirmedSend = null;
+      ui.sendError = null;
+      closePalette(ui);
+    } else if (!ui._wasUnlocked && unlockedKnown) {
+      ui._wasUnlocked = true;
+      ui._sid = sid;
+      ui.lockedValue = '';
+      ui.value = loadDraft(sid);
+      ui.stagedLockedDraft = loadStagedLockedDraft();
+      ui.showingStagedLockedDraft = ui.stagedLockedDraft.trim().length > 0;
+      ui.transcriptBaseline = '';
+      ui.attachments = [];
+      ui.attachError = null;
+      ui.unconfirmedSend = loadUnconfirmed(sid) ?? (sid ? loadUnconfirmed(null) : null);
+      if (ui.unconfirmedSend && !ui.value) {
+        ui.adoptedOperationId = ui.unconfirmedSend.operationId;
+        ui.value = ui.unconfirmedSend.text;
+        saveDraft(sid, ui.value);
+      }
+      if (sid && ui.unconfirmedSend?.sessionId === null) {
+        saveUnconfirmed(sid, ui.unconfirmedSend);
+        saveUnconfirmed(null, null);
+      }
+      ui.sendError = ui.unconfirmedSend
+        ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
+        : null;
+      closePalette(ui);
+    } else if (unlockedKnown && sid !== ui._sid) {
       const freshChatPending = ui._sid == null ? ui.unconfirmedSend : null;
       saveDraft(ui._sid, ui.value);
       ui.value = loadDraft(sid);
       ui.transcriptBaseline = '';
-      // why: staged files belong to the chat they were attached in — InputBar
-      // isn't remounted on an in-place switch, so without this the chips (and
-      // their base64 bytes) ride into the switched-to chat and upload with ITS
-      // next send: a private file into the wrong conversation. Drafts persist
-      // text per-chat; attachment bytes don't, so clear them (the user
-      // re-stages in the new chat if they meant to).
       ui.attachments = [];
       ui.attachError = null;
       ui.unconfirmedSend = loadUnconfirmed(sid) ?? freshChatPending;
@@ -359,18 +418,17 @@ export const InputBar = {
         ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
         : null;
       ui._sid = sid;
-      // The popup belonged to the previous chat's draft.
       closePalette(ui);
     }
-    // A first send creates its session inside the worker. If the state push with
-    // that new id wins the race against a lost send reply, the pending fence was
-    // necessarily persisted under `new`; adopt it conservatively rather than
-    // letting the newly identified chat expose an unfenced Send button.
-    // why !ui.busy on both adoption branches: this composer's own send persists
-    // its record BEFORE awaiting the reply, and Mithril redraws as soon as the
-    // submit handler yields. Adopting that record would put the sent text back
-    // into the composer, where Enter sends it again.
-    if (!ui.unconfirmedSend && sid && !ui.busy) {
+    if (unlockedKnown && adoptDraft && adoptDraft.nonce !== (ui.lastAdoptDraftNonce ?? 0)) {
+      ui.lastAdoptDraftNonce = adoptDraft.nonce;
+      ui.stagedLockedDraft = adoptDraft.text;
+      saveStagedLockedDraft(adoptDraft.text);
+      ui.showingStagedLockedDraft = true;
+      ui.transcriptBaseline = adoptDraft.text;
+      closePalette(ui);
+    }
+    if (unlockedKnown && !ui.unconfirmedSend && sid && !ui.busy) {
       const freshPending = loadUnconfirmed(null);
       if (freshPending) {
         ui.unconfirmedSend = freshPending;
@@ -385,20 +443,16 @@ export const InputBar = {
         saveUnconfirmed(null, null);
       }
     }
-    const persistedPending = loadUnconfirmed(sid) ?? (sid ? loadUnconfirmed(null) : null);
-    if (!ui.unconfirmedSend && persistedPending && !ui.busy) {
+    const persistedPending = unlockedKnown ? (loadUnconfirmed(sid) ?? (sid ? loadUnconfirmed(null) : null)) : null;
+    if (unlockedKnown && !ui.unconfirmedSend && persistedPending && !ui.busy) {
       ui.unconfirmedSend = persistedPending;
-      // why fill only an empty composer: the record may belong to another
-      // window's send; that window owns the text, this one keeps its own draft.
       if (!ui.value.trim()) {
         ui.adoptedOperationId = persistedPending.operationId;
         ui.value = persistedPending.text;
         saveDraft(sid, ui.value);
       }
       ui.sendError = 'Message unconfirmed.';
-    } else if (ui.unconfirmedSend && !persistedPending && !ui.busy) {
-      // The record settled elsewhere: clear only a copy this composer adopted
-      // from it, never text the user typed.
+    } else if (unlockedKnown && ui.unconfirmedSend && !persistedPending && !ui.busy) {
       const adopted = ui.unconfirmedSend.source === 'starter'
         || ui.adoptedOperationId === ui.unconfirmedSend.operationId;
       if (adopted && ui.value === ui.unconfirmedSend.text) {
@@ -408,10 +462,7 @@ export const InputBar = {
       ui.unconfirmedSend = null;
       ui.sendError = null;
     }
-    // §4c one-shot prefill: a card action typed the user's likely next message
-    // into the draft. Nonce-guarded so one click adopts once - after that it is
-    // an ordinary draft the user edits, sends, or deletes. It never sends.
-    const prefill = state.composerPrefill;
+    const prefill = unlockedKnown ? state.composerPrefill : null;
     if (prefill && prefill.nonce !== consumedPrefillNonce) {
       consumedPrefillNonce = prefill.nonce;
       ui.value = prefill.text;
@@ -420,20 +471,27 @@ export const InputBar = {
       requestAnimationFrame(() => ui.el?.focus());
     }
     const composer = composerForState(state);
-    const canSend = !!composer.canSend;
-    const unavailableCopy = canSend ? null : composerUnavailableCopy(composer, { compact: true });
-    const warningCopy = composerWarningCopy(composer);
-    // Attachments are Anthropic-only (image/document content blocks).
-    // Same gate expression as chat-view's EffortDial: the session's
-    // bound provider, else the one a fresh chat would bind to.
+    const canSend = unlockedKnown && !!composer.canSend;
+    const canSubmit = canSend || (vaultLocked && typeof onLockedSubmit === 'function');
+    const unavailableCopy = canSubmit ? null : composerUnavailableCopy(composer, { compact: true });
+    const warningCopy = unlockedKnown ? composerWarningCopy(composer) : null;
     const canAttach = canSend && composer.provider === 'anthropic';
     const documentReaderAvailable = state.capabilities?.documentReader?.status === 'available';
+    const activeDraft = selectActiveComposerDraft(ui, unlockedKnown);
+    const showingStaged = activeDraft.source === 'staged';
+    const activeValue = activeDraft.raw;
 
     /** @param {Event} [e] */
     const submit = async (e) => {
       e?.preventDefault?.();
-      const text = ui.value.trim();
-      if (!text || ui.busy || ui.unconfirmedSend || !canSend) return;
+      const draft = selectActiveComposerDraft(ui, unlockedKnown);
+      const fromStaged = draft.source === 'staged';
+      const text = draft.text;
+      if (!text || ui.busy || ui.unconfirmedSend || !canSubmit) return;
+      if (vaultLocked && typeof onLockedSubmit === 'function') {
+        onLockedSubmit({ text, goal: !!goalArmed });
+        return;
+      }
       ui.sendError = null; onSubmit?.();
       const operationId = `send.${Date.now().toString(36)}.${crypto.randomUUID()}`;
 
@@ -448,8 +506,14 @@ export const InputBar = {
           hadAttachments: false, source: /** @type {const} */ ('composer'),
         };
         ui.busy = true;
-        ui.value = '';
-        saveDraft(sid, '');
+        if (fromStaged) {
+          ui.stagedLockedDraft = '';
+          ui.showingStagedLockedDraft = false;
+          saveStagedLockedDraft('');
+        } else {
+          ui.value = '';
+          saveDraft(sid, '');
+        }
         ui.transcriptBaseline = '';
         closePalette(ui);
         try {
@@ -468,7 +532,15 @@ export const InputBar = {
           if (reply?.ok) onGoalSent?.();
           else {
             const unresolved = reply?.outcomeKnown === false ? pending : null;
-            if (ui._sid === sid) {
+            if (fromStaged) {
+              ui.stagedLockedDraft = text;
+              ui.showingStagedLockedDraft = true;
+              saveStagedLockedDraft(text);
+              ui.sendError = reply?.outcomeKnown === false
+                ? 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.'
+                : 'The agent service was unavailable. Your goal is still here; try again.';
+              if (unresolved) ui.unconfirmedSend = unresolved;
+            } else if (ui._sid === sid) {
               ui.value = text;
               ui.sendError = reply?.outcomeKnown === false
                 ? 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.'
@@ -479,10 +551,14 @@ export const InputBar = {
             }
           }
         } catch {
-          if (ui._sid === sid) ui.value = text;
+          if (fromStaged) {
+            ui.stagedLockedDraft = text;
+            ui.showingStagedLockedDraft = true;
+            saveStagedLockedDraft(text);
+          } else if (ui._sid === sid) ui.value = text;
           else saveDraft(sid, text);
           ui.sendError = 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.';
-          if (ui._sid === sid) ui.unconfirmedSend = pending;
+          if (fromStaged || ui._sid === sid) ui.unconfirmedSend = pending;
         } finally {
           ui.busy = false;
           m.redraw();
@@ -499,8 +575,14 @@ export const InputBar = {
         hadAttachments: !!attachments, source: /** @type {const} */ ('composer'),
       };
       ui.busy = true;
-      ui.value = '';
-      saveDraft(sid, '');          // sent → clear the saved draft for this chat
+      if (fromStaged) {
+        ui.stagedLockedDraft = '';
+        ui.showingStagedLockedDraft = false;
+        saveStagedLockedDraft('');
+      } else {
+        ui.value = '';
+        saveDraft(sid, '');          // sent → clear the saved draft for this chat
+      }
       ui.transcriptBaseline = '';
       ui.attachments = [];
       ui.attachError = null;
@@ -529,7 +611,21 @@ export const InputBar = {
         // back on the ORIGINAL chat's draft (attachment bytes can't ride a
         // draft, so they drop — re-staging is the cost of a failed send + a
         // switch).
-        if (ui._sid === sid) {
+        if (fromStaged) {
+          ui.stagedLockedDraft = text;
+          ui.showingStagedLockedDraft = true;
+          saveStagedLockedDraft(text);
+          if (attachments) ui.attachments = attachments;
+          if (attachments && reply?.error) ui.attachError = reply.outcomeKnown === false
+            ? 'Peerd could not confirm the attachment send.' : reply.error;
+          ui.sendError = reply?.outcomeKnown === false
+            ? 'Peerd could not confirm whether the message started. Check this chat before sending the restored draft again.'
+            : 'The message was not sent. Your draft was restored; try again.';
+          if (reply?.outcomeKnown === false) {
+            ui.unconfirmedSend = pending;
+            saveUnconfirmed(sid, ui.unconfirmedSend);
+          }
+        } else if (ui._sid === sid) {
           ui.value = text;
           if (attachments) ui.attachments = attachments;
           // Surface the SW's fail-closed refusal (e.g. an over-cap file)
@@ -795,7 +891,7 @@ export const InputBar = {
         ? 'Describe a goal to run autonomously…'
         : streaming
           ? 'Type to steer the current turn…'
-          : 'Message peerd…';
+          : 'Message Peerd…';
 
     // aria-activedescendant points at the active option when the palette
     // lists one, so screen readers announce the highlighted candidate. An
@@ -809,14 +905,9 @@ export const InputBar = {
     // mic is actively listening: transcript chunks make the value
     // non-empty mid-recording, and morphing the live mic away under the
     // user's voice would orphan the recording with no way to stop it.
-    const listening = voiceManager?.getState?.()?.status === 'listening';
-    const hasDraft = !!ui.value.trim();
-    const armed = hasDraft && canSend && !listening;
-    if (hasDraft && !ui.sendAccent) {
-      ui.sendAccent = SEND_ACCENTS[Math.floor(Math.random() * SEND_ACCENTS.length)];
-    } else if (!hasDraft) {
-      ui.sendAccent = null;
-    }
+    const listening = unlockedKnown && voiceManager?.getState?.()?.status === 'listening';
+    const hasDraft = !!activeDraft.text;
+    const armed = hasDraft && canSubmit && !listening;
 
     return m('form.input-bar', { onsubmit: submit }, [
       unavailableCopy || warningCopy || ui.sendError ? m('p.composer-readiness-note', {
@@ -825,7 +916,7 @@ export const InputBar = {
         'aria-live': unavailableCopy || ui.sendError ? 'assertive' : 'polite',
       }, ui.sendError ?? unavailableCopy ?? warningCopy) : null,
       m('.composer-wrap', [
-        paletteOpen ? m(CommandPalette, {
+        unlockedKnown && paletteOpen ? m(CommandPalette, {
           trigger: ui.trigger,
           items: ui.items,
           index: ui.paletteIndex,
@@ -833,12 +924,36 @@ export const InputBar = {
           onhover: (/** @type {number} */ i) => { ui.paletteIndex = i; },
         }) : null,
         // One unified field: the textarea and its action row share a
+        unlockedKnown && ((ui.showingStagedLockedDraft && ui.value.trim())
+          || (!ui.showingStagedLockedDraft && ui.stagedLockedDraft.length > 0))
+          ? m('.draft-choice-bar', { role: 'status' }, [
+              m('span', showingStaged
+                ? 'Saved draft for this chat kept separately.'
+                : 'Message typed while locked kept separately.'),
+              m('button.linklike', {
+                type: 'button',
+                onclick: () => {
+                  ui.showingStagedLockedDraft = !showingStaged;
+                  m.redraw();
+                },
+              }, showingStaged ? 'Switch to saved draft' : 'Use locked message'),
+              m('button.linklike', {
+                type: 'button',
+                onclick: () => {
+                  ui.stagedLockedDraft = '';
+                  ui.showingStagedLockedDraft = false;
+                  saveStagedLockedDraft('');
+                  m.redraw();
+                },
+              }, 'Discard locked message'),
+            ])
+          : null,
         // single rounded boundary; every control inside is a ghost.
         m('.composer', [
           m('textarea', {
             rows: 2,
-            placeholder,
-            value: ui.value,
+            placeholder: vaultLocked && typeof onLockedSubmit === 'function' ? 'Message Peerd…' : placeholder,
+            value: activeValue,
             'aria-autocomplete': 'list',
             'aria-expanded': paletteOpen ? 'true' : 'false',
             'aria-controls': paletteOpen ? 'composer-palette' : undefined,
@@ -864,16 +979,25 @@ export const InputBar = {
             // resizing here keeps the height in step with all of them.
             onupdate: (/** @type {{ dom: HTMLTextAreaElement }} */ vnode) => autosize(vnode.dom),
             onkeydown: onKeydown,
-            onkeyup: refreshTrigger,
-            onclick: refreshTrigger,
-            onpaste: onPaste,
+            onkeyup: unlockedKnown ? refreshTrigger : undefined,
+            onclick: unlockedKnown ? refreshTrigger : undefined,
+            onpaste: unlockedKnown ? onPaste : undefined,
             oninput: (/** @type {Event} */ e) => {
-              ui.value = /** @type {HTMLTextAreaElement} */ (e.target).value;
+              const nextValue = /** @type {HTMLTextAreaElement} */ (e.target).value;
+              if (!unlockedKnown) {
+                ui.lockedValue = nextValue;
+                return;
+              }
+              if (ui.showingStagedLockedDraft) {
+                ui.stagedLockedDraft = nextValue;
+                saveStagedLockedDraft(nextValue);
+                if (!ui.unconfirmedSend) ui.sendError = null;
+                ui.transcriptBaseline = nextValue;
+                return;
+              }
+              ui.value = nextValue;
               if (!ui.unconfirmedSend) ui.sendError = null;
-              saveDraft(sid, ui.value);   // persist the draft as you type (per chat)
-              // why: any keyboard edit resets the transcription baseline
-              // to the current value so the next voice chunk appends to
-              // what the user just typed.
+              saveDraft(sid, ui.value);
               ui.transcriptBaseline = ui.value;
               refreshTrigger();
             },
@@ -955,12 +1079,8 @@ export const InputBar = {
             }, '■ Stop') : null,
             // The morph slot: mic and send disc stacked; .is-armed
             // crossfades mic→send (CSS owns the animation; reduced
-            // motion gets a plain swap). The disc's color is the
-            // per-draft accent pick.
-            m('.composer-slot', {
-              class: armed ? 'is-armed' : '',
-              style: ui.sendAccent ? `--send-accent: var(${ui.sendAccent})` : undefined,
-            }, [
+            // motion gets a plain swap).
+            m('.composer-slot', { class: armed ? 'is-armed' : '' }, [
               voiceManager ? m(MicButton, {
                 manager: voiceManager,
                 targetId: CHAT_INPUT_TARGET,
@@ -969,7 +1089,7 @@ export const InputBar = {
               }) : null,
               m('button.send-btn', {
                 type: 'submit',
-                disabled: !canSend || ui.busy || !!ui.unconfirmedSend || !ui.value.trim(),
+                disabled: !canSubmit || ui.busy || !!ui.unconfirmedSend || !activeDraft.text,
                 'aria-label': unavailableCopy ?? (goalArmed ? 'Start an autonomous run on this goal'
                   : streaming ? 'Send and steer the current turn' : 'Send'),
                 title: unavailableCopy ?? (goalArmed

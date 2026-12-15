@@ -27,7 +27,7 @@ const rowState = (root) => ({
 });
 
 describe('options.dweb live-stop status', () => {
-  it('routes Chat rooms to an explicit Discover choice without changing network consent', async () => {
+  it('opens Contacts and Network status without offering Chat rooms or changing network consent', async () => {
     const root = document.createElement('div'); document.body.appendChild(root);
     const state = {settings:{dwebEnabled:true,dwebAgentEnabled:false}};
     let writes = 0;
@@ -43,17 +43,13 @@ describe('options.dweb live-stop status', () => {
       tabs.query = async () => [];
       tabs.create = async (/** @type {{url:string}} */ options) => {opened=options.url; return {id:1};};
       m.mount(root,{view:()=>m(DwebSection,{state,send:async()=>{writes++;return {ok:true};},loadStatus:async()=>null})});
-      // The heading is the app's plain name, and a sentence names it as an app, never as rooms.
-      expect([...root.querySelectorAll('h3')].map(node => node.textContent)).toContain('Chat rooms');
-      expect(root.textContent).toContain('In Discover, choose Add and open Chat rooms.');
-      expect(root.textContent).toContain('open the Chat rooms app there and join the same room code.');
-      expect(root.textContent.includes('dweb demo')).toBe(false);
-      expect(/commons/i.test(root.textContent ?? '')).toBe(false);
-      expect(root.textContent).toContain('same named room');
-      expect(root.textContent.includes('pre-loaded')).toBe(false);
-      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')].find(button=>button.textContent==='Open Discover')).click();
-      await settle();
-      expect(opened).toBe(`${browser.runtime.getURL('home/home.html')}#discover`);
+      expect(/chat rooms|commons|same named room|pre-loaded|dweb demo/i.test(root.textContent ?? '')).toBe(false);
+      // Contacts and Network status are Home views; each link opens its view.
+      for (const [name, view] of [['Contacts', 'contacts'], ['Network status', 'network']]) {
+        /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('.dweb-home-links button')].find(button=>button.textContent===name)).click();
+        await settle();
+        expect(opened).toBe(`${browser.runtime.getURL('home/home.html')}#${view}`);
+      }
       expect(writes).toBe(0);
       expect(rowState(root).checked).toBe('true');
     } finally {
@@ -106,6 +102,23 @@ describe('options.dweb live-stop status', () => {
         { dwebEnabled: false },
         { dwebEnabled: false },
       ]);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+    }
+  });
+
+  it('shows the Contacts and Network status links only while the peer network is on', () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const state = { settings: { dwebEnabled: false, dwebAgentEnabled: false } };
+    m.mount(root, { view: () => m(DwebSection, { state, send: async () => ({ ok: true }), loadStatus: async () => null }) });
+    try {
+      expect(root.querySelector('.dweb-home-links')).toBe(null);
+      state.settings.dwebEnabled = true;
+      m.redraw.sync();
+      expect([...root.querySelectorAll('.dweb-home-links button')].map((button) => button.textContent))
+        .toEqual(['Contacts', 'Network status']);
     } finally {
       m.mount(root, null);
       root.remove();

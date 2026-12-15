@@ -22,7 +22,7 @@ const arg = (flag) => {
   return i >= 0 ? process.argv[i + 1] : null;
 };
 const only = (arg('only') || '').split(',').map((s) => s.trim()).filter(Boolean);
-const visualStates = STATES.filter((s) => s.kind === 'visual' && (!only.length || only.includes(s.name)));
+const visualStates = STATES.filter((s) => (s.kind === 'visual' || s.visual === true) && (!only.length || only.includes(s.name)));
 const selectedStates = visualStates.map((state) => state.name);
 if (!visualStates.length) {
   console.error('[vs-base] no visual states selected');

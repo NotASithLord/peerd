@@ -134,8 +134,10 @@ export const main = () => {
       problems.push(`  [${name}] dweb module is present without a Firefox mesh host`);
     }
     for (const relativePath of [
+      'shared/dweb-signing-key.js',
       'offscreen/dweb-base.js', 'offscreen/dweb-custody-host.js',
       'offscreen/dweb-self.js', 'offscreen/dweb-transfer-host.js',
+      'offscreen/dweb-vault-seq-fence.js',
     ]) {
       if (existsSync(join(dir, relativePath))) {
         problems.push(`  [${name}] ${relativePath} is present without a Firefox mesh host`);

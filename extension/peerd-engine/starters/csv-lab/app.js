@@ -48,7 +48,7 @@ if (typeof document !== 'undefined') {
     const summary = summarize(parsed.rows.map(row => row[Number(el('column').value)]));
     el('stats').textContent = `Numbers: ${summary.count}. Empty or not a number: ${summary.missing}. Smallest: ${summary.min ?? 'none'}. Largest: ${summary.max ?? 'none'}. Average: ${summary.mean ?? 'none'}. Middle value: ${summary.median ?? 'none'}.`;
     const canvas = el('chart'), ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = matchMedia('(prefers-color-scheme: dark)').matches ? '#ddd' : '#222';
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--blue').trim();
     const values = summary.numeric.slice(0, 100), max = Math.max(1, ...values.map(Math.abs));
     values.forEach((value, i) => ctx.fillRect(i * canvas.width / values.length, 120, Math.max(1, canvas.width / values.length - 2), -value / max * 110));
     canvas.setAttribute('aria-label', `Bar chart of the first ${values.length} numbers in the column. Numbers below zero go below the middle line.`);

@@ -284,7 +284,7 @@ export const ProvidersSection = {
           ui.keyUncertain[name] = uncertain;
           ui.keyMsg[name] = { ok: false, text: mutationFailureCopy(reply, {
             action: 'saving the provider key', fallback: 'The provider key could not be saved.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           }) };
         }
       } finally {
@@ -332,7 +332,7 @@ export const ProvidersSection = {
             text: uncertain ? 'Peerd could not confirm the provider test. Refresh before testing again.'
               : reply?.error === 'invalid-key' ? 'Provider rejected the key (401). Double-check it.'
               : reply?.error === 'no-key' ? 'No key saved for this provider yet.'
-              : reply?.error === 'locked' ? 'Vault is locked — unlock in the peerd panel first.'
+              : reply?.error === 'locked' ? 'Vault is locked - unlock in the Peerd panel first.'
               : reply?.error === 'no-models' ? 'Ollama is running, but it has no models installed. Get one with: ollama pull qwen3:8b'
               : name === 'ollama' && reply?.error === 'unreachable'
                 ? 'Couldn’t reach Ollama. Start it with: ollama serve'
@@ -480,7 +480,7 @@ export const ProvidersSection = {
                   oncreate: editing ? (/** @type {{ dom: HTMLInputElement }} */ vn) => vn.dom.focus() : undefined,
                   oninput: (/** @type {{ target: HTMLInputElement }} */ e) => { ui.keyInput[p.name] = e.target.value; },
                 }),
-                m('button', { type: 'submit', disabled: busy || !draft.trim() },
+                m('button.primary', { type: 'submit', disabled: busy || !draft.trim() },
                   busy ? '…' : p.hasKey ? 'Replace' : 'Save'),
                 editing
                   ? m('button.secondary', {
@@ -573,7 +573,7 @@ export const ProvidersSection = {
     };
 
     return m('div', [
-      m('p', 'Bring your own key — set one per provider; each is stored '
+      m('p', 'Bring your own key. Set one per provider; each is stored '
         + 'independently and encrypted in the vault. OpenRouter is an '
         + 'OpenAI-compatible gateway to many vendors’ models. Z.ai serves '
         + 'its GLM models (GLM-5.2, …) from a direct OpenAI-compatible '
@@ -696,7 +696,7 @@ export const ProvidersSection = {
           }),
         ]),
         m('p.hint', { id: 'runner-model-hint' }, [
-          'The web actor — peerd’s page reader and operator — runs on a fast, cheap ',
+          'The web actor - Peerd’s page reader and operator - runs on a fast, cheap ',
           'model. Leave blank for Automatic: ',
           ...(localRunnerCapable
             ? ['use Local WebGPU when its model is installed; otherwise use ']
@@ -810,7 +810,7 @@ const OllamaRecommendation = {
           // suggest the smallest tier rather than nothing.
           ? [
               m('p', [
-                'This browser exposes no hardware signals (WebGPU unavailable), so peerd can’t size this machine. ',
+                'This browser exposes no hardware signals (WebGPU unavailable), so Peerd can’t size this machine. ',
                 m('code', smallest.model),
                 ` (${smallest.sizeClass}-class) is a safe starting point.`,
               ]),

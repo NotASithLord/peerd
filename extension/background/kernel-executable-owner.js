@@ -78,7 +78,16 @@ export const makeKernelExecutableAdmission = (gates) => (
   if (route === 'import/inspect' || route === 'import/apply') {
     return gates.options?.(sender, message) === true;
   }
-  if (route === 'apps/delete') return gates.home?.(sender, message) === true;
+  if (route === 'apps/delete' || route === 'apps/make-version') return gates.home?.(sender, message) === true;
+  // why Home only: these routes take a key and read the packaged file themselves.
+  if (route === 'starters/inspect' || route === 'starters/add') return gates.home?.(sender, message) === true;
+  // why: Home reads art for the apps it lists. An app tab reads only its own.
+  if (route === 'apps/art') {
+    const ids = message?.appIds;
+    return gates.home?.(sender, message) === true
+      || (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === 'string'
+        && gates.app?.(sender, { appId: ids[0] }) === true);
+  }
   if (route === 'app/actor-chat') return gates.app?.(sender, message) === true;
   if (RELAY_ROUTES.has(route)) return gates.relay?.(sender, message) === true;
   if (ENGINE_ATTACH_ROUTES.has(route)) return gates.engine?.(route, sender, message) === true;
@@ -150,15 +159,27 @@ export const createKernelExecutableOwner = (deps) => {
   });
   /** @type {Record<string,(message?:any,sender?:any)=>Promise<any>|any>} */
   const routes = Object.fromEntries(KERNEL_EXECUTABLE_ROUTE_NAMES.map((name) => [name, async (
-    /** @type {any} */ message = {}, /** @type {any} */ sender = undefined,
+    /** @type {any} */ message = {}, /** @type {any} */ sender = undefined, /** @type {any} */ context = undefined,
   ) => {
     if (deps.admit(name, message, sender) !== true) {
       return { ok: false, error: 'kernel-route-unauthorized', outcomeKnown: true };
     }
+    const unlockedAtEntry = typeof context?.unlockedAtEntry === 'boolean'
+      ? context.unlockedAtEntry
+      : ((name === 'apps/delete' || name === 'app/actor-chat')
+        && typeof deps.captureUnlockAuthority === 'function'
+        ? deps.captureUnlockAuthority()() : undefined);
+    if (name === 'app/actor-chat' && unlockedAtEntry === false) {
+      return { ok: false, error: 'vault-locked', outcomeKnown: true };
+    }
     let runtime;
     try { runtime = await load(); }
     catch (cause) { return startupFailure(cause); }
-    try { return await runtime.routes[name](message, sender); }
+    try {
+      return await (unlockedAtEntry !== undefined
+        ? runtime.routes[name](message, sender, { unlockedAtEntry })
+        : runtime.routes[name](message, sender));
+    }
     catch { return dispatchFailure(); }
   }]));
   let transferRoutes = null;
@@ -170,11 +191,22 @@ export const createKernelExecutableOwner = (deps) => {
     deps.privateTransfer,
     (/** @type {symbol} */ authorization) => Object.fromEntries(
       KERNEL_TRANSFER_ROUTE_NAMES.map((name) => [name, async (message = {}) => {
+        const gated = name === 'transfer/import' || name === 'transfer/export';
+        const isCurrent = gated && typeof deps.captureUnlockAuthority === 'function'
+          ? deps.captureUnlockAuthority() : null;
+        if (isCurrent && !isCurrent()) {
+          return { ok: false, error: 'vault-locked', outcomeKnown: true };
+        }
         let privateRoutes;
         try {
           privateRoutes = await makeTransferRoutes(authorization);
         } catch (cause) { return startupFailure(cause); }
-        try { return await privateRoutes[name](message); }
+        if (isCurrent && !isCurrent()) {
+          return { ok: false, error: 'vault-locked', outcomeKnown: true };
+        }
+        try {
+          return await privateRoutes[name](message, isCurrent ? { isCurrent } : undefined);
+        }
         catch { return dispatchFailure(); }
       }]),
     ),
@@ -256,15 +288,28 @@ export const createKernelExecutableControl = (deps) => {
   });
   const owner = createKernelExecutableOwner({
     admit,
+    captureUnlockAuthority: deps.captureUnlockAuthority,
     createRuntime: deps.createRuntime,
     loadRuntimeDeps: async () => ({
-      engine: { load: live.loadEngineLive },
-      actorChat: { load: live.loadActorChatRelays },
+      engine: {
+        load: live.loadEngineLive,
+        ...(typeof deps.captureUnlockAuthority === 'function'
+          ? { captureUnlockAuthority: deps.captureUnlockAuthority } : {}),
+      },
+      actorChat: {
+        load: live.loadActorChatRelays,
+        ...(typeof deps.captureUnlockAuthority === 'function'
+          ? { captureUnlockAuthority: deps.captureUnlockAuthority } : {}),
+      },
       relay: {
         dispatch: deps.dispatchRuntimeRelay,
         load: live.loadRelayRoutes,
       },
-      transfer: { load: live.loadTransferLive },
+      transfer: {
+        load: live.loadTransferLive,
+        ...(typeof deps.captureUnlockAuthority === 'function'
+          ? { captureUnlockAuthority: deps.captureUnlockAuthority } : {}),
+      },
     }),
     ...(deps.privateTransfer === false ? {} : { privateTransfer: {
       isOptionsSender: owns.options,
@@ -290,6 +335,10 @@ export const createKernelExecutableControl = (deps) => {
     timeoutCode: 'kernel-dweb-routes-load-timeout',
     beforeLoad: (name, message, sender) => dwebAdmission(name, message, sender)
       ? null : { ok: false, error: 'kernel-route-unauthorized', outcomeKnown: true },
+    captureContext: typeof deps.captureUnlockAuthority === 'function'
+      ? (name) => /^dweb\/base\/(share-app|room|announce)$/.test(name)
+        ? { unlockedAtEntry: deps.captureUnlockAuthority()() } : undefined
+      : undefined,
     load: live.loadDwebRoutes,
   }) : {};
   return Object.freeze({

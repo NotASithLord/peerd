@@ -16,6 +16,7 @@ import {
 import { loadDweb } from '/shared/dweb-loader.js';
 import { mountPullInPeerd, onPanelOpenChange, openPanel, panelKind } from '/shared/pull-in-peerd.js';
 import { isServiceWorkerSender } from '/shared/messaging.js';
+import { sameDocumentUrlIgnoringHash } from '/shared/sender-trust.js';
 import { createAppDataClient } from './app-data-client.js';
 import { mithrilClassicSource } from './mithril-classic-source.js';
 import { createDwebBridgeLifecycle } from './dweb-bridge-lifecycle.js';
@@ -23,6 +24,9 @@ import { showConsentBar } from './consent-bar.js';
 import { mountFullScreen } from './full-screen.js';
 import { makeAppActorAttachRecovery } from './actor-attach-recovery.js';
 import { mapError } from '/sidepanel/error-display.js';
+import { openHome } from '/shared/open-home.js';
+import { ICONS } from '/shared/icons.js';
+import { appFaviconHref, manageView } from './tab-identity.js';
 
 const uiRuntime = makeUiRuntimeClient({ browser });
 
@@ -47,6 +51,7 @@ const frame   = /** @type {HTMLIFrameElement} */ (byId('app-frame'));
 const editorPanel = byId('editor-panel');
 const editorMount = byId('editor-mount');
 const toggleBtn = byId('mode-toggle');
+const manageBtn = byId('manage-btn');
 const exportBtn = /** @type {HTMLButtonElement} */ (byId('export-btn'));
 const noticeStack = byId('app-notice-stack');
 const saveStatus = byId('app-save-status');
@@ -57,9 +62,31 @@ const actorChatDrawer = byId('actor-chat-drawer');
 const actorChatClose = /** @type {HTMLButtonElement} */ (byId('actor-chat-close'));
 const actorChatName = byId('actor-chat-name');
 const actorChatMessages = byId('actor-chat-messages');
+const actorChatCompose = byId('actor-chat-compose');
 const actorChatInput = /** @type {HTMLTextAreaElement} */ (byId('actor-chat-input'));
 const actorChatSend = /** @type {HTMLButtonElement} */ (byId('actor-chat-send'));
 const actorChatStatus = byId('actor-chat-status');
+const actorChatLocked = byId('actor-chat-locked');
+const actorChatUnlock = /** @type {HTMLButtonElement} */ (byId('actor-chat-unlock'));
+const actorChatCheck = byId('actor-chat-check');
+const actorChatRetry = /** @type {HTMLButtonElement} */ (byId('actor-chat-retry'));
+const vaultPromptRoot = byId('vault-prompt-root');
+
+// why a path per button: the buttons show an icon only, and the toggle
+// changes its icon with the mode.
+const VIEW_ICON = 'M7 4L20 12L7 20Z';
+/** @param {HTMLElement} button @param {string} d */
+const drawIcon = (button, d) => button.querySelector('path')?.setAttribute('d', d);
+/** @param {'Edit'|'View'} name */
+const nameToggle = (name) => {
+  toggleBtn.title = name;
+  toggleBtn.setAttribute('aria-label', name);
+  drawIcon(toggleBtn, name === 'Edit' ? ICONS.edit : VIEW_ICON);
+};
+drawIcon(manageBtn, ICONS.settings);
+drawIcon(exportBtn, ICONS.download);
+nameToggle('Edit');
+manageBtn.addEventListener('click', () => { void openHome(manageView(appId)); });
 
 /** @param {string} msg @param {{retryActor?:boolean}} [options] */
 const fail = (msg, { retryActor = false } = {}) => {
@@ -85,21 +112,16 @@ const showNotice = (text, { persistent = false } = {}) => {
     notice.id = 'app-security-notice';
     notice.setAttribute('role', 'status');
     notice.setAttribute('aria-live', 'polite');
-    notice.style.cssText = [
-      'display:flex', 'align-items:center', 'gap:12px',
-      'padding:9px 12px', 'border:1px solid #444', 'border-radius:6px',
-      'background:#111', 'color:#eee', 'font:12px/1.4 -apple-system,system-ui,sans-serif',
-    ].join(';');
+    notice.className = 'app-notice';
     noticeStack.prepend(notice);
   }
   notice.replaceChildren();
   const message = document.createElement('span');
-  message.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
   message.textContent = text;
   const close = document.createElement('button');
   close.type = 'button';
   close.textContent = 'Dismiss';
-  close.style.cssText = 'border:1px solid #555;background:#111;color:#eee;border-radius:4px;padding:3px 7px;cursor:pointer';
+  close.className = 'secondary';
   /** @param {boolean} restoreFocus */
   const dismiss = (restoreFocus) => {
     notice?.remove();
@@ -126,9 +148,20 @@ const showNotice = (text, { persistent = false } = {}) => {
 
 /** @param {boolean} open */
 const setActorChatOpen = (open) => {
-  actorChatDrawer.hidden = !open;
-  actorChatToggle.setAttribute('aria-expanded', String(open));
-  if (open) actorChatInput.focus({ preventScroll: true });
+  if (!open) {
+    actorChatDrawer.hidden = true;
+    actorChatToggle.setAttribute('aria-expanded', 'false');
+    chat.focusOnSettle = false;
+    chat.focusOrigin = null;
+    chat.restoreInputFocus = false;
+    return;
+  }
+  const wasHidden = Boolean(actorChatDrawer.hidden);
+  // why: fail closed before revealing the drawer so an expired session never
+  // flashes prior transcript or draft while live status is pending.
+  void checkChatVaultStatus({ focus: wasHidden });
+  actorChatDrawer.hidden = false;
+  actorChatToggle.setAttribute('aria-expanded', 'true');
 };
 
 /** @param {'user'|'actor'|'status'} role @param {string} text */
@@ -140,48 +173,404 @@ const appendActorChatMessage = (role, text) => {
   message.textContent = text;
   actorChatMessages.append(message);
   actorChatMessages.scrollTop = actorChatMessages.scrollHeight;
+  return message;
+};
+
+/** @type {any} */
+let vaultPromptMithril = null;
+/** @type {HTMLElement | null} */
+let vaultPromptReturnFocus = null;
+let vaultPromptOpen = false;
+let vaultPromptNonce = 0;
+
+const closeVaultPrompt = (restoreFocus = false) => {
+  if (!vaultPromptOpen) return;
+  vaultPromptOpen = false;
+  vaultPromptNonce += 1;
+  if (vaultPromptMithril) {
+    try { vaultPromptMithril.mount(vaultPromptRoot, null); } catch {}
+  }
+  vaultPromptRoot.hidden = true;
+  frame.inert = false;
+  if (restoreFocus && vaultPromptReturnFocus?.isConnected) {
+    vaultPromptReturnFocus.focus({ preventScroll: true });
+  }
+  vaultPromptReturnFocus = null;
+};
+
+/** @type {{ hydrated: boolean, vault: any, settings: Record<string, any> } | null} */
+let vaultPromptState = null;
+/** @type {'agent' | 'share' | 'join'} */
+let vaultPromptScope = 'agent';
+
+/**
+ * @typedef {'checking' | 'unlocked' | 'locked' | 'failed'} ChatVaultMode
+ * @typedef {{ role: 'user' | 'actor' | 'status', text: string }} ChatEntry
+ * @typedef {{ epoch: number, prompt: string, settled: null | { kind: 'reply' | 'error', value: any } }} PendingChatSend
+ */
+const chat = {
+  mode: /** @type {ChatVaultMode} */ ('checking'),
+  epoch: /** @type {number | null} */ (null),
+  transcriptEpoch: /** @type {number | null} */ (null),
+  entries: /** @type {ChatEntry[]} */ ([]),
+  draft: '',
+  pendingSend: /** @type {PendingChatSend | null} */ (null),
+  deliveryUnconfirmed: false,
+  focusOnSettle: false,
+  focusOrigin: /** @type {any} */ (null),
+  restoreInputFocus: false,
+  checkSeq: 0,
+};
+
+/** @param {unknown} value @returns {value is number} */
+const isKnownEpoch = (value) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const discardTranscriptAndPending = () => {
+  chat.transcriptEpoch = null;
+  chat.entries = [];
+  chat.pendingSend = null;
+  chat.deliveryUnconfirmed = false;
+};
+
+const isBodyFocus = () => {
+  const active = document.activeElement;
+  return !active || active === document.body || active === document.documentElement;
+};
+
+/** @param {any} el */
+const isChatElement = (el) => Boolean(el && (
+  el === actorChatInput || el === actorChatUnlock || el === actorChatRetry
+  || el === actorChatSend || el === actorChatToggle || el === actorChatClose
+  || (typeof actorChatDrawer.contains === 'function' && actorChatDrawer.contains(el))
+));
+
+const hideChatForSuspension = () => {
+  if (chat.mode === 'unlocked' && !actorChatInput.disabled) chat.draft = actorChatInput.value;
+  if (document.activeElement === actorChatInput) chat.restoreInputFocus = true;
+  else if (!isBodyFocus()) chat.restoreInputFocus = false;
+  chat.focusOnSettle = false;
+  chat.focusOrigin = null;
+  chat.checkSeq += 1;
+  chat.mode = 'checking';
+  renderChat();
+};
+
+const renderChat = () => {
+  const unlocked = chat.mode === 'unlocked';
+  const locked = chat.mode === 'locked';
+  const failed = chat.mode === 'failed';
+  actorChatMessages.replaceChildren();
+  actorChatMessages.hidden = !unlocked;
+  if (unlocked) {
+    for (const entry of chat.entries) appendActorChatMessage(entry.role, entry.text);
+    actorChatInput.value = chat.draft;
+  } else {
+    actorChatInput.value = '';
+  }
+  actorChatCompose.hidden = locked || failed;
+  actorChatLocked.hidden = !locked;
+  if (typeof actorChatCheck !== 'undefined' && actorChatCheck) actorChatCheck.hidden = !failed;
+  if (typeof actorChatRetry !== 'undefined' && actorChatRetry) actorChatRetry.disabled = !failed;
+  const disabled = !unlocked || chat.pendingSend !== null || chat.deliveryUnconfirmed;
+  actorChatInput.disabled = disabled;
+  actorChatSend.disabled = disabled;
+  if (chat.mode === 'checking') {
+    actorChatStatus.textContent = 'Checking whether your agent is unlocked…';
+  } else if (chat.deliveryUnconfirmed) {
+    actorChatStatus.textContent = 'Delivery unconfirmed · inspect the actor in Peerd';
+  } else if (chat.pendingSend !== null) {
+    actorChatStatus.textContent = 'Actor is working…';
+  } else {
+    actorChatStatus.textContent = 'Enter to send · Shift+Enter for a new line';
+  }
+};
+
+/** @param {boolean} [extraFocus] */
+const focusChatControl = (extraFocus = false) => {
+  const wantFocus = chat.focusOnSettle || extraFocus;
+  const restoreInput = chat.restoreInputFocus;
+  const origin = chat.focusOrigin;
+  chat.focusOnSettle = false;
+  chat.focusOrigin = null;
+  chat.restoreInputFocus = false;
+  if (actorChatDrawer.hidden) return;
+  const active = document.activeElement;
+  if (wantFocus) {
+    if (!isBodyFocus() && !isChatElement(active) && (origin === null || active !== origin)) return;
+    if (chat.mode === 'unlocked' && !actorChatInput.disabled) {
+      actorChatInput.focus({ preventScroll: true });
+    } else if (chat.mode === 'locked' && !vaultPromptOpen) {
+      actorChatUnlock.focus({ preventScroll: true });
+    } else if (chat.mode === 'failed' && typeof actorChatRetry !== 'undefined' && actorChatRetry) {
+      actorChatRetry.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (restoreInput && chat.mode === 'unlocked' && !actorChatInput.disabled
+      && (isBodyFocus() || active === actorChatInput)) {
+    actorChatInput.focus({ preventScroll: true });
+  }
+};
+
+/** @param {PendingChatSend} item */
+const applySettledSend = (item) => {
+  const settled = item.settled;
+  if (!settled) return;
+  const cause = settled.value;
+  if (settled.kind === 'reply' && cause?.ok === true && typeof cause.content === 'string') {
+    chat.entries.push({ role: 'actor', text: cause.content });
+    return;
+  }
+  const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (cause);
+  if (failure?.outcomeKnown === false) chat.deliveryUnconfirmed = true;
+  if (!chat.deliveryUnconfirmed && !chat.draft) chat.draft = item.prompt;
+  const mapped = mapError(failure?.error);
+  // why: some mappings append provider text. Only fixed lines can cross here.
+  const fixed = ['provider-key-missing', 'unknown-provider', 'actor-recovery-pending', 'provider-usage-limit', 'provider-http-401', 'provider-http-429', 'provider-http-529', 'insufficient_quota'].some((code) => mapError(code) === mapped);
+  chat.entries.push({
+    role: 'status',
+    text: chat.deliveryUnconfirmed
+      ? 'Peerd could not confirm whether the App actor received that message. Inspect its transcript in Peerd before sending another.'
+      : fixed ? mapped.replace(/\p{Dash_Punctuation}/gu, '-') : cause instanceof Error
+        ? 'The App actor connection was interrupted. Try again.' : 'The App actor did not reply. Try again.',
+  });
+};
+
+/** @param {{ focus?: boolean }} [options] @returns {Promise<{ ok: boolean, mode: ChatVaultMode, vault: any }>} */
+const checkChatVaultStatus = async ({ focus = false } = {}) => {
+  if (chat.mode === 'unlocked' && !actorChatInput.disabled) {
+    chat.draft = actorChatInput.value;
+  }
+  const activeBefore = document.activeElement;
+  if (activeBefore === actorChatInput) chat.restoreInputFocus = true;
+  else if (!isBodyFocus()) chat.restoreInputFocus = false;
+  if (focus) {
+    chat.focusOnSettle = true;
+    chat.focusOrigin = isBodyFocus() || isChatElement(activeBefore) || activeBefore === frame
+      ? activeBefore : null;
+  }
+  const mySeq = ++chat.checkSeq;
+  chat.mode = 'checking';
+  renderChat();
+
+  /** @type {any} */
+  let statusReply;
+  try {
+    statusReply = await uiRuntime.send({ type: 'vault/prfStatus', includeVault: true });
+  } catch {
+    if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+    chat.mode = 'failed';
+    renderChat();
+    focusChatControl();
+    return { ok: false, mode: 'failed', vault: null };
+  }
+  if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+
+  const v = statusReply?.ok === true && statusReply.vault && typeof statusReply.vault === 'object'
+    ? statusReply.vault : null;
+  if (!v || typeof v.initialized !== 'boolean' || typeof v.locked !== 'boolean') {
+    chat.mode = 'failed';
+    renderChat();
+    focusChatControl();
+    return { ok: false, mode: 'failed', vault: null };
+  }
+
+  if (v.initialized === false || v.locked === true) {
+    discardTranscriptAndPending();
+    chat.mode = 'locked';
+    chat.epoch = isKnownEpoch(v.lockEpoch) ? v.lockEpoch : null;
+    if (vaultPromptOpen && vaultPromptState) {
+      vaultPromptState.vault = { ...v };
+      vaultPromptMithril?.redraw?.();
+    }
+    renderChat();
+    focusChatControl();
+    return { ok: true, mode: 'locked', vault: v };
+  }
+
+  if (!isKnownEpoch(v.lockEpoch)) {
+    discardTranscriptAndPending();
+    chat.epoch = null;
+    chat.mode = 'failed';
+    renderChat();
+    focusChatControl();
+    return { ok: false, mode: 'failed', vault: v };
+  }
+
+  const epoch = v.lockEpoch;
+  if (chat.transcriptEpoch !== null && chat.transcriptEpoch !== epoch) {
+    discardTranscriptAndPending();
+  }
+  chat.mode = 'unlocked';
+  chat.epoch = epoch;
+  let finishedAgentPrompt = false;
+  if (vaultPromptOpen) {
+    finishedAgentPrompt = vaultPromptScope === 'agent';
+    vaultPromptState = null;
+    closeVaultPrompt(!finishedAgentPrompt || !actorChatDrawer.hidden);
+  }
+  if (chat.pendingSend?.settled) {
+    const ready = chat.pendingSend;
+    chat.pendingSend = null;
+    applySettledSend(ready);
+  }
+  renderChat();
+  focusChatControl(finishedAgentPrompt);
+  return { ok: true, mode: 'unlocked', vault: v };
+};
+
+/** @param {{ promptScope?: 'agent' | 'share' | 'join' }} [options] */
+const openVaultPrompt = async ({ promptScope = 'agent' } = {}) => {
+  if (document.activeElement instanceof HTMLElement) {
+    vaultPromptReturnFocus = document.activeElement;
+  }
+  const myNonce = ++vaultPromptNonce;
+  const checkTask = checkChatVaultStatus({ focus: promptScope === 'agent' });
+  try {
+    const [check, mithrilMod, gateMod] = await Promise.all([
+      checkTask,
+      import('/vendor/mithril/mithril.js'),
+      import('/sidepanel/components/vault-gate.js'),
+    ]);
+    if (vaultPromptNonce !== myNonce) return;
+    if (check.mode === 'unlocked') return;
+    if (check.mode !== 'locked' || !check.vault) {
+      if (check.mode === 'failed') showNotice('Could not open unlock prompt. Try again.');
+      return;
+    }
+    const m = mithrilMod.default;
+    const { VaultGate } = gateMod;
+    vaultPromptMithril = m;
+    const promptState = { hydrated: true, vault: { ...check.vault }, settings: {} };
+    vaultPromptState = promptState;
+    vaultPromptScope = promptScope;
+    vaultPromptOpen = true;
+    vaultPromptRoot.hidden = false;
+    frame.inert = true;
+    m.mount(vaultPromptRoot, {
+      view: () => {
+        const label = promptScope === 'share'
+          ? (promptState.vault.initialized ? 'Unlock to share' : 'Set up your vault')
+          : promptScope === 'join'
+            ? (promptState.vault.initialized ? 'Unlock to join' : 'Set up your vault')
+            : (promptState.vault.initialized ? 'Unlock your agent' : 'Set up your agent');
+        return m('.vault-prompt-backdrop', {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': label,
+        }, m('.vault-prompt-card', [
+          m(VaultGate, {
+            state: /** @type {any} */ (promptState),
+            send: (/** @type {any} */ msg) => uiRuntime.send(msg),
+            promptScope,
+            onRetryCleanup: async () => { await checkChatVaultStatus(); },
+            onUnlocked: () => {
+              if (!vaultPromptOpen || vaultPromptNonce !== myNonce) return;
+              vaultPromptState = null;
+              closeVaultPrompt(true);
+              void checkChatVaultStatus({ focus: promptScope === 'agent' });
+            },
+          }),
+          m('.vault-prompt-actions', m('button.secondary', {
+            type: 'button',
+            onclick: () => {
+              vaultPromptState = null;
+              closeVaultPrompt(true);
+            },
+          }, 'Cancel')),
+        ]));
+      },
+    });
+  } catch {
+    showNotice('Could not open unlock prompt. Try again.');
+  }
 };
 
 const sendActorChatMessage = async () => {
   const prompt = actorChatInput.value.trim();
-  if (!prompt || actorChatInput.disabled) return;
-  actorChatSend.disabled = true;
-  actorChatInput.disabled = true;
-  actorChatStatus.textContent = 'Actor is working…';
-  appendActorChatMessage('user', prompt);
-  actorChatInput.value = '';
+  if (!prompt || actorChatInput.disabled || chat.mode !== 'unlocked'
+      || !isKnownEpoch(chat.epoch) || chat.pendingSend !== null || chat.deliveryUnconfirmed) return;
+  const epoch = chat.epoch;
+  const row = { role: /** @type {'user'} */ ('user'), text: prompt };
+  if (chat.transcriptEpoch !== epoch) {
+    chat.transcriptEpoch = epoch;
+    chat.entries = [];
+  }
+  chat.entries.push(row);
+  chat.draft = '';
+  /** @type {PendingChatSend} */
+  const mySend = { epoch, prompt, settled: null };
+  chat.pendingSend = mySend;
+  renderChat();
+
+  /** @param {'reply' | 'error'} kind @param {any} value */
+  const settle = (kind, value) => {
+    const confirmedLockRefusal = value?.ok !== true
+      && value?.error === 'vault-locked'
+      && value?.outcomeKnown !== false;
+    if (confirmedLockRefusal) {
+      if (chat.pendingSend === mySend) {
+        const idx = chat.entries.lastIndexOf(row);
+        if (idx >= 0) chat.entries.splice(idx, 1);
+        chat.pendingSend = null;
+      }
+      if (chat.mode === 'unlocked' && !chat.pendingSend && actorChatInput.value) {
+        chat.draft = actorChatInput.value;
+      }
+      if (!chat.draft) chat.draft = prompt;
+      if (chat.mode === 'unlocked' && chat.epoch !== epoch) {
+        renderChat();
+        return;
+      }
+      if (!vaultPromptOpen) void openVaultPrompt({ promptScope: 'agent' });
+      else void checkChatVaultStatus();
+      return;
+    }
+    if (chat.pendingSend !== mySend) return;
+    mySend.settled = { kind, value };
+    if (chat.mode !== 'unlocked') {
+      renderChat();
+      return;
+    }
+    chat.pendingSend = null;
+    applySettledSend(mySend);
+    renderChat();
+    if (!actorChatInput.disabled && !actorChatDrawer.hidden
+        && (isBodyFocus() || isChatElement(document.activeElement))) {
+      actorChatInput.focus({ preventScroll: true });
+    }
+  };
+
   try {
     const reply = /** @type {any} */ (await uiRuntime.send({
       type: 'app/actor-chat', appId, message: prompt,
     }));
-    if (reply?.ok !== true || typeof reply.content !== 'string') throw reply;
-    appendActorChatMessage('actor', reply.content);
-    actorChatInput.disabled = false;
+    settle('reply', reply);
   } catch (cause) {
-    const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (cause);
-    actorChatInput.disabled = failure?.outcomeKnown === false;
-    if (!actorChatInput.disabled) actorChatInput.value = prompt;
-    const mapped = mapError(failure?.error);
-    // why: some mappings append provider text. Only fixed lines can cross here.
-    const fixed = ['provider-key-missing', 'unknown-provider', 'actor-recovery-pending', 'provider-usage-limit', 'provider-http-401', 'provider-http-429', 'provider-http-529', 'insufficient_quota'].some((code) => mapError(code) === mapped);
-    appendActorChatMessage('status', actorChatInput.disabled
-      ? 'Peerd could not confirm whether the App actor received that message. Inspect its transcript in peerd before sending another.'
-      : failure?.error === 'vault-locked'
-        ? 'Vault is locked. Unlock it in the peerd panel, then send again.'
-        : fixed ? mapped.replace(/\p{Dash_Punctuation}/gu, '-') : cause instanceof Error
-          ? 'The App actor connection was interrupted. Try again.' : 'The App actor did not reply. Try again.');
-  } finally {
-    actorChatSend.disabled = actorChatInput.disabled;
-    actorChatStatus.textContent = actorChatInput.disabled
-      ? 'Delivery unconfirmed · inspect the actor in peerd'
-      : 'Enter to send · Shift+Enter for a new line';
-    if (!actorChatInput.disabled) actorChatInput.focus({ preventScroll: true });
+    settle('error', cause);
   }
 };
+
+renderChat();
 
 actorChatToggle.addEventListener('click', () => setActorChatOpen(Boolean(actorChatDrawer.hidden)));
 actorChatClose.addEventListener('click', () => setActorChatOpen(false));
 actorChatSend.addEventListener('click', sendActorChatMessage);
+actorChatUnlock.addEventListener('click', () => { void openVaultPrompt({ promptScope: 'agent' }); });
+actorChatRetry.addEventListener('click', () => { void checkChatVaultStatus({ focus: true }); });
+document.addEventListener('focusin', (event) => {
+  const target = event?.target;
+  if (!target || target === document.body || target === document.documentElement) return;
+  if (target !== actorChatInput) chat.restoreInputFocus = false;
+  if (!isChatElement(target)) {
+    chat.focusOnSettle = false;
+    chat.focusOrigin = null;
+  }
+});
+actorChatInput.addEventListener('input', () => {
+  if (chat.mode === 'unlocked' && !chat.pendingSend) chat.draft = actorChatInput.value;
+});
 actorChatInput.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   event.preventDefault();
@@ -214,6 +603,11 @@ browser.runtime.onMessage.addListener(/** @type {any} */ ((
   /** @type {any} */ sender,
   /** @type {(value:any)=>void} */ sendResponse,
 ) => {
+  if (isServiceWorkerSender(sender) && message?.type === 'vault/state') {
+    if (document.visibilityState === 'hidden') hideChatForSuspension();
+    else void checkChatVaultStatus();
+    return false;
+  }
   if (!isServiceWorkerSender(sender)
       || message?.type !== 'app/quiesce'
       || message.appId !== appId) return false;
@@ -263,7 +657,7 @@ const showSaveFailure = (path, error, action = 'save') => {
   saveMessage.textContent = saveOutcomeUnknown
     ? `Peerd could not confirm whether ${path} was ${pastAction}. Your edits are still open. Download a copy before reopening the App to check the saved file.`
     : refusal?.error === 'vault-locked'
-      ? `Could not ${action} ${path}: the vault is locked. Your edits are still open. Unlock it in the peerd panel, then retry.`
+      ? `Could not ${action} ${path}: the vault is locked. Your edits are still open. Unlock it in the Peerd panel, then retry.`
     : refusal?.code === 'app-file-invalid-json'
       ? `${path} is not valid JSON, so it is not saved yet. Fix the JSON to save it.`
     : `Could not ${action} ${path}. Your edits are still open. Reduce the file or free browser storage, then retry.`;
@@ -488,7 +882,7 @@ const tryDeliver = () => {
   pendingBody = null;
   pendingAssets = {};
   runnerPhase = 'delivered';
-  if (appMeta?.name) document.title = `peerd · ${appMeta.name}`;
+  if (appMeta?.name) document.title = appMeta.name;
   boot.classList.add('is-hidden');
 };
 
@@ -569,9 +963,10 @@ const initializeRunnerChannel = () => {
 
 const renderMode = async () => {
   mode = 'render';
+  void checkChatVaultStatus();
   document.body.classList.remove('mode-edit');
   document.body.classList.add('mode-render');
-  toggleBtn.textContent = 'Edit ✎';
+  nameToggle('Edit');
   // why: the editor panel (z-index 20) is shown/hidden ONLY by its
   // `hidden` attribute. editMode() unhides it; without re-hiding here it
   // stays painted over the freshly-rendered iframe, so toggling View
@@ -810,16 +1205,23 @@ const attachDwebBridge = () => {
       return client.createAppBridge({
         appId, appName: meta.name, appDweb: dweb, entryFile: meta.entryFile,
         frame, client,
-        swCall: (/** @type {string} */ type, /** @type {object} */ payload = {}) => uiRuntime.send({ type, ...payload }),
+        swCall: async (/** @type {string} */ type, /** @type {any} */ payload = {}) => {
+          const reply = /** @type {any} */ (await uiRuntime.send({ type, ...payload }));
+          if (type === 'dweb/base/room' && (payload?.op === 'publish-app' || payload?.op === 'join')
+              && reply?.ok === false && reply?.error === 'vault-locked') {
+            void openVaultPrompt({ promptScope: payload.op === 'join' ? 'join' : 'share' });
+          }
+          return reply;
+        },
         storage: browser.storage.local,
         confirmAction,
         onHostEvent: (/** @type {(msg: any) => void} */ handler) => {
-        const offscreenUrl = browser.runtime.getURL('offscreen/offscreen.html');
-        const fn = (/** @type {any} */ msg, /** @type {any} */ sender) => {
-          if (sender?.url !== offscreenUrl) return;
-          if (msg?.type === 'dweb/base-room/event'
-              || msg?.type === 'dweb/base-host/generation') handler(msg);
-        };
+          const offscreenUrl = browser.runtime.getURL('offscreen/offscreen.html');
+          const fn = (/** @type {any} */ msg, /** @type {any} */ sender) => {
+            if (!sameDocumentUrlIgnoringHash(sender?.url, offscreenUrl)) return;
+            if (msg?.type === 'dweb/base-room/event'
+                || msg?.type === 'dweb/base-host/generation') handler(msg);
+          };
           browser.runtime.onMessage.addListener(fn);
           return () => browser.runtime.onMessage.removeListener(fn);
         },
@@ -838,10 +1240,11 @@ const attachDwebBridge = () => {
 
 const editMode = async () => {
   mode = 'edit';
+  void checkChatVaultStatus();
   await suspendRunnerForEdit();
   document.body.classList.remove('mode-render');
   document.body.classList.add('mode-edit');
-  toggleBtn.textContent = 'View ▶';
+  nameToggle('View');
   frame.hidden = true;
 
   if (!appMeta) {
@@ -868,7 +1271,7 @@ const editMode = async () => {
       pinnedFile: appMeta.entryFile,
       isReadOnlyFile: (path) => binaryFilePaths.has(path) || isBinaryAssetPath(path),
       onReadOnlyFile: (path) => showNotice(
-        `${path} is a binary file and cannot be edited here. Ask peerd to replace it, or import another App package.`,
+        `${path} is a binary file and cannot be edited here. Ask Peerd to replace it, or import another App package.`,
         { persistent: true },
       ),
       writeFile: async (path, content) => {
@@ -907,8 +1310,8 @@ const editMode = async () => {
 // ---------------------------------------------------------------------------
 // Export — download this app as a .peerd file (DESIGN-10). The SW owns
 // the format; this is flush (if editing) → fetch envelope → Blob+anchor.
-// why button-text feedback: this page has no log surface in render
-// mode, and the boot overlay is too heavy for a failed download.
+// why a notice: the button shows an icon only, and the boot overlay is
+// too heavy for a failed download.
 // ---------------------------------------------------------------------------
 
 const exportApp = async () => {
@@ -928,9 +1331,7 @@ const exportApp = async () => {
     URL.revokeObjectURL(url);
   } catch (e) {
     console.warn('[app-tab] export failed:', e);
-    const prior = exportBtn.textContent;
-    exportBtn.textContent = 'Export failed';
-    setTimeout(() => { exportBtn.textContent = prior; }, 2500);
+    showNotice('Could not export this App. Try again.');
   } finally {
     exportBtn.disabled = false;
   }
@@ -949,10 +1350,19 @@ const flushEditorBeforeSuspension = () => {
   });
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') flushEditorBeforeSuspension();
+  if (document.visibilityState === 'hidden') {
+    flushEditorBeforeSuspension();
+    hideChatForSuspension();
+  } else {
+    void checkChatVaultStatus();
+  }
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) void checkChatVaultStatus();
 });
 window.addEventListener('pagehide', () => {
   flushEditorBeforeSuspension();
+  hideChatForSuspension();
   rejectAgentCalls('app_runtime_closed');
   runnerPort?.close();
   void dwebBridgeLifecycle.invalidate().catch(() => {});
@@ -982,6 +1392,7 @@ toggleBtn.addEventListener('click', async () => {
     if (mode === 'render') {
       await editMode();
     } else {
+      void checkChatVaultStatus();
       // When leaving edit mode, flush save + force a fresh render.
       if (editorApi) await editorApi.flushSave?.();
       if (dwebBridgeLifecycle.isInvalidated()) {
@@ -1007,7 +1418,7 @@ toggleBtn.addEventListener('click', async () => {
     fail(
       /** @type {{outcomeKnown?:boolean}} */ (error)?.outcomeKnown === false
         ? 'Peerd could not confirm the App state. Reopen the App to reconcile.'
-        : 'The App could not switch modes. Retry after peerd reconnects.',
+        : 'The App could not switch modes. Retry after Peerd reconnects.',
       { retryActor: /** @type {{outcomeKnown?:boolean}} */ (error)?.outcomeKnown !== false },
     );
   }
@@ -1020,6 +1431,12 @@ toggleBtn.addEventListener('click', async () => {
 const isolation = /** @type {{ ok?: boolean, error?: string, actorRequired?: boolean, retryable?: boolean, outcomeKnown?:boolean }} */ (
   await actorAttachment.start()
 );
+
+// why: a pinned App tab shows its own icon. The page keeps the Peerd icon
+// when the App has none or the read is refused.
+uiRuntime.send({ type: 'apps/art', appIds: [appId] }).then((reply) => {
+  byId('app-favicon').setAttribute('href', appFaviconHref(reply, appId));
+}, () => {});
 
 // A peerd-owned tab carries the trigger to pull the side panel in — so you can
 // keep chatting from this App without a round-trip back to home.
@@ -1037,7 +1454,7 @@ if (!isolation?.ok) {
   renderMode().catch((error) => fail(
     /** @type {{outcomeKnown?:boolean}} */ (error)?.outcomeKnown === false
       ? 'Peerd could not confirm the App state after worker recovery. Reopen the App to reconcile.'
-      : 'The App could not finish loading. Retry after peerd reconnects.',
+      : 'The App could not finish loading. Retry after Peerd reconnects.',
     { retryActor: /** @type {{outcomeKnown?:boolean}} */ (error)?.outcomeKnown !== false },
   ));
 }

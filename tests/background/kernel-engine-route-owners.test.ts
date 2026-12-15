@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  makeKernelAppDeleteRoutes,
+  makeKernelAppMutationRoutes,
   makeKernelArtifactRoutes,
   makeKernelPodRoutes,
   makeKernelWebFetchRoutes,
@@ -131,6 +131,35 @@ describe('kernel engine route owners', () => {
     });
   });
 
+  test('starter routes pass admission by their own names and fence an uncertain add', async () => {
+    const asked: string[] = [];
+    const routes = makeKernelArtifactRoutes(deps({
+      isAllowed: (route: string, _message: any, sender: any) => { asked.push(route); return sender?.url === 'home'; },
+    }));
+    for (const route of ['starters/inspect', 'starters/add']) {
+      expect(await routes[route]({ key: 'csv-lab' }, { url: 'options' }))
+        .toEqual({ ok: false, error: 'artifact-route-unauthorized', outcomeKnown: true });
+    }
+    expect(asked).toEqual(['starters/inspect', 'starters/add']);
+    expect(await routes['starters/add']({ key: 'unknown' }, { url: 'home' }))
+      .toEqual({ ok: false, error: 'starter-unknown' });
+
+    const lost = makeKernelArtifactRoutes(deps({
+      loadStarter: async () => ({}),
+      appClient: { create: async () => { throw new Error('commit reply lost'); } },
+    }));
+    expect(await lost['starters/add']({ key: 'csv-lab' }, {})).toMatchObject({
+      ok: false, code: 'artifact-import-outcome-unknown', outcomeKnown: false,
+    });
+    const present = makeKernelArtifactRoutes(deps({
+      loadStarter: async () => { throw new Error('must not read'); },
+      appRegistry: { list: async () => [{ id: 'app-1', starterKey: 'csv-lab' }] },
+      appClient: { create: async () => { throw new Error('must not create'); } },
+    }));
+    expect(await present['starters/add']({ key: 'csv-lab' }, {}))
+      .toEqual({ ok: true, kind: 'app', id: 'app-1', existing: true });
+  });
+
   test('artifact write refusal is known and app deletion loss cannot be replayed blindly', async () => {
     const refused = makeKernelArtifactRoutes(deps({
       canWrite: () => { throw new Error('profile is read-only'); },
@@ -156,14 +185,25 @@ describe('kernel engine route owners', () => {
       ok: false, code: 'artifact-import-outcome-unknown', outcomeKnown: false,
     });
 
-    const deleted = makeKernelAppDeleteRoutes(deps({
+    const art = makeKernelAppMutationRoutes(deps({
+      appClient: { readArt: async (appIds: string[]) => Object.fromEntries(appIds.map((id) => [id, { icon: 'data:image/png;base64,AAAA' }])) },
+    }));
+    expect(await art['apps/art']({ appIds: ['app-1'] }, {})).toEqual({
+      ok: true, art: { 'app-1': { icon: 'data:image/png;base64,AAAA' } },
+    });
+    const artRefused = makeKernelAppMutationRoutes({ ...deps(), isAllowed: () => false });
+    expect(await artRefused['apps/art']({ appIds: ['app-1'] }, {})).toEqual({
+      ok: false, error: 'app-art-unauthorized', outcomeKnown: true,
+    });
+
+    const deleted = makeKernelAppMutationRoutes(deps({
       appClient: { delete: async () => { throw new Error('lost'); } },
     }));
     expect(await deleted['apps/delete']({ appId: 'app-1' }, {})).toMatchObject({
       ok: false, code: 'app-delete-outcome-unknown', outcomeKnown: false,
     });
 
-    const missing = makeKernelAppDeleteRoutes(deps({
+    const missing = makeKernelAppMutationRoutes(deps({
       appClient: { delete: async () => false },
     }));
     expect(await missing['apps/delete']({ appId: 'app-1' }, {}))
@@ -171,7 +211,7 @@ describe('kernel engine route owners', () => {
 
     let sends = 0;
     let deletes = 0;
-    const deleteRefused = makeKernelAppDeleteRoutes(deps({
+    const deleteRefused = makeKernelAppMutationRoutes(deps({
       canWrite: () => { throw new Error('profile is read-only'); },
       DWEB_ENABLED: true,
       appRegistry: { get: async () => ({ id: 'app-1', shared: true }) },

@@ -12,46 +12,54 @@
 // Export reuses the existing export/artifact route (a .peerd bundle —
 // the same content-addressed format the dweb transfers).
 //
-// Brand rule: an otherwise-monochrome surface with the sanctioned splash of
-// brand color (owner direction 2026-06-22) — each app's avatar carries one of
-// the five brand hues (stable per id), and the favorite star turns amber-gold
-// when set. Everything else stays grayscale; error red is the lone semantic
-// color, and glyphs (★/☆, ⋯) still do most of the state-carrying.
-
 import m from '/vendor/mithril/mithril.js';
+import browser from '/shared/browser-api.js';
+import { openOptions } from '/shared/open-options.js';
+import { savedContactNames } from './discover-model.js';
+import { discoveryAddress } from './discovery-address.js';
+import { icon } from '/shared/icons.js';
+import { primeAppArt } from '/shared/app-art-cache.js';
+import { appMark, appPicture, hasPicture } from '/shared/ui/app-mark.js';
+import { Dialog } from '/shared/ui/dialog.js';
+import { showToast } from '/shared/ui/toast.js';
+import {
+  attribution, detailsId, installed, manageSummary, matchingApps, openedApps, removeMessage,
+  resultStatus, shareLabel, shareMode, shareRequest,
+} from './library-model.js';
 
 /** @typedef {import('../options/sections/reset-row.js').Send} Send */
+/** @typedef {import('./library-model.js').App} App */
 /**
- * A catalog App row (metadata only — the SW's app registry shape). Dynamic
- * fields the dweb overlay carries are kept loose via `dweb`.
- * @typedef {object} App
- * @property {string} id
- * @property {string} name
- * @property {boolean} [favorite]
- * @property {string[]} [tags]
- * @property {number} [updatedAt]
- * @property {string} [source]
- * @property {boolean} [shared]
- * @property {any} [dweb]
+ * @typedef {{state:{
+ *   apps:App[], query:string, favOnly:boolean, busyId:string|null, manageOpenId:string|null,
+ *   removeId:string|null, headerMenuOpen:boolean, contacts:Map<string,string>,
+ *   heard:import('./discover-model.js').DwebApp[],
+ *   error:string|null, warning:string|null, notice:string|null, unconfirmedApps:Set<string>,
+ *   shareEditId:string|null, draft:{name:string, changes:string, changed:boolean, copied:boolean, error:string},
+ *   manageShownId:string|null, refreshing:boolean, renamingId:string|null, renameValue:string,
+ *   splitTabId:number|null, updates:Record<string,{changelog?:string}>, repositoryOpenId:string|null,
+ *   updateConflictId:string|null, gitImportOpen:boolean, gitImportUrl:string, gitImportName:string,
+ *   gitImportRef:string, gitImportBusy:boolean, gitImportOutcomeUnknown:boolean
+ * }, attrs:LibraryAttrs}} LibraryNode
+ */
+/**
+ * @typedef {{send:Send, dweb?:boolean, vaultLocked?:boolean, onRequireUnlock?:(scope?:'agent'|'share'|'remove')=>void,
+ *   onDiscover?:()=>void, onDetails?:(dwappId:string)=>void,
+ *   manageId?:string|null, onManageShown?:()=>void}} LibraryAttrs
  */
 
-// p·cyan e·red e·amber r·green d·magenta — each app's avatar gets ONE brand
-// hue. why hash a DURABLE identity (seed key / content hash / name, never
-// the per-install instance id): an app's color is a quiet identity, so it
-// must survive reinstalls and agree with Discover (which hashes the
-// content-stable dwapp_id). Hashing the instance id rerolled the hue on
-// every install — the same app wore a different color per profile and per
-// home tab, and the seeded commons app flickered the home-fulltab visual
-// baseline in CI.
-const BRAND = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
-/** @param {string} [key] */
-const colorOf = (key) => {
-  let h = 0;
-  for (const ch of String(key || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return BRAND[h % BRAND.length];
-};
-/** @param {App} app — the durable color key; see the why on BRAND above */
-const colorKeyOf = (app) => app.dweb?.seed || app.dweb?.hash || app.name || app.id;
+// why: Only Settings can verify and import a .peerd file.
+const addFromFile = () => openOptions('transfer');
+
+/** @param {string} selector */
+const focusSoon = (selector) => requestAnimationFrame(() => {
+  const target = document.querySelector(selector);
+  if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+});
+
+/** @param {EventTarget | null} target */
+const isTextField = (target) => target instanceof HTMLElement
+  && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
 /** @param {number} [ms] */
 const fmtWhen = (ms) => {
@@ -67,22 +75,10 @@ const fmtWhen = (ms) => {
   try { return new Date(ms).toLocaleDateString(); } catch { return ''; }
 };
 
-// Mirror of the host's slugify (offscreen/dweb-base.js) so the dialog can preview
-// the SAME namespace the share will mint. Stable, lowercase, ≤64 chars.
-/** @param {string} [name] */
-const slugify = (name) => (String(name || 'app').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'app');
-
-// Is this app published on the dweb (so deleting also un-shares it)? True when the
-// user shared it (the `shared` flag) OR it's an installed dwapp we auto-seed (a
-// dweb slot). Either way our node is serving its bytes to peers — deleting stops
-// that, and the confirmation should say so.
-/** @param {App} [app] */
-const isSeeded = (app) => !!(app?.shared || app?.dweb?.version_id || app?.dweb?.seed);
-
 /** @param {unknown} cause @param {string} action */
 const mutationFailureCopy = (cause, action) =>
   /** @type {{outcomeKnown?:boolean}} */ (cause)?.outcomeKnown === false
-    ? `Peerd could not confirm whether ${action} finished. Refresh to reconcile before trying again.`
+    ? `Peerd could not confirm whether ${action} finished. Check your Library before you try again.`
     : `Peerd could not ${action}. Try again.`;
 
 /** @param {unknown} cause */
@@ -117,7 +113,7 @@ const recordRepositoryFailure = (vnode, app, cause, action, transportLost = fals
   const unknown = transportLost || outcomeUnknown(cause);
   if (unknown) vnode.state.repositoryUnconfirmed.add(app.id);
   vnode.state.error = unknown
-    ? `Peerd could not confirm whether ${action} finished. Recheck Git, inspect the result, then explicitly allow another change.`
+    ? `Peerd could not confirm whether ${action} finished. Recheck Git, look at the result, then allow changes.`
     : mutationFailureCopy(cause, action);
 };
 
@@ -177,7 +173,7 @@ const focusLibraryAction = (appId, action) => {
     const card = appId ? document.querySelector(appCardSelector(appId)) : null;
     const target = card?.querySelector(`[data-library-action="${action}"]`)
       ?? document.querySelector('.library-search')
-      ?? document.querySelector('.library-refresh');
+      ?? document.querySelector('.library-more');
     if (target instanceof HTMLElement) {
       lastRestoredTarget = target;
       target.focus({ preventScroll: true });
@@ -195,11 +191,23 @@ export const LibrarySection = {
     vnode.state.favOnly = false;
     vnode.state.renamingId = null;
     vnode.state.renameValue = '';
-    vnode.state.armedDeleteId = null;
-    vnode.state.menuOpenId = null;     // the one open kebab (overflow) menu
+    vnode.state.manageOpenId = null;   // the app whose Manage dialog is open
+    vnode.state.removeId = null;       // the app whose remove dialog is open
+    vnode.state.headerMenuOpen = false;
     vnode.state.busyId = null;
     vnode.state.shareEditId = null;    // the app whose share dialog is open
-    vnode.state.shareSlug = '';        // the editable namespace in that dialog
+    vnode.state.contacts = new Map();
+    vnode.state.heard = [];
+    vnode.state.splitTabId = null;
+    // why: Reading a split ID alone does not imply support for creating a split.
+    if (typeof Reflect.get(browser.tabs ?? {}, 'createSplit') === 'function') {
+      browser.tabs.getCurrent().then(tab => {
+        if (tab?.id && Reflect.get(tab, 'splitViewId') === -1) {
+          vnode.state.splitTabId = tab.id;
+          m.redraw();
+        }
+      }).catch(() => {});
+    }
     vnode.state.updates = {};          // appId -> { uri, version_id, seq, … } when a newer version exists
     vnode.state.repositoryOpenId = null;
     vnode.state.repositories = {};     // appId -> { status, remote, commits }
@@ -227,14 +235,26 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   oncreate(vnode) {
-    // ONE section-level outside-click closer for the (single) open kebab menu.
+    // ONE section-level outside-click closer for the header menu.
     // .closest keeps clicks inside the menu or on its trigger from closing it.
     vnode.state._onDocDown = (/** @type {MouseEvent} */ e) => {
-      if (vnode.state.menuOpenId && !(/** @type {Element} */ (e.target)).closest('.library-menu, .library-kebab')) {
-        vnode.state.menuOpenId = null; vnode.state.armedDeleteId = null; m.redraw();
+      if (vnode.state.headerMenuOpen && !(/** @type {Element} */ (e.target)).closest('.library-menu, .library-more')) {
+        vnode.state.headerMenuOpen = false; m.redraw();
       }
     };
     document.addEventListener('mousedown', vnode.state._onDocDown);
+    // why: '/' is the search key only when the user is not typing in a field
+    // and no dialog is open.
+    vnode.state._onSlash = (/** @type {KeyboardEvent} */ e) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || isTextField(e.target)
+        || document.querySelector('dialog[open]')) return;
+      const search = document.querySelector('.library-search');
+      if (!(search instanceof HTMLElement)) return;
+      e.preventDefault();
+      search.focus();
+    };
+    document.addEventListener('keydown', vnode.state._onSlash);
+    LibrarySection.showManageTarget(vnode);
     // A dweb install (Discover section) creates a new app in the catalog; re-fetch
     // so it appears here at once. Decoupled page-level bus — the sections share no
     // store.
@@ -253,7 +273,7 @@ export const LibrarySection = {
     // live rename / share dialog / armed delete would be clobbered by a swap).
     vnode.state._listTimer = setInterval(() => {
       const s = vnode.state;
-      if (document.hidden || s.menuOpenId || s.renamingId || s.shareEditId || s.armedDeleteId
+      if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
           || s.busyId || s.gitImportOpen || s.gitImportBusy) return;
       LibrarySection.quietRefresh(vnode);
     }, 15000);
@@ -262,9 +282,14 @@ export const LibrarySection = {
     document.addEventListener('visibilitychange', vnode.state._onVisible);
     window.addEventListener('focus', vnode.state._onVisible);
   },
+  /** @param {LibraryNode} vnode */
+  onupdate(vnode) {
+    LibrarySection.showManageTarget(vnode);
+  },
   /** @param {{ state: any }} vnode */
   onremove(vnode) {
     document.removeEventListener('mousedown', vnode.state._onDocDown);
+    document.removeEventListener('keydown', vnode.state._onSlash);
     window.removeEventListener('peerd:app-installed', vnode.state._onInstalled);
     document.removeEventListener('visibilitychange', vnode.state._onVisible);
     window.removeEventListener('focus', vnode.state._onVisible);
@@ -273,19 +298,45 @@ export const LibrarySection = {
     if (vnode.state._restoreTimer) clearTimeout(vnode.state._restoreTimer);
   },
 
+  // why: Another page can name one app to manage (the app page, the toolbar).
+  // The dialog opens when that app is in the list, and the owner clears the name.
+  /** @param {LibraryNode} vnode */
+  showManageTarget(vnode) {
+    const id = vnode.attrs.manageId;
+    if (!id) { vnode.state.manageShownId = null; return; }
+    // why: One request opens the dialog one time, also when the owner keeps the name.
+    if (id === vnode.state.manageShownId
+      || !vnode.state.apps?.some((/** @type {App} */ app) => app.id === id)) return;
+    vnode.state.manageShownId = id;
+    vnode.state.manageOpenId = id;
+    vnode.attrs.onManageShown?.();
+    m.redraw();
+  },
+
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   refresh(vnode) {
-    // why: clearing the error here is what lets the Refresh button (which
+    // why: clearing the error here is what lets the Try again button (which
     // is the only control rendered on the error screen) recover the view.
     vnode.state.error = null;
     vnode.state.warning = null;
-    vnode.state.refreshing = true;          // drives the ↻ spin until it lands
+    vnode.state.refreshing = true;
+    if (vnode.attrs.dweb) {
+      vnode.attrs.send({ type: 'contacts/list' }).then(reply => {
+        if (reply?.ok) { vnode.state.contacts = savedContactNames(reply.contacts); m.redraw(); }
+      }).catch(() => {});
+    }
     vnode.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
       if (r?.ok) {
         vnode.state.apps = r.apps ?? [];
+        void primeAppArt(vnode.attrs.send, vnode.state.apps);
+        if (vnode.attrs.dweb && vnode.state.apps.some((/** @type {App} */ app) => app.dweb?.based_on)) {
+          vnode.attrs.send({ type: 'dweb/base/heard' }).then(reply => {
+            if (reply?.ok && Array.isArray(reply.apps)) { vnode.state.heard = reply.apps; m.redraw(); }
+          }).catch(() => {});
+        }
       }
-      else vnode.state.error = r?.error ?? 'failed to load apps';
-    }).catch((/** @type {unknown} */ e) => { vnode.state.error = /** @type {{ message?: string }} */ (e)?.message ?? 'failed to load apps'; })
+      else vnode.state.error = 'Could not load your apps.';
+    }).catch(() => { vnode.state.error = 'Could not load your apps.'; })
       .finally(() => { vnode.state.refreshing = false; m.redraw(); });
     LibrarySection.refreshUpdates(vnode);
   },
@@ -296,9 +347,13 @@ export const LibrarySection = {
   // when a manual refresh is already in flight so the two don't stack.
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   quietRefresh(vnode) {
-    if (vnode.state.refreshing) return;
+    if (vnode.state.refreshing || vnode.state.shareEditId || vnode.state.busyId) return;
     vnode.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
-      if (r?.ok && Array.isArray(r.apps)) { vnode.state.apps = r.apps; m.redraw(); }
+      if (r?.ok && Array.isArray(r.apps)) {
+        vnode.state.apps = r.apps;
+        void primeAppArt(vnode.attrs.send, r.apps);
+        m.redraw();
+      }
     }).catch(() => { /* quiet — best-effort background sync */ });
     LibrarySection.refreshUpdates(vnode);
   },
@@ -339,7 +394,7 @@ export const LibrarySection = {
       if (!r?.ok) {
         app.favorite = !next;
         recordMutationFailure(vnode, app, r, 'update this favorite');
-      }
+      } else showToast(next ? `Added ${app.name} to favorites` : `Removed ${app.name} from favorites`);
     } catch (cause) {
       app.favorite = !next;
       recordMutationFailure(vnode, app, cause, 'update this favorite', true);
@@ -394,7 +449,7 @@ export const LibrarySection = {
   },
 
   /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
+   * @param {LibraryNode} vnode
    * @param {App} app
    */
   async confirmDelete(vnode, app) {
@@ -404,7 +459,6 @@ export const LibrarySection = {
       ? adjacentCard.dataset.appId ?? null
       : null;
     vnode.state.error = null;
-    vnode.state.armedDeleteId = null;
     vnode.state.busyId = app.id;
     let deleted = false;
     try {
@@ -412,8 +466,11 @@ export const LibrarySection = {
       deleted = r?.ok === true;
       if (deleted) {
         vnode.state.apps = (vnode.state.apps ?? []).filter((/** @type {App} */ a) => a.id !== app.id);
+        showToast(`Removed ${app.name}`);
+      } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
+        vnode.attrs.onRequireUnlock?.('remove');
       } else if (r?.code === 'dweb-unshare-failed' && !outcomeUnknown(r)) {
-        vnode.state.error = 'Could not stop sharing, so your local App was kept. Try again when the dweb is available.';
+        vnode.state.error = 'Peerd could not stop sharing. Your copy is still on this computer. Try again later.';
       } else recordMutationFailure(vnode, app, r, 'delete this App');
     } catch (cause) {
       recordMutationFailure(vnode, app, cause, 'delete this App', true);
@@ -472,8 +529,8 @@ export const LibrarySection = {
       ui.gitImportName = '';
       ui.gitImportRef = '';
       ui.notice = opened?.ok
-        ? `Imported ${reply.record?.name ?? 'App'} from Git and opened it with its bound actor.`
-        : `Imported ${reply.record?.name ?? 'App'} from Git. Open it from Library to attach its actor.`;
+        ? `Imported ${reply.record?.name ?? 'the app'} from Git and opened it.`
+        : `Imported ${reply.record?.name ?? 'the app'} from Git. Open it from your Library.`;
       LibrarySection.refresh(vnode);
     } catch {
       ui.gitImportOutcomeUnknown = true;
@@ -488,7 +545,6 @@ export const LibrarySection = {
    * @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
   async openRepository(vnode, app, refresh = false) {
     const ui = vnode.state;
-    ui.menuOpenId = null;
     ui.error = null;
     if (!refresh) ui.notice = null;
     if (ui.repositoryOpenId === app.id && !refresh) {
@@ -681,59 +737,95 @@ export const LibrarySection = {
     }
   },
 
-  // Open the share dialog. First share: the namespace is editable (pre-filled from
-  // the name). Reshare: it's LOCKED to the slug already minted (changing it would
-  // fork a new app and orphan everyone who installed this one).
-  /**
-   * @param {{ state: any }} vnode
-   * @param {App} app
-   */
-  openShare(vnode, app) {
-    vnode.state.error = null;
-    vnode.state.menuOpenId = null;
-    vnode.state.shareEditId = app.id;
-    vnode.state.shareSlug = app.dweb?.slug || slugify(app.name);
-  },
-  /** @param {{ state: any }} vnode */
-  cancelShare(vnode) { vnode.state.shareEditId = null; vnode.state.shareSlug = ''; },
-
-  // Share (or RESHARE an updated version) on the dweb: publish the signed bundle +
-  // announce its card on the always-on base network. A reshape reuses the locked
-  // slug → same dwapp_id → the card is AMENDED (higher seq), so peers who installed
-  // it see "update available" rather than a duplicate. dweb preview only.
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   */
-  async shareApp(vnode, app) {
-    const locked = !!app.dweb?.slug;
-    const slug = locked ? app.dweb.slug : slugify(vnode.state.shareSlug);
-    vnode.state.error = null;
-    vnode.state.shareEditId = null;
-    vnode.state.busyId = app.id;
+  /** @param {LibraryNode} vnode @param {App} app */
+  async makeVersion(vnode, app) {
+    const ui = vnode.state;
+    if (!vnode.attrs.dweb || !installed(app) || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
+    ui.error = null;
+    ui.busyId = app.id;
     try {
-      const r = await vnode.attrs.send({ type: 'dweb/base/share-app', appId: app.id, slug });
-      if (r?.ok) {
-        vnode.state.sharedId = app.id;
-        // Reflect the minted version identity locally so the button shows "Shared ✓"
-        // and the next Share opens LOCKED to this slug (no refetch round-trip).
-        app.shared = true;
-        app.dweb = { ...(app.dweb || {}), slug: r.slug, dwapp_id: r.dwapp_id, version_id: r.hash, seq: r.seq, publisher: r.publisher, uri: r.uri };
-        if (r.warning === 'previous-version-cleanup-pending') {
-          vnode.state.warning = 'The update was shared. Older shared bytes will be cleaned up on the next share or delete.';
-        }
-      } else {
-        vnode.state.error = r?.error === 'dweb-disabled' && !outcomeUnknown(r)
-          ? 'turn the base network on (unlock + dweb enabled) to share'
-          : null;
-        if (!vnode.state.error) recordMutationFailure(vnode, app, r, 'share this App');
+      const result = await vnode.attrs.send({ type: 'apps/make-version', appId: app.id });
+      if (!result?.ok || !result.app?.id) {
+        recordMutationFailure(vnode, app, result, 'make a version');
+        return;
       }
-    } catch (error) {
-      recordMutationFailure(vnode, app, error, 'share this App', true);
+      ui.query = '';
+      ui.favOnly = false;
+      ui.notice = `Added ${result.app.name} to your Library.`;
+      ui.apps = [result.app, ...ui.apps.filter(row => row.id !== result.app.id)];
+      LibrarySection.openApp(vnode, result.app);
+    } catch (cause) {
+      recordMutationFailure(vnode, app, cause, 'make a version', true);
     } finally {
-      vnode.state.busyId = null;
+      if (ui.busyId === app.id) ui.busyId = null;
       m.redraw();
-      focusLibraryAction(app.id, 'share');
+    }
+  },
+
+  /** @param {LibraryNode} vnode @param {App} app */
+  openShare(vnode, app) {
+    const ui = vnode.state;
+    ui.error = null;
+    ui.shareEditId = app.id;
+    const draft = { name: app.name, changes: '', changed: shareMode(app) === 'update', copied: false, error: '' };
+    ui.draft = draft;
+    // why: A rename or favorite also changes updatedAt. Compare the files.
+    if (shareMode(app) === 'update') {
+      vnode.attrs.send({ type: 'dweb/app-local-changes', appId: app.id }).then(reply => {
+        // why: Offer the update unless peerd knows that no file changed.
+        draft.changed = !(reply?.ok && reply.changed === false);
+        m.redraw();
+      }).catch(() => { draft.changed = true; m.redraw(); });
+    }
+  },
+
+  /** @param {LibraryNode} vnode @param {App} app */
+  async shareApp(vnode, app) {
+    const ui = vnode.state;
+    const { name, changes, changed } = ui.draft;
+    const request = shareRequest(app, name, changes, changed);
+    if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
+    if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
+      ui.shareEditId = null;
+      vnode.attrs.onRequireUnlock('share');
+      return;
+    }
+    ui.error = null;
+    ui.busyId = app.id;
+    let action = 'rename this app';
+    let openedUnlock = false;
+    try {
+      if (shareMode(app) !== 'update' && name.trim() !== app.name) {
+        const rename = await vnode.attrs.send({ type: 'apps/rename', appId: app.id, name: name.trim() });
+        if (!rename?.ok || !rename.app) {
+          recordMutationFailure(vnode, app, rename, action);
+          return;
+        }
+        app.name = rename.app.name;
+      }
+      action = 'share this app';
+      const r = await vnode.attrs.send(request);
+      if (r?.ok) {
+        ui.notice = `Shared ${app.name}.`;
+        app.shared = true;
+        app.dweb = { ...app.dweb, local: true, slug: r.slug, dwapp_id: r.dwapp_id,
+          hash: r.hash, version_id: r.hash, seq: r.seq, publisher: r.publisher, uri: r.uri };
+        if (r.warning === 'previous-version-cleanup-pending') {
+          ui.warning = 'The update was shared. Peerd will remove the old files the next time you share or remove this app.';
+        }
+      } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
+        openedUnlock = true;
+        vnode.attrs.onRequireUnlock?.('share');
+      } else if (r?.error === 'dweb-disabled' && !outcomeUnknown(r)) {
+        ui.error = 'Turn on the peer network to share this app.';
+      } else recordMutationFailure(vnode, app, r, action);
+    } catch (error) {
+      recordMutationFailure(vnode, app, error, action, true);
+    } finally {
+      ui.busyId = null;
+      ui.shareEditId = null;
+      m.redraw();
+      if (!openedUnlock) focusLibraryAction(app.id, 'more');
     }
   },
 
@@ -759,7 +851,7 @@ export const LibrarySection = {
         vnode.state.updateConflictId = null;
         vnode.state.notice = r.fork
           ? `Kept your local work as “${r.fork.name}” and updated this app.`
-          : 'Updated to the verified peer release.';
+          : 'Updated this app.';
         if (r.fork) LibrarySection.quietRefresh(vnode);
         const warnings = new Set(Array.isArray(r.warnings) ? r.warnings : []);
         if (r.warning) warnings.add(r.warning);
@@ -788,33 +880,25 @@ export const LibrarySection = {
     }
   },
 
-  /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
+  /** @param {LibraryNode} vnode */
   view(vnode) {
     const ui = vnode.state;
+    const inBrowser = document.documentElement.dataset.shell === 'browser';
 
-    const header = m('div', { style: 'display:flex; align-items:center; gap:8px; margin:0 0 12px;' }, [
-      m('p.muted', { style: 'margin:0; font-size:12px;' },
-        ui.apps ? `${ui.apps.length} app${ui.apps.length === 1 ? '' : 's'}` : ''),
-      m('.spacer', { style: 'flex:1;' }),
-      m('button.library-btn', {
-        type: 'button',
-        'aria-expanded': String(ui.gitImportOpen),
-        onclick: () => { ui.gitImportOpen = !ui.gitImportOpen; ui.error = null; },
-      }, ui.gitImportOpen ? 'Cancel import' : 'Import Git'),
-      m('button.icon.library-star', {
-        title: ui.favOnly ? 'Show all apps' : 'Show favorites only', 'aria-label': 'Show favorites only',
-        'aria-pressed': String(ui.favOnly),
-        // The glyph (filled ★ / outline ☆) carries the state; the amber-gold
-        // fill when active is the sanctioned splash of brand color, not a new
-        // semantic axis.
-        class: ui.favOnly ? 'is-on' : '',
-        onclick: () => { ui.favOnly = !ui.favOnly; },
-      }, ui.favOnly ? '★' : '☆'),
-      m('button.icon.library-refresh', {
-        title: 'Refresh', 'aria-label': 'Refresh',
+    const count = ui.apps?.length;
+    const header = m('.library-header', [
+      m('div.library-heading', [
+        m('h1', 'Library'),
+        count ? m('p', inBrowser ? `${count} ${count === 1 ? 'app' : 'apps'} available offline`
+          : `${count} ${count === 1 ? 'app' : 'apps'} on this computer. ${count === 1 ? 'It opens' : 'They open'} without internet.`) : null,
+      ]),
+      count ? LibrarySection.searchField(vnode) : null,
+      ui.apps === null ? null : LibrarySection.headerMenu(vnode),
+      inBrowser || ui.apps === null ? null : m('button.icon.library-refresh', {
+        type: 'button', 'aria-label': 'Refresh',
         class: ui.refreshing ? 'is-spinning' : '',
         onclick: () => LibrarySection.refresh(vnode),
-      }, '↻'),
+      }, icon('refresh', 16)),
     ]);
 
     // A LOAD failure (nothing to show) gets the full error screen; a
@@ -822,25 +906,32 @@ export const LibrarySection = {
     // as an inline banner over the still-valid grid instead of blanking
     // it. Either way the next successful action clears ui.error.
     if (ui.apps === null) {
-      return m('div', [
+      return m(inBrowser ? '.library-page' : 'div', [
         header,
-        ui.error ? m('p.error', { role: 'alert', 'aria-live': 'assertive' }, ui.error) : m('p.muted', 'Loading…'),
+        ui.error ? m('.library-load-error', [
+          m('p.error', { role: 'alert', 'aria-live': 'assertive' }, ui.error),
+          m('button.secondary.library-btn', { type: 'button', onclick: () => LibrarySection.refresh(vnode) }, 'Try again'),
+        ]) : m('p.muted', 'Loading…'),
         ui.warning ? m('p.muted', { role: 'status', 'aria-live': 'polite' }, ui.warning) : null,
       ]);
     }
     const banners = [
-      ui.error ? m('p.error', { role: 'alert', 'aria-live': 'assertive' }, ui.error) : null,
-      ui.notice ? m('p.library-notice', { role: 'status', 'aria-live': 'polite' }, ui.notice) : null,
-      ui.warning ? m('p.muted', { role: 'status', 'aria-live': 'polite' }, ui.warning) : null,
+      ui.error ? m('p.error.library-banner', { role: 'alert', 'aria-live': 'assertive' }, ui.error) : null,
+      ui.notice ? m('p.library-notice.library-banner', { role: 'status', 'aria-live': 'polite' }, ui.notice) : null,
+      ui.warning ? m('p.muted.library-banner', { role: 'status', 'aria-live': 'polite' }, ui.warning) : null,
     ];
+    const closeGitImport = () => {
+      ui.gitImportOpen = false;
+      focusSoon('.library-more');
+    };
     const gitImport = ui.gitImportOpen ? m('form.library-git-import', {
       onsubmit: (/** @type {SubmitEvent} */ event) => {
         event.preventDefault();
         LibrarySection.importGitApp(vnode);
       },
     }, [
-      m('strong', 'Import an App from Git'),
-      m('p.muted', 'Clone an HTTPS repository containing peerd.json or index.html. A conforming dwapp keeps its dweb capability and actor role.'),
+      m('strong', 'Import an app from Git'),
+      m('p.muted', 'Use an HTTPS repository that contains peerd.json or index.html.'),
       m('div.library-git-import-row', [
         m('input', {
           type: 'url', required: true, spellcheck: false,
@@ -848,6 +939,7 @@ export const LibrarySection = {
           'aria-label': 'Git repository URL',
           value: ui.gitImportUrl,
           disabled: ui.gitImportBusy || ui.gitImportOutcomeUnknown,
+          oncreate: (/** @type {{dom:HTMLInputElement}} */ v) => v.dom.focus({ preventScroll: true }),
           oninput: (/** @type {{target:HTMLInputElement}} */ event) => { ui.gitImportUrl = event.target.value; },
         }),
         m('input', {
@@ -858,23 +950,23 @@ export const LibrarySection = {
           oninput: (/** @type {{target:HTMLInputElement}} */ event) => { ui.gitImportRef = event.target.value; },
         }),
         m('input', {
-          type: 'text', maxlength: 80, placeholder: 'Display name (optional)',
-          'aria-label': 'Imported App display name',
+          type: 'text', maxlength: 80, placeholder: 'Name (optional)',
+          'aria-label': 'Name for the imported app',
           value: ui.gitImportName,
           disabled: ui.gitImportBusy || ui.gitImportOutcomeUnknown,
           oninput: (/** @type {{target:HTMLInputElement}} */ event) => { ui.gitImportName = event.target.value; },
         }),
-        m('button.library-open', {
+        m('button.primary.library-primary', {
           type: 'submit',
           disabled: ui.gitImportBusy || ui.gitImportOutcomeUnknown || !ui.gitImportUrl.trim(),
-        }, ui.gitImportBusy ? 'Cloning…' : ui.gitImportOutcomeUnknown
-          ? 'Refresh to reconcile' : 'Clone App'),
+        }, ui.gitImportBusy ? 'Importing…' : 'Import'),
+        m('button.secondary.library-btn', { type: 'button', disabled: ui.gitImportBusy, onclick: closeGitImport }, 'Cancel'),
       ]),
-      m('p.muted.library-repository-help', 'Private repositories use the token for their Git host from Settings. Credentials never enter the App or its actor.'),
+      m('p.muted.library-repository-help', 'Private repositories use the token for their Git host from Settings. The app never gets the token.'),
       ui.gitImportOutcomeUnknown ? m('.library-repository-warning', {
         role: 'alert', 'aria-live': 'assertive',
       }, [
-        m('p', 'The previous clone is still unconfirmed. Refresh and inspect the Library before allowing another clone.'),
+        m('p', 'Peerd could not confirm the last import. Check your Library before you import again.'),
         m('button.library-btn', {
           type: 'button',
           onclick: () => {
@@ -882,64 +974,170 @@ export const LibrarySection = {
             ui.error = null;
             m.redraw();
           },
-        }, 'I checked the Library; allow another clone'),
+        }, 'I checked. Allow another import'),
       ]) : null,
     ]) : null;
-    if (ui.apps.length === 0) {
-      return m('div', [header, ...banners, gitImport, m('p.muted',
-        'No apps yet. Ask the agent to build one — it will appear here automatically.')]);
+    const onDiscover = vnode.attrs.onDiscover;
+    if (!count) {
+      return m('.library-page', [header, ...banners, gitImport, m('.empty-state.library-empty', [
+        m('h2', 'Your Library is empty'),
+        m('p', 'Apps you add stay here and open offline.'),
+        m('div.library-empty-actions', [
+          onDiscover ? m('button.primary.library-primary', { type: 'button', onclick: onDiscover }, 'Discover apps') : null,
+          m('button.secondary.library-btn', { type: 'button', onclick: addFromFile }, 'Add from a file'),
+        ]),
+      ])]);
     }
+    const shown = matchingApps(ui.apps, ui.query, ui.favOnly);
+    const searching = !!ui.query.trim();
+    const noMatch = searching || !ui.favOnly
+      ? m('.empty-state.library-empty', [
+        m('h2', 'No matching apps'),
+        m('p', 'Try a different name.'),
+        m('button.primary.library-primary', {
+          type: 'button', onclick: () => { ui.query = ''; focusSoon('.library-search'); },
+        }, 'Clear search'),
+      ])
+      : m('.empty-state.library-empty', [
+        m('h2', 'No favorites yet'),
+        m('p', 'Add an app to favorites from its More actions button.'),
+        m('button.primary.library-primary', {
+          type: 'button', onclick: () => { ui.favOnly = false; focusSoon('.library-more'); },
+        }, 'Show all apps'),
+      ]);
+    return m('.library-page', [
+      header, ...banners, gitImport,
+      m('div.sr-only', { role: 'status' }, resultStatus(shown.length, ui.query, ui.favOnly)),
+      !shown.length ? noMatch : [
+        searching || ui.favOnly ? null : LibrarySection.recent(vnode),
+        m('section', [
+          m('h2', searching ? 'Results' : 'All apps'),
+          m('.library-grid', shown.map(app => LibrarySection.card(vnode, app))),
+        ]),
+      ],
+      m('div.library-dialogs', LibrarySection.dialogs(vnode)),
+    ]);
+  },
 
-    const q = ui.query.trim().toLowerCase();
-    const shown = ui.apps
-      .filter((/** @type {App} */ a) => (ui.favOnly ? a.favorite : true))
-      .filter((/** @type {App} */ a) => {
-        if (!q) return true;
-        const hay = `${a.name} ${(a.tags || []).join(' ')}`.toLowerCase();
-        return hay.includes(q);
-      })
-      // Built-in seed apps pin to the top; then favorites; then most-recently-touched.
-      .sort((/** @type {App} */ a, /** @type {App} */ b) => (Number(!!b.dweb?.seed) - Number(!!a.dweb?.seed))
-        || (Number(b.favorite) - Number(a.favorite))
-        || ((b.updatedAt ?? 0) - (a.updatedAt ?? 0)));
-
-    return m('div', [
-      header,
-      ...banners,
-      gitImport,
+  /** @param {{ state: LibraryNode["state"] }} vnode */
+  searchField(vnode) {
+    const ui = vnode.state;
+    return m('.library-find', [
+      icon('search', 17),
       m('input.library-search', {
-        type: 'search',
-        placeholder: 'Filter apps… (name, tag)',
-        'aria-label': 'Filter apps',
+        type: 'text', placeholder: 'Find an app', 'aria-label': 'Find an app in your Library',
+        autocomplete: 'off', spellcheck: false,
         value: ui.query,
         oninput: (/** @type {{ target: HTMLInputElement }} */ e) => { ui.query = e.target.value; },
+        onkeydown: (/** @type {KeyboardEvent} */ e) => {
+          if (e.key === 'Escape' && ui.query) { e.preventDefault(); ui.query = ''; }
+        },
       }),
-      shown.length === 0
-        ? m('p.muted', ui.favOnly ? 'No favorites yet — tap a star to add one.' : 'Nothing matches.')
-        : m('.library-grid', shown.map((/** @type {App} */ app) => LibrarySection.card(vnode, app))),
+      ui.query ? m('button.library-clear', {
+        type: 'button', 'aria-label': 'Clear search',
+        onclick: () => { ui.query = ''; focusSoon('.library-search'); },
+      }, icon('close', 13)) : null,
+    ]);
+  },
+
+  /** @param {{ state: LibraryNode["state"] }} vnode */
+  headerMenu(vnode) {
+    const ui = vnode.state;
+    const open = ui.headerMenuOpen === true;
+    /** @param {() => void} action */
+    const choose = (action) => () => { ui.headerMenuOpen = false; action(); };
+    return m('.library-more-wrap', [
+      m('button.icon.library-more', {
+        type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(open), 'aria-label': 'More actions',
+        onclick: (/** @type {Event} */ e) => { e.stopPropagation(); ui.headerMenuOpen = !open; },
+      }, icon('more', 18)),
+      open ? m('.library-menu', {
+        role: 'menu', 'aria-label': 'More actions',
+        oncreate: (/** @type {{dom:HTMLElement}} */ v) => {
+          const first = v.dom.querySelector('button:not(:disabled)');
+          if (first instanceof HTMLElement) first.focus({ preventScroll: true });
+        },
+        onkeydown: (/** @type {KeyboardEvent} */ e) => {
+          const menu = /** @type {HTMLElement} */ (e.currentTarget);
+          const items = Array.from(menu.querySelectorAll('button:not(:disabled)'));
+          const active = document.activeElement;
+          const index = active ? items.indexOf(active) : -1;
+          let target = null;
+          if (e.key === 'ArrowDown') target = items[(index + 1 + items.length) % items.length];
+          else if (e.key === 'ArrowUp') target = items[(index - 1 + items.length) % items.length];
+          else if (e.key === 'Home') target = items[0];
+          else if (e.key === 'End') target = items.at(-1);
+          else if (e.key === 'Escape') {
+            ui.headerMenuOpen = false;
+            m.redraw();
+            focusSoon('.library-more');
+          } else return;
+          e.preventDefault();
+          if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+        },
+      }, [
+        m('button.library-menu-item', { type: 'button', role: 'menuitem', onclick: choose(addFromFile) },
+          [icon('file', 16), 'Add from a file']),
+        m('button.library-menu-item', {
+          type: 'button', role: 'menuitem',
+          onclick: choose(() => { ui.gitImportOpen = true; ui.error = null; }),
+        }, [icon('download', 16), 'Import from Git']),
+        ui.apps?.length ? m('button.library-menu-item', {
+          type: 'button', role: 'menuitemcheckbox', 'aria-checked': String(!!ui.favOnly),
+          onclick: choose(() => { ui.favOnly = !ui.favOnly; focusSoon('.library-more'); }),
+        }, [icon(ui.favOnly ? 'check' : 'star', 16), 'Show favorites only']) : null,
+      ]) : null,
+    ]);
+  },
+
+  /** @param {LibraryNode} vnode */
+  recent(vnode) {
+    const ui = vnode.state;
+    const rows = openedApps(ui.apps, 3);
+    if (!rows.length) return null;
+    // why: A gray box is not a picture. With no real picture in the row, the
+    // cards have no picture area.
+    const pictures = rows.some(hasPicture);
+    return m('section', [
+      m('h2', 'Recent'),
+      m('.library-recent', { class: pictures ? '' : 'is-compact' }, rows.map(app => {
+        // why: The card has room for the maker only. The row below shows the
+        // sharing state.
+        const line = attribution(app, ui.apps, ui.contacts, ui.heard).line;
+        return m('button.library-preview', {
+          key: app.id, type: 'button', 'aria-label': `Open ${app.name}`,
+          disabled: !!ui.busyId || ui.unconfirmedApps.has(app.id),
+          onclick: () => LibrarySection.openApp(vnode, app),
+        }, [
+          pictures ? appPicture(app) : null,
+          m('span.library-caption', [appMark(app, 30), m('strong', app.name), line ? m('span', line) : null]),
+        ]);
+      })),
     ]);
   },
 
   /**
-   * @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode
+   * @param {LibraryNode} vnode
    * @param {App} app
    */
   card(vnode, app) {
     const ui = vnode.state;
-    const busy = ui.busyId === app.id || ui.unconfirmedApps.has(app.id);
+    const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
     const renaming = ui.renamingId === app.id;
-    const armed = ui.armedDeleteId === app.id;
 
-    const menuOpen = ui.menuOpenId === app.id;
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!vnode.attrs.dweb);
+    const update = vnode.attrs.dweb ? ui.updates[app.id] : undefined;
     const expanded = ui.repositoryOpenId === app.id || ui.updateConflictId === app.id;
+    const onDetails = vnode.attrs.onDetails;
+    const details = onDetails ? detailsId(app) : null;
+    const openManage = () => { ui.manageOpenId = app.id; };
 
     return m('.library-card', { key: app.id, class: expanded ? 'is-expanded' : '', 'data-app-id': app.id }, [
       m('.library-head', [
-        m('.library-avatar', { style: `background:${colorOf(colorKeyOf(app))}`, 'aria-hidden': 'true' }, (app.name || '?').trim().charAt(0) || '?'),
-        m('div', { style: 'flex:1; min-width:0;' }, [
-          renaming
-            ? m('input', {
-                style: 'width:100%; font-size:14px;',
+        renaming
+          ? [
+              appMark(app, 38),
+              m('.library-description', m('input', {
                 'aria-label': `Rename ${app.name}`,
                 value: ui.renameValue,
                 // why select: the field opens holding the current name, and a
@@ -955,35 +1153,38 @@ export const LibrarySection = {
                   if (e.key === 'Escape') { ui.renamingId = null; m.redraw(); focusLibraryAction(app.id, 'more'); }
                 },
                 onblur: () => LibrarySection.commitRename(vnode, app),
-              })
-            : m('.library-name', { title: app.name }, [
-                app.name,
-                // Built-in marker — a durable, monochrome chip driven off the
-                // immutable dweb.seed field (no new record field needed).
-                app.dweb?.seed
-                  ? m('span', {
-                      title: 'A built-in app, shipped with peerd',
-                      style: 'margin-left:6px; padding:0 5px; font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; border:1px solid currentColor; border-radius:4px; opacity:.5; vertical-align:middle;',
-                    }, 'Built-in')
-                  : null,
+              })),
+            ]
+          // why: The name opens the app's page. An app with no page opens its
+          // Manage dialog, so the name always does something.
+          : m('button.library-identity', {
+              type: 'button', 'data-library-action': 'identity',
+              onclick: () => { if (details && onDetails) onDetails(details); else openManage(); },
+            }, [
+              appMark(app, 38),
+              m('span.library-description', [
+                m('span.library-name', { title: app.name }, app.name),
+                info.line ? m('span.library-meta', info.line) : null,
               ]),
-          m('.muted.library-meta', [
-            fmtWhen(app.updatedAt),
-            app.source && app.source !== 'local' ? ` · ${app.source}` : '',
-          ]),
-        ]),
-        m('button.icon.library-star', {
-          disabled: busy,
-          title: app.favorite ? 'Unfavorite' : 'Favorite', 'aria-label': `Favorite ${app.name}`,
-          'aria-pressed': String(!!app.favorite),
-          class: app.favorite ? 'is-on' : '',
-          onclick: () => LibrarySection.toggleFavorite(vnode, app),
-        }, app.favorite ? '★' : '☆'),
+            ]),
+        update ? m('button.library-update', {
+          type: 'button', disabled: busy, 'data-library-action': 'update',
+          onclick: () => LibrarySection.updateApp(vnode, app),
+        }, 'Update ready') : null,
+        m('button.library-open', {
+          type: 'button', disabled: busy, 'data-library-action': 'open', 'aria-label': `Open ${app.name}`,
+          onclick: () => LibrarySection.openApp(vnode, app),
+        }, 'Open'),
+        m('button.icon.library-kebab', {
+          type: 'button', 'aria-haspopup': 'dialog', 'aria-label': `More actions for ${app.name}`,
+          'data-library-action': 'more',
+          onclick: openManage,
+        }, icon('more', 18)),
       ]),
       ui.unconfirmedApps.has(app.id) ? m('.library-repository-warning', {
         role: 'alert', 'aria-live': 'assertive',
       }, [
-        m('p', 'The previous App change is still unconfirmed. A refresh cannot prove that its original request has stopped.'),
+        m('p', 'Peerd could not confirm the last change to this app. Check the app before you change it again.'),
         m('button.library-btn', {
           type: 'button',
           onclick: () => {
@@ -991,142 +1192,170 @@ export const LibrarySection = {
             ui.error = null;
             m.redraw();
           },
-        }, 'I checked this App; allow changes'),
+        }, 'I checked. Allow changes'),
       ]) : null,
-      (app.tags && app.tags.length)
-        ? m('.library-tags', app.tags.slice(0, 4).map((/** @type {string} */ t) => m('span.library-tag', { key: t }, t)))
-        : null,
-      // A peer published a newer version of this installed app — flag it, the
-      // Update button below pulls it.
-      ui.updates[app.id]
-        ? m('.library-update-badge', [
-            '● new version available',
-            ui.updates[app.id].changelog
-              ? m('.library-changelog', ui.updates[app.id].changelog)
-              : null,
-          ])
-        : null,
-      // One primary (Open) + a kebab for the secondary actions, so Rename/Export/
-      // Delete stop competing with Open for attention. The kebab is ALWAYS shown
-      // (not hover-revealed) so touch + keyboard reach it.
-      m('.library-actions', [
-        m('button.library-open', {
-          disabled: busy,
-          'data-library-action': 'open',
-          onclick: () => LibrarySection.openApp(vnode, app),
-        }, busy ? '…' : 'Open'),
-        m('.spacer'),
-        ui.updates[app.id]
-          ? m('button.library-btn', {
-              disabled: busy,
-              'data-library-action': 'update',
-              title: 'Download the newer version a peer published (overwrites your copy in place)',
-              onclick: () => LibrarySection.updateApp(vnode, app),
-            }, busy ? '…' : 'Update')
-          : null,
-        vnode.attrs.dweb
-          ? m('button.library-btn', {
-              disabled: busy,
-              'data-library-action': 'share',
-              title: isSeeded(app)
-                ? 'Reshare: publish an updated version — peers who installed it see "update available"'
-                : 'Share on the dweb, peers can discover and install it peer-to-peer',
-              onclick: () => LibrarySection.openShare(vnode, app),
-            }, ui.sharedId === app.id ? 'Shared ✓' : (isSeeded(app) ? 'Reshare' : 'Share'))
-          : null,
-        m('button.icon.library-kebab', {
-          'aria-haspopup': 'menu', 'aria-expanded': String(menuOpen), title: 'More actions', 'aria-label': `More actions for ${app.name}`,
-          'data-library-action': 'more',
-          onclick: (/** @type {Event} */ e) => { e.stopPropagation(); ui.menuOpenId = menuOpen ? null : app.id; ui.armedDeleteId = null; },
-        }, '⋯'),
-        menuOpen
-          ? m('.library-menu', {
-              role: 'menu',
-              oncreate: (/** @type {{dom:HTMLElement}} */ v) => {
-                const first = v.dom.querySelector('[role="menuitem"]:not(:disabled)');
-                if (first instanceof HTMLElement) first.focus({ preventScroll: true });
-              },
-              onkeydown: (/** @type {KeyboardEvent} */ e) => {
-                const menu = /** @type {HTMLElement} */ (e.currentTarget);
-                const items = Array.from(menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
-                const active = document.activeElement;
-                const index = active ? items.indexOf(active) : -1;
-                let target = null;
-                if (e.key === 'ArrowDown') target = items[(index + 1 + items.length) % items.length];
-                else if (e.key === 'ArrowUp') target = items[(index - 1 + items.length) % items.length];
-                else if (e.key === 'Home') target = items[0];
-                else if (e.key === 'End') target = items.at(-1);
-                else if (e.key === 'Escape') {
-                  ui.menuOpenId = null;
-                  ui.armedDeleteId = null;
-                  m.redraw();
-                  focusLibraryAction(app.id, 'more');
-                } else return;
-                e.preventDefault();
-                if (target instanceof HTMLElement) target.focus({ preventScroll: true });
-              },
-            }, [
-              m('button.library-menu-item', { role: 'menuitem', disabled: busy, onclick: () => { ui.menuOpenId = null; LibrarySection.startRename(vnode, app); } }, 'Rename'),
-              m('button.library-menu-item', { role: 'menuitem', disabled: busy, onclick: () => LibrarySection.openRepository(vnode, app) }, 'History & Git'),
-              m('button.library-menu-item', { role: 'menuitem', disabled: busy, onclick: () => { ui.menuOpenId = null; LibrarySection.exportApp(vnode, app); } }, 'Export'),
-              m('.library-menu-sep'),
-              // Seeded (shared / installed dwapp) apps get a "you're seeding this"
-              // note above the armed Delete — deleting un-shares it (stops serving
-              // its bytes to peers), and that's worth a heads-up before the click.
-              armed && isSeeded(app)
-                ? m('.library-menu-note.muted', { style: 'padding:4px 10px; font-size:11px; line-height:1.35;' },
-                    'You’re seeding this app to peers. Deleting stops sharing it and removes your copy — peers who already installed it keep theirs.')
-                : null,
-              armed
-                ? m('button.library-menu-item.is-danger', { role: 'menuitem', onclick: () => { ui.menuOpenId = null; LibrarySection.confirmDelete(vnode, app); } },
-                    isSeeded(app) ? 'Stop sharing & delete?' : 'Delete?')
-                : m('button.library-menu-item.is-danger', { role: 'menuitem', onclick: (/** @type {Event} */ e) => { e.stopPropagation(); ui.armedDeleteId = app.id; } }, 'Delete'),
-            ])
-          : null,
-      ]),
-      // The share dialog: name the app's dweb NAMESPACE. Editable on first share
-      // (pre-filled from the name), LOCKED on reshare (the slug is the app's stable
-      // identity — changing it forks a new app). Shows the full peerd:// handle so
-      // the user sees exactly what peers will discover.
-      ui.shareEditId === app.id ? LibrarySection.shareDialog(vnode, app) : null,
+      update?.changelog ? m('.library-changelog', update.changelog) : null,
       ui.repositoryOpenId === app.id ? LibrarySection.repositoryPanel(vnode, app) : null,
       ui.updateConflictId === app.id ? LibrarySection.updateConflict(vnode, app) : null,
     ]);
   },
 
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   */
+  // why: Each dialog has a key, so a change from one dialog to the next makes
+  // a new dialog. The old one gives focus back before the new one opens.
+  /** @param {LibraryNode} vnode */
+  dialogs(vnode) {
+    const ui = vnode.state;
+    /** @param {string|null} id @returns {App|undefined} */
+    const find = id => (id ? ui.apps?.find((/** @type {App} */ app) => app.id === id) : undefined);
+    const manage = find(ui.manageOpenId);
+    const remove = find(ui.removeId);
+    const share = vnode.attrs.dweb ? find(ui.shareEditId) : undefined;
+    return [
+      manage ? LibrarySection.manageDialog(vnode, manage) : null,
+      remove ? LibrarySection.removeDialog(vnode, remove) : null,
+      share ? LibrarySection.shareDialog(vnode, share) : null,
+    ].filter(Boolean);
+  },
+
+  /** @param {LibraryNode} vnode @param {App} app */
+  manageDialog(vnode, app) {
+    const ui = vnode.state;
+    const { dweb, onDetails } = vnode.attrs;
+    const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!dweb);
+    const summary = manageSummary(info.line, app.size);
+    const details = onDetails ? detailsId(app) : null;
+    const close = () => { ui.manageOpenId = null; };
+    /**
+     * @param {string} label @param {() => void} action
+     * @param {{next?:boolean, enabled?:boolean, danger?:boolean, name?:string}} [options]
+     */
+    const row = (label, action, { next = false, enabled = false, danger = false, name } = {}) =>
+      m('button.pd-menu-row', {
+        type: 'button', class: danger ? 'pd-menu-row--danger' : '', disabled: busy && !enabled,
+        'data-library-action': name,
+        onclick: () => { close(); action(); },
+      }, [label, next ? icon('next', 16) : null]);
+    const openBeside = async () => {
+      const options = {
+        url: browser.runtime.getURL(`engine-tabs/app-tab/index.html#${encodeURIComponent(app.id)}`),
+        splitWithTabId: ui.splitTabId,
+      };
+      try { await browser.tabs.create(options); ui.splitTabId = null; }
+      catch { ui.error = 'Could not open this app beside this tab.'; }
+      m.redraw();
+    };
+    return m(Dialog, {
+      key: `manage:${app.id}`, title: 'Manage app', class: 'library-manage', onclose: close,
+      footer: m('button.primary', { type: 'button', onclick: close }, 'Done'),
+    }, [
+      m('.library-manage-id', [
+        appMark(app, 45),
+        m('div', [m('strong', app.name), summary ? m('p', summary) : null]),
+      ]),
+      details && onDetails ? row('App details', () => onDetails(details), { next: true, enabled: true }) : null,
+      dweb ? row(shareLabel(app), () => LibrarySection.openShare(vnode, app), { next: true, name: 'share' }) : null,
+      ui.splitTabId ? row('Open beside this tab', () => { void openBeside(); }) : null,
+      row('Rename', () => LibrarySection.startRename(vnode, app)),
+      dweb && installed(app) && app.dweb?.dwapp_id && app.dweb.publisher
+        ? row('Make your own version', () => { void LibrarySection.makeVersion(vnode, app); }) : null,
+      row('History & Git', () => { void LibrarySection.openRepository(vnode, app); }, { next: true }),
+      row('Export', () => { void LibrarySection.exportApp(vnode, app); }),
+      row(app.favorite ? 'Remove from favorites' : 'Add to favorites',
+        () => { void LibrarySection.toggleFavorite(vnode, app); }),
+      row('Remove from Library', () => { ui.removeId = app.id; }, { danger: true }),
+    ]);
+  },
+
+  /** @param {LibraryNode} vnode @param {App} app */
+  removeDialog(vnode, app) {
+    const ui = vnode.state;
+    const cancel = () => { ui.removeId = null; };
+    return m(Dialog, {
+      key: `remove:${app.id}`, title: `Remove ${app.name}?`, class: 'library-remove', onclose: cancel,
+      footer: [
+        m('button.secondary', { type: 'button', onclick: cancel }, 'Cancel'),
+        m('button.primary', {
+          type: 'button',
+          onclick: () => { ui.removeId = null; void LibrarySection.confirmDelete(vnode, app); },
+        }, 'Remove'),
+      ],
+    }, m('p', removeMessage(app)));
+  },
+
+  /** @param {LibraryNode} vnode @param {App} app */
   shareDialog(vnode, app) {
     const ui = vnode.state;
-    const locked = !!app.dweb?.slug;
-    const slug = locked ? app.dweb.slug : slugify(ui.shareSlug);
-    const pubSuffix = app.dweb?.publisher ? `…${app.dweb.publisher.slice(-8)}` : 'you';
-    return m('.library-share', { style: 'margin-top:8px; padding:8px; border:1px solid var(--border, #333); border-radius:6px;' }, [
-      m('.muted', { style: 'font-size:11px; margin-bottom:4px;' },
-        locked ? 'Publishing an updated version. Namespace (locked — it’s this app’s identity):' : 'Choose a namespace for this app (peers discover it by this):'),
-      m('input', {
-        style: 'width:100%; font-size:13px; margin-bottom:4px;',
-        value: locked ? app.dweb.slug : ui.shareSlug,
-        disabled: locked,
-        spellcheck: 'false',
-        'aria-label': locked ? `Dweb namespace for ${app.name} (locked)` : `Dweb namespace for ${app.name}`,
-        oncreate: (/** @type {{ dom: HTMLInputElement }} */ v) => { if (!locked) v.dom.focus(); },
-        oninput: (/** @type {{ target: HTMLInputElement }} */ e) => { ui.shareSlug = e.target.value; },
-        onkeydown: (/** @type {KeyboardEvent} */ e) => {
-          if (e.key === 'Enter' && slug) LibrarySection.shareApp(vnode, app);
-          if (e.key === 'Escape') { LibrarySection.cancelShare(vnode); m.redraw(); }
-        },
-      }),
-      m('.muted', { style: 'font-size:11px; font-family:monospace; word-break:break-all; margin-bottom:6px;' }, `peerd://${pubSuffix}/${slug || '…'}`),
-      m('.muted', { style: 'font-size:11px; margin-bottom:6px;' },
-        'Sharing publishes every working-tree file, including data/*.json. Remove private data before continuing.'),
-      m('.library-actions', { style: 'gap:6px;' }, [
-        m('button.library-btn', { disabled: !slug, onclick: () => LibrarySection.shareApp(vnode, app) }, locked ? 'Publish update' : 'Share'),
-        m('button.library-btn', { onclick: () => { LibrarySection.cancelShare(vnode); m.redraw(); } }, 'Cancel'),
-      ]),
-    ]);
+    const draft = ui.draft;
+    const mode = shareMode(app);
+    const version = mode === 'version';
+    const link = mode === 'link' || mode === 'update';
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!vnode.attrs.dweb);
+    const address = discoveryAddress(app.dweb ?? {});
+    const busy = ui.busyId === app.id;
+    const publishes = !link || draft.changed;
+    const formId = `library-share-form-${app.id}`;
+    const cancel = () => {
+      if (busy) return;
+      ui.shareEditId = null;
+      m.redraw();
+      focusLibraryAction(app.id, 'more');
+    };
+    const copy = async () => {
+      if (!address) return;
+      try { await navigator.clipboard.writeText(address); draft.copied = true; draft.error = ''; }
+      catch { draft.error = 'Select the link and copy it.'; }
+      m.redraw();
+    };
+    // why: The link dialog has one action, so Copy link is its primary button.
+    // When the dialog can also share, the share button is the primary one.
+    const copyButton = address ? m(publishes ? 'button.secondary' : 'button.primary', {
+      type: 'button', autofocus: true, onclick: copy,
+    }, draft.copied ? 'Link copied' : 'Copy link') : null;
+    return m(Dialog, {
+      key: `share:${app.id}`, class: 'library-share', locked: busy, onclose: cancel,
+      title: version ? 'Share your version' : `Share ${app.name}`,
+      footer: publishes ? [
+        m('button.secondary', { type: 'button', disabled: busy, onclick: cancel }, 'Cancel'),
+        m('button.primary', {
+          type: 'submit', form: formId,
+          disabled: !!ui.busyId || !shareRequest(app, draft.name, draft.changes, draft.changed),
+        }, version ? 'Share my version' : link ? 'Share an update' : 'Share'),
+      ] : copyButton,
+    }, m('form', {
+      id: formId,
+      onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); void LibrarySection.shareApp(vnode, app); },
+    }, [
+      version && info.basedOn ? m('p.library-share-note', info.basedOn) : null,
+      link ? [
+        m('.library-manage-id.library-share-id', [
+          appMark(app, 39),
+          m('div', [m('strong', app.name), info.line ? m('p', info.line) : null]),
+        ]),
+        address ? [
+          m('input', { type: 'text', readonly: true, value: address, 'aria-label': 'Share link',
+            onfocus: (/** @type {{target:HTMLInputElement}} */ e) => e.target.select() }),
+          publishes ? copyButton : null,
+          m('p', 'The link points to this exact version.'),
+          draft.error ? m('p.error', { role: 'alert' }, draft.error) : null,
+        ] : m('p', 'No share link is available for this app.'),
+        mode === 'link' ? m('p', 'To share changes, choose Make your own version first.') : null,
+      ] : [
+        m('label', ['Name', m('input', {
+          type: 'text', value: draft.name, maxlength: 80, required: true, autofocus: true, disabled: busy,
+          oninput: (/** @type {{target:HTMLInputElement}} */ e) => { draft.name = e.target.value; },
+        })]),
+        version ? m('label', ['What is different?', m('input', {
+          type: 'text', value: draft.changes, maxlength: 280, required: true, disabled: busy,
+          oninput: (/** @type {{target:HTMLInputElement}} */ e) => { draft.changes = e.target.value; },
+        })]) : null,
+      ],
+      publishes ? m('ul.library-facts', [
+        !link ? m('li', 'People can find it in Discover and add it.') : null,
+        !link ? m('li', 'They get it from your computer and from other people who have it.') : null,
+        m('li', 'People get everything saved in this app. Remove private things first.'),
+      ]) : null,
+    ]));
   },
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
@@ -1155,10 +1384,10 @@ export const LibrarySection = {
               delete ui.repositoryErrors[app.id];
               focusLibraryAction(app.id, 'more');
             },
-          }, '×'),
+          }, icon('close', 16)),
         ]),
         failure ? m('p.muted', { role: 'alert' }, failure)
-          : m('p.muted', { role: 'status', 'aria-live': 'polite' }, 'Loading repository…'),
+          : m('p.muted', { role: 'status', 'aria-live': 'polite' }, 'Loading history…'),
         failure ? m('.library-actions', [
           m('button.library-btn', {
             type: 'button',
@@ -1189,7 +1418,7 @@ export const LibrarySection = {
             ui.repositoryFocusId = null;
             focusLibraryAction(app.id, 'more');
           },
-        }, '×'),
+        }, icon('close', 16)),
         m('button.library-btn', {
           type: 'button', disabled: ui.busyId === app.id,
           title: 'Re-read branch, remote, working tree, and history',
@@ -1199,7 +1428,7 @@ export const LibrarySection = {
       ui.repositoryUnconfirmed.has(app.id) ? m('.library-repository-warning', {
         role: 'alert', 'aria-live': 'assertive',
       }, [
-        m('p', 'The previous Git change is still unconfirmed. The view above is a read, not proof that the earlier request cannot land later.'),
+        m('p', 'Peerd could not confirm the last Git change. It can still finish later. Check the history before you change it again.'),
         m('button.library-btn', {
           type: 'button', disabled: ui.busyId === app.id,
           onclick: () => {
@@ -1207,7 +1436,7 @@ export const LibrarySection = {
             ui.error = null;
             m.redraw();
           },
-        }, 'I checked Git; allow changes'),
+        }, 'I checked Git. Allow changes'),
       ]) : null,
       changed.length
         ? m('.library-repository-dirty', [
@@ -1264,9 +1493,9 @@ export const LibrarySection = {
         m('span.muted', repo.remote.url),
         m('button.library-btn', { disabled: effectBusy, onclick: () => LibrarySection.repositoryRemote(vnode, app, 'fetch') }, 'Fetch'),
         m('button.library-btn', { disabled: effectBusy, onclick: () => LibrarySection.repositoryRemote(vnode, app, 'push') }, 'Push'),
-      ]) : m('p.muted.library-repository-clean', 'Link a new, empty HTTPS remote for backup. Add a host token under Settings → API integrations for private repositories.'),
+      ]) : m('p.muted.library-repository-clean', 'Link a new, empty HTTPS remote for backup. For a private repository, add a token for its host in Settings, under API integrations.'),
       m('p.muted.library-repository-help', [
-        'Fetch downloads remote history but never merges or overwrites this App. Push checkpoints and sends every working-tree file, including data/*.json. Use Import Git for an existing App repository; repositories needing LFS, submodules, symlinks, or a large history belong in a WebVM.',
+        'Fetch downloads remote history. It does not merge and does not change this app. Push saves a checkpoint and sends every file, including data/*.json. Use Import from Git for a repository that already holds an app. A repository that needs LFS, submodules, symlinks or a long history belongs in a WebVM.',
       ]),
       m('.library-commit-list', repo.commits.map((/** @type {any} */ commit) => {
         const key = `${app.id}:${commit.oid}`;
@@ -1307,9 +1536,9 @@ export const LibrarySection = {
     const effectBusy = ui.busyId === app.id || ui.unconfirmedApps.has(app.id);
     return m('.library-update-conflict', { role: 'group', 'aria-live': 'assertive', 'aria-label': `Resolve update conflict for ${app.name}` }, [
       m('strong', 'You changed this app locally.'),
-      m('p', 'The peer update will not overwrite those changes silently. Keep a local fork, or explicitly replace this copy with the verified release.'),
+      m('p', 'Peerd will not overwrite your changes without asking. Keep a separate copy or replace your files.'),
       m('.library-actions', [
-        m('button.library-open', { disabled: effectBusy, onclick: () => LibrarySection.updateApp(vnode, app, 'fork') }, 'Keep a fork & update'),
+        m('button.library-open', { disabled: effectBusy, onclick: () => LibrarySection.updateApp(vnode, app, 'fork') }, 'Keep a copy and update'),
         m('button.library-btn', { disabled: effectBusy, onclick: () => LibrarySection.updateApp(vnode, app, 'replace') }, 'Replace local copy'),
         m('button.library-btn', { onclick: () => { ui.updateConflictId = null; } }, 'Cancel'),
       ]),

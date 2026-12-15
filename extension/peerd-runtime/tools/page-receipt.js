@@ -66,7 +66,7 @@ const loginFailureContent = (receipt) => {
     return 'The sign-in element changed after approval. Take a fresh snapshot, then retry login.';
   }
   if (error === 'login_excursion_cleanup_unverified') {
-    return 'peerd could not verify that the provider excursion was revoked. Browser automation remains stopped; do not retry until the tab returns to the relying site or a new sign-in attempt begins.';
+    return 'Peerd could not verify that the provider excursion was revoked. Browser automation remains stopped; do not retry until the tab returns to the relying site or a new sign-in attempt begins.';
   }
   return null;
 };
@@ -96,12 +96,12 @@ const failureContent = (receipt) => {
   if (structured?.phase === 'final_url_unavailable') {
     if (structured.target === 'new_tab') {
       return structured.neutralized
-        ? 'peerd could not verify the opened page. The new tab was reset to a verified blank page.'
-        : 'peerd could not verify the opened page or reset the new tab. Browser automation remains stopped for it.';
+        ? 'Peerd could not verify the opened page. The new tab was reset to a verified blank page.'
+        : 'Peerd could not verify the opened page or reset the new tab. Browser automation remains stopped for it.';
     }
     return structured.neutralized
-      ? 'peerd could not verify the final page. The tab was reset to a verified blank page.'
-      : 'peerd could not verify the final page or reset the tab. Browser automation remains stopped for it.';
+      ? 'Peerd could not verify the final page. The tab was reset to a verified blank page.'
+      : 'Peerd could not verify the final page or reset the tab. Browser automation remains stopped for it.';
   }
   if (structured && (receipt?.error === 'navigation_timeout'
       || String(receipt?.error ?? '').startsWith('navigation_failed:'))) {

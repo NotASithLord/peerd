@@ -114,7 +114,7 @@ export const prepareAppBundle = async ({ uri, manifest, payload, name, dwappId =
   if (total > MAX_TOTAL_BYTES) throw new BundleRejectedError(`bundle too large: ${total} bytes`);
 
   return {
-    name: name ?? manifest.name ?? `peerd app ${hash.slice(0, 8)}`,
+    name: name ?? manifest.name ?? `Peerd app ${hash.slice(0, 8)}`,
     files,
     fileKinds,
     entryFile: entry,
@@ -125,6 +125,7 @@ export const prepareAppBundle = async ({ uri, manifest, payload, name, dwappId =
     // works, it just can't be version-tracked until a card arrives.
     dweb: {
       uri, publisher: manifest.publisher ?? null, hash, version_id: hash,
+      local: false,
       published_hashes: [hash],
       release_entry_file: entry,
       release_file_kinds: { ...fileKinds },

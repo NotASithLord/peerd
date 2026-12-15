@@ -13,7 +13,7 @@ import { SessionsView } from './sessions-view.js';
 import { ActorIsolationBanner } from './actor-isolation-banner.js';
 import { openOptions } from '/shared/open-options.js';
 import { openHome } from '/shared/open-home.js';
-import { CHANNEL } from '/shared/channel-config.js';
+import { wordmark } from '/shared/peerd-logo.js';
 import { confirmationDialogAttrs, settleUiEffect } from '/shared/ui-effects.js';
 
 /** @typedef {import('../chat-reducer.js').ChatState} ChatState */
@@ -47,12 +47,13 @@ export const App = {
  *   stateFailed?: boolean, retryState?: () => void,
    *   activeTabStatus?: 'none'|'unknown'|'web'|'protected_private'|'protected_sensitive',
    *   firstTabPrompt?: unknown,
+   *   getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number },
    * } }} vnode
    */
   view: ({ attrs }) => {
     const {
       state, send, voiceManager, uiActions, view, optionsActive, activeTabStatus,
-      stateFailed, retryState, firstTabPrompt,
+      stateFailed, retryState, firstTabPrompt, getVaultSnapshot,
     } = attrs;
     if (stateFailed) return m('div.app-shell', [
       null,
@@ -65,9 +66,7 @@ export const App = {
     // why: ONE app-shell with a stable `.body` at position 1. The header
     // sits at position 0 and is `null` until unlocked — so the lock /
     // sign-up screen has no header logo at all (the big "manifest" hero
-    // logo in the vault gate is the only brand mark there). When the
-    // vault unlocks, the TopBar mounts FRESH, which makes its wordmark
-    // type itself in with the same intro animation as the hero. Keeping
+    // logo in the vault gate is the only brand mark there). Keeping
     // `.body` at a fixed position means the unlock transition patches it
     // in place instead of tearing it down and flashing.
     // Confirmation prompt overlay. Present only when confirmations are
@@ -86,76 +85,25 @@ export const App = {
       : null;
 
     return m('div', { class: 'app-shell' }, [
-      unlocked ? m(TopBar, { state, send, optionsActive }) : null,
+      m(TopBar, { state, send, optionsActive }),
       notices,
       actorIsolation,
-      m('.body', unlocked
-        ? [
-            // The one-time "Keep peerd as the first tab" offer (sidepanel.js).
-            view === 'chat' ? firstTabPrompt : null,
-            view === 'chat'   ? m(ChatView, {
-              state, send, voiceManager, uiActions, surface: 'sidepanel', activeTabStatus,
-              holdNudges: !!firstTabPrompt,
-            })
-            : view === 'chats'  ? m(SessionsView, { state, send })
-            : m(PlaceholderView, { label: 'Unknown view' }),
-          ]
-        : m(VaultGate, { state, send })),
+      m('.body', [
+        // The one-time "Keep peerd as the first tab" offer (sidepanel.js).
+        unlocked && view === 'chat' ? firstTabPrompt : null,
+        view === 'chat' ? m(ChatView, {
+          state, send, voiceManager, uiActions, surface: 'sidepanel', activeTabStatus,
+          holdNudges: !!firstTabPrompt,
+          getVaultSnapshot,
+        })
+        : view === 'chats' ? (unlocked
+          ? m(SessionsView, { state, send })
+          : m('.vault-inline-section', m(VaultGate, { state, send, promptScope: 'agent' })))
+        : m(PlaceholderView, { label: 'Unknown view' }),
+      ]),
       confirm,
     ]);
   },
-};
-
-/**
- * Inline brand wordmark — five colored blocks matching peerd.ai. The
- * blocks abut (no gap); outer corners are rounded via CSS. The
- * letters are lowercase mono and inherit white from `.block`. Same
- * construction as the website's hero/nav wordmark, scaled down to
- * fit the side-panel top bar (22px blocks by default).
- *
- * `aria-label="peerd"` so screen readers announce the brand without
- * spelling out the per-letter spans.
- *
- * On first mount it plays the two-phase "manifest" intro from peerd.ai:
- * the letters type out left-to-right behind a terminal cursor, then the
- * blocks colorize. Pure CSS, runs once — the router now diffs the header in
- * place across /chat↔/chats (Root is one shared component), so this node is
- * never recreated on a tab switch and the intro doesn't replay.
- *
- * It also HANDS OFF to the options page: driven by the explicit
- * `optionsActive` state (is the options tab foregrounded), it plays a
- * reverse-order "self-delete" (`.wordmark--exit`) when you open Settings and
- * renders back in (`.wordmark--enter`) when you leave — so the brand appears
- * to shift to the full-tab page rather than be duplicated. A closure
- * component holds the phase so an unrelated redraw never restarts the
- * animation; only a real optionsActive transition does. Respects
- * prefers-reduced-motion (the CSS collapses every phase to the final state).
- */
-const Wordmark = () => {
-  /** @type {boolean|undefined} */
-  let prevActive;          // undefined until the first view
-  let phase = 'intro';     // intro | exit | enter | gone
-  return {
-    /** @param {{ attrs: { optionsActive?: boolean } }} vnode */
-    view: ({ attrs }) => {
-      const active = !!attrs.optionsActive;
-      if (prevActive === undefined) phase = active ? 'gone' : 'intro';
-      else if (active !== prevActive) phase = active ? 'exit' : 'enter';
-      // else: unchanged since last redraw — keep phase so the CSS animation
-      // for it isn't interrupted by an unrelated redraw.
-      prevActive = active;
-      return m(`.wordmark.wordmark--${phase}`, { 'aria-label': 'peerd', role: 'img' }, [
-        m('.block.b-p',  'p'),
-        m('.block.b-e',  'e'),
-        m('.block.b-e2', 'e'),
-        m('.block.b-r',  'r'),
-        m('.block.b-d',  'd'),
-        // Terminal cursor that leads the typing in phase 1, then fades out
-        // before the colorize phase. Decorative — hidden from a11y tree.
-        m('.wordmark-cursor', { 'aria-hidden': 'true' }),
-      ]);
-    },
-  };
 };
 
 const TopBar = {
@@ -163,31 +111,22 @@ const TopBar = {
   view: ({ attrs: { state, send, optionsActive } }) => {
     const unlocked = state.vault.initialized && !state.vault.locked;
     return m('.topbar', [
-      // Brand cluster: the preview badge sits inline to the RIGHT of the
-      // wordmark, vertically centered (keeps the top bar thin). The hand-off
-      // animation still drives both — the wordmark self-deletes and the
-      // badge slides out together.
-      m('.topbar-brand', [
-        m(Wordmark, { optionsActive }),
-        // Channel indicator (§12): the preview package wears a small badge so
-        // nobody has to guess which peerd they're in ("why doesn't peerd
-        // have the dweb" — because it's the store package). CHANNEL is a
-        // build-time literal; this node is dead code in store artifacts.
-        CHANNEL === 'preview'
-          ? m('span.channel-badge', {
-              class: optionsActive ? 'is-exiting' : '',
-              title: 'peerd preview — dweb preview package',
-            }, 'preview')
-          : null,
-      ]),
+      // why: a Peerd full-tab page shows the mark itself, so the panel mark
+      // fades while such a page is in front. One opacity change, no phases.
+      m('.topbar-brand', wordmark({
+        clipId: 'peerd-wm-topbar',
+        class: optionsActive ? 'topbar-wordmark is-away' : 'topbar-wordmark',
+        width: 110,
+        height: 22,
+      })),
       // Spacer BEFORE the actions: brand hugs the left edge, the action icons
       // right-align (owner call, 2026-06-12).
       m('.spacer'),
-      unlocked ? m('.topbar-actions', [
+      m('.topbar-actions', [
         // Watch mode: bring the agent's tab to the foreground and follow it, so
         // you see the real page it's driving. Opt-in inverse of no-focus-steal;
         // active state + tooltip carry the meaning (the top bar is icon-only).
-        m('button.icon', {
+        unlocked ? m('button.icon', {
           class: state.settings?.watchAgentTab ? 'is-active' : '',
           'aria-label': 'Watch the agent’s tab',
           title: state.settings?.watchAgentTab
@@ -197,14 +136,14 @@ const TopBar = {
           onclick: () => settleUiEffect(send({
             type: 'settings/update', patch: { watchAgentTab: !state.settings?.watchAgentTab },
           })),
-        }, icon('target')),
+        }, icon('target')) : null,
         m('button.icon', {
           'aria-label': 'Chats',
           title: 'Chats',
           onclick: () => m.route.set(
             m.route.get() === '/chats' ? '/chat' : '/chats'),
         }, icon('menu')),
-        m('button.icon', {
+        unlocked ? m('button.icon', {
           'aria-label': 'New chat',
           title: 'New chat',
           onclick: () => {
@@ -212,7 +151,7 @@ const TopBar = {
             settleUiEffect(effect);
             void effect.then((reply) => { if (reply?.ok) m.route.set('/chat'); }).catch(() => {});
           },
-        }, icon('plus')),
+        }, icon('plus')) : null,
         // Home — opens the full-tab HOME page (a primary surface, distinct from
         // Settings; focus-or-create so it doesn't pile up duplicate tabs).
         m('button.icon', {
@@ -220,36 +159,22 @@ const TopBar = {
           title: 'Home',
           onclick: () => openHome(),
         }, icon('home')),
-        // why: settings + context (memory/activity/denylist/skills/hooks)
-        // moved to the full-tab options page — the panel is the pure
-        // conversation surface. One ⚙ replaces the old ▤/⚙ pair;
-        // openOptions() focuses an existing options tab via
-        // runtime.openOptionsPage rather than opening duplicates.
-        // §5g: manual lock, back in the panel too - stepping away happens
-        // wherever you are, and a lock you have to open another surface to
-        // reach is a lock that doesn't get used. Same route as the Home
-        // rail's; the SW pushes locked state and the panel flips to the gate.
-        m('button.icon', {
+        unlocked ? m('button.icon', {
           'aria-label': 'Lock the vault',
           title: 'Lock the vault',
           onclick: () => settleUiEffect(send({ type: 'vault/lock' })),
-        }, icon('lock')),
+        }, icon('lock')) : null,
         m('button.icon', {
           'aria-label': 'Settings',
           title: 'Settings',
           onclick: () => openOptions(),
         }, icon('set')),
-        // Close the panel. The toolbar action OPENS peerd (the side panel by
-        // default, or Home via the frontDoorView setting) — only Chrome's
-        // native action-click toggle ever closes it — so the panel keeps its
-        // own dismiss; this reuses the SW's sidepanel/close (Chrome-only,
-        // no-op on Firefox's sidebar).
         m('button.icon', {
           'aria-label': 'Close panel',
           title: 'Close panel',
           onclick: () => settleUiEffect(send({ type: 'sidepanel/close' })),
         }, icon('x')),
-      ]) : null,
+      ]),
     ]);
   },
 };
@@ -302,11 +227,11 @@ export const NoticeBar = {
               onclick: () => { window.open(n.action?.url, '_blank', 'noopener'); },
             }, n.action.label ?? 'Open')
           : null,
-        m('button.notice-dismiss', {
+        m('button.icon.notice-dismiss', {
           type: 'button',
           'aria-label': 'Dismiss notice',
           onclick: () => uiActions?.dismissNotice?.(n.id),
-        }, '×'),
+        }, icon('x')),
       ])));
   },
 };
@@ -484,7 +409,7 @@ export const ConfirmModal = {
           m('.login-hero', [
             m('.badge', icon('lock', 18)),
             m('.ht', [
-              m('.scheme', 'peerd is signing you in to'),
+              m('.scheme', 'Peerd is signing you in to'),
               m('.host', host),
             ]),
           ]),
@@ -493,7 +418,7 @@ export const ConfirmModal = {
             isPasskey
               ? 'Continue with a passkey'
               : unverified
-                ? `Continue with ${provider || 'your provider'} — peerd could not verify where this leads`
+                ? `Continue with ${provider || 'your provider'} - Peerd could not verify where this leads`
                 : `Continue with ${provider || 'your provider'}`,
           ]),
           idpHost ? m('.login-destination', [
@@ -503,13 +428,13 @@ export const ConfirmModal = {
           m('.login-reassure', [
             m('.ok', icon('check', 15)),
             m('span', unverified
-              ? `peerd never sees your password and could not confirm this button’s destination — only continue if you trust ${host}. You finish signing in yourself.`
-              : `peerd never sees your password. You finish signing in yourself — with your device${provider ? ` or ${provider}` : ''}.`),
+              ? `Peerd never sees your password and could not confirm this button’s destination - only continue if you trust ${host}. You finish signing in yourself.`
+              : `Peerd never sees your password. You finish signing in yourself - with your device${provider ? ` or ${provider}` : ''}.`),
           ]),
           timeoutHint,
           m('.peerd-modal-actions', [
             m('button.secondary', { type: 'button', 'data-confirm-reject': '', onclick: () => answer('no') }, 'Cancel'),
-            m('button', {
+            m('button.primary', {
               type: 'button',
               disabled: blankOrigin || missingVerifiedDestination,
               onclick: () => { if (!blankOrigin && !missingVerifiedDestination) answer('yes_once'); },
@@ -663,7 +588,7 @@ export const ConfirmModal = {
                   `Allow all ${sessionGrantNoun(prompt)}`,
                   m('span.confirm-grant-scope', sessionGrantScope(origins)),
                 ]),
-          m('button', {
+          m('button.primary', {
             type: 'button',
             class: prompt.oneShot ? 'lifecycle-confirm-allow' : '',
             onclick: () => answer('yes_once'),

@@ -5,15 +5,15 @@
 
 const READ_SEGMENT = /(?:^|\/)(?:get|list|read|status|info|heard|updates|overview|count|history|diff|options|total)$/;
 const READ_TYPES = new Set([
-  'app/get-meta', 'bootstrap/ready', 'commands/list', 'composer/files', 'composer/tabs',
+  'app/get-meta', 'apps/art', 'bootstrap/ready', 'commands/list', 'composer/files', 'composer/tabs',
   'dweb/app-local-changes', 'dweb/blocked-peers', 'export/artifact',
   'import/inspect', 'local-model/catalog', 'local-model/probe', 'memory/export',
   'memory/suggestions', 'openrouter/models', 'pod/get-meta', 'session/contextSnapshots',
   'session/debugBundle', 'session/get', 'state/get', 'surfaces/get',
-  'transfer/inspectImport', 'vault/prfStatus', 'vm/get-meta',
+  'starters/inspect', 'transfer/inspectImport', 'vault/prfStatus', 'vm/get-meta',
 ]);
 const LONG_EFFECT = new Set([
-  'apps/import-git', 'export/artifact', 'import/apply',
+  'apps/import-git', 'export/artifact', 'import/apply', 'starters/add',
   'apps/repository/commit', 'apps/repository/restore',
   'apps/repository/branch', 'apps/repository/checkout',
   'apps/repository/link', 'apps/repository/fetch', 'apps/repository/push',

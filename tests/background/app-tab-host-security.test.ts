@@ -4,36 +4,1297 @@ import { runInNewContext } from 'node:vm';
 import { mapError } from '../../extension/sidepanel/error-display.js';
 
 describe('App tab required-actor and runtime lifecycle contracts', () => {
-  test('the actual drawer keeps fixed guidance, drafts and unknown custody', async () => {
+  const makeAppTabHarness = async (opts: {
+    statusResponder?: () => Promise<any>;
+    chatResponder?: (msg: any) => Promise<any>;
+    metaResponder?: () => Promise<any>;
+    flushSave?: () => Promise<any>;
+    extraSend?: (msg: any) => Promise<any>;
+  } = {}) => {
     const source = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
-    const send = source.slice(source.indexOf('const sendActorChatMessage ='), source.indexOf("actorChatToggle.addEventListener"));
+    const openSrc = source.slice(
+      source.indexOf('const setActorChatOpen ='),
+      source.indexOf('const appendActorChatMessage ='),
+    );
+    const chatSrc = source.slice(
+      source.indexOf('let vaultPromptMithril = null;'),
+      source.indexOf('if (!appId) {'),
+    ).replace(
+      "import('/vendor/mithril/mithril.js'),", 'Promise.resolve({ default: fakeM }),',
+    ).replace(
+      "import('/sidepanel/components/vault-gate.js'),", 'Promise.resolve({ VaultGate: {} }),',
+    );
+    const listenerStart = source.indexOf('browser.runtime.onMessage.addListener(');
+    const listenerEnd = source.indexOf('if (!isServiceWorkerSender(sender)', listenerStart);
+    const listenerBody = source.slice(
+      source.indexOf("if (isServiceWorkerSender(sender) && message?.type === 'vault/state')", listenerStart),
+      listenerEnd,
+    );
+    const swCallBlock = source.slice(
+      source.indexOf('swCall: async'),
+      source.indexOf('storage: browser.storage.local'),
+    );
+    const renderModeStart = source.indexOf('const renderMode = async () => {');
+    const renderModeCheck = source.slice(
+      renderModeStart,
+      source.indexOf('dwebBridgeLifecycle.allow();', renderModeStart),
+    );
+    const editModeStart = source.indexOf('const editMode = async () => {');
+    const editModeHead = source.slice(
+      editModeStart,
+      source.indexOf('if (!appMeta) {', editModeStart),
+    );
+    const visibilityStart = source.indexOf("document.addEventListener('visibilitychange',");
+    const visibilityEnd = source.indexOf('// ---------------------------------------------------------------------------\n// Boot + toggle', visibilityStart);
+    const visibilityBlock = source.slice(visibilityStart, visibilityEnd);
+    const toggleStart = source.indexOf("toggleBtn.addEventListener('click',");
+    const toggleEnd = source.indexOf('// Arm the network floor,', toggleStart);
+    const toggleBlock = source.slice(toggleStart, toggleEnd);
+
+    const makeEmitter = () => {
+      const listeners = new Map<string, Array<(e?: any) => any>>();
+      return {
+        addEventListener(type: string, fn: (e?: any) => any) {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, event: any = {}) {
+          return (listeners.get(type) ?? []).map((fn) => fn(event));
+        },
+        click() {
+          return (listeners.get('click') ?? []).map((fn) => fn({}));
+        },
+      };
+    };
+
+    class FakeHTMLElement {
+      isConnected = true;
+    }
+    const body: any = Object.assign(new FakeHTMLElement(), {
+      classList: { remove() {}, add() {} },
+      focus() { doc.activeElement = body; },
+    });
+    const doc = Object.assign(makeEmitter(), {
+      visibilityState: 'visible',
+      activeElement: body as any,
+      body,
+      documentElement: new FakeHTMLElement(),
+    });
+    const dropFocusIfNeeded = (el: any) => {
+      if (doc.activeElement === el) doc.activeElement = doc.body;
+    };
+    const makeFocusable = <T extends Record<string, any>>(
+      extra: T,
+      optsEl: { isHidden?: () => boolean; hasDisabled?: boolean; initialDisabled?: boolean } = {},
+    ) => {
+      let disabledVal = optsEl.initialDisabled ?? false;
+      const el: any = Object.assign(new FakeHTMLElement(), makeEmitter(), extra);
+      el.focus = () => {
+        if ((optsEl.hasDisabled && disabledVal) || optsEl.isHidden?.()) return;
+        doc.activeElement = el;
+        doc.dispatch('focusin', { target: el });
+      };
+      el.blur = () => { dropFocusIfNeeded(el); };
+      if (optsEl.hasDisabled) {
+        Object.defineProperty(el, 'disabled', {
+          get: () => disabledVal,
+          set: (v: boolean) => {
+            disabledVal = Boolean(v);
+            if (disabledVal) dropFocusIfNeeded(el);
+          },
+          enumerable: true,
+        });
+      }
+      return el;
+    };
+    const makeBox = (initialHidden: boolean, onHide: () => void = () => {}) => {
+      let hiddenVal = initialHidden;
+      const box: any = {};
+      Object.defineProperty(box, 'hidden', {
+        get: () => hiddenVal,
+        set: (v: boolean) => {
+          hiddenVal = Boolean(v);
+          if (hiddenVal) onHide();
+        },
+        enumerable: true,
+      });
+      return box;
+    };
+
+    const lines: Array<{ role: string, textContent: string }> = [];
+    const messagesBox = {
+      hidden: false,
+      replaceChildren() { lines.length = 0; },
+    };
+    const drawerChildren = new Set<any>();
+    const drawer = Object.assign(makeBox(false, () => {
+      for (const child of drawerChildren) dropFocusIfNeeded(child);
+    }), {
+      contains: (node: any) => node === drawer || drawerChildren.has(node),
+    });
+    const compose = makeBox(false, () => {
+      dropFocusIfNeeded(input);
+      dropFocusIfNeeded(sendBtn);
+    });
+    const lockedBox = makeBox(true, () => { dropFocusIfNeeded(unlockBtn); });
+    const checkBox = makeBox(true, () => { dropFocusIfNeeded(retryBtn); });
+    const input = makeFocusable({ value: '' }, {
+      hasDisabled: true, initialDisabled: false, isHidden: () => drawer.hidden || compose.hidden,
+    });
+    const unlockBtn = makeFocusable({}, { isHidden: () => drawer.hidden || lockedBox.hidden });
+    const retryBtn = makeFocusable({}, {
+      hasDisabled: true, initialDisabled: true, isHidden: () => drawer.hidden || checkBox.hidden,
+    });
+    const sendBtn = makeFocusable({}, {
+      hasDisabled: true, initialDisabled: false, isHidden: () => drawer.hidden || compose.hidden,
+    });
+    const closeBtn = makeFocusable({}, { isHidden: () => drawer.hidden });
+    for (const c of [input, unlockBtn, retryBtn, sendBtn, closeBtn]) drawerChildren.add(c);
+    const status = { textContent: '' };
+    const toggle = makeFocusable({ setAttribute() {} });
+    const toggleBtn = makeFocusable({});
+    const promptRoot = { hidden: true };
+    const frame: any = makeFocusable({ inert: false, hidden: false }, { isHidden: (): boolean => Boolean(frame.hidden || frame.inert) });
+    const editorInput = makeFocusable({});
+    const win = makeEmitter();
+    const notices: string[] = [];
+    const fails: string[] = [];
+    let capturedOnUnlocked: (() => void) | null = null;
+    let capturedOnRetryCleanup: (() => Promise<void>) | null = null;
+    let capturedCancel: (() => void) | null = null;
+    let capturedPromptScope: string | null = null;
+    let capturedPromptVault: any = null;
+    let statusCalls = 0;
+    let chatSendCalls = 0;
+    let statusResponder = opts.statusResponder ?? (async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 },
+    }));
+    let chatResponder = opts.chatResponder ?? (async () => ({ ok: true, content: 'ok' }));
+    let metaResponder = opts.metaResponder ?? (async () => ({
+      ok: true, name: 'Demo', entryFile: 'index.html', fileKinds: {},
+    }));
+    let flushSaveFn = opts.flushSave ?? (async () => {});
+    const fakeM = Object.assign(
+      (sel: any, props?: any, children?: any) => {
+        if (props && typeof props === 'object') {
+          if (typeof props.onUnlocked === 'function') {
+            capturedOnUnlocked = props.onUnlocked;
+            capturedPromptScope = props.promptScope ?? null;
+            capturedPromptVault = props.state?.vault ?? null;
+          }
+          if (typeof props.onRetryCleanup === 'function') {
+            capturedOnRetryCleanup = props.onRetryCleanup;
+          }
+          if (sel === 'button.secondary' && typeof props.onclick === 'function' && children === 'Cancel') {
+            capturedCancel = props.onclick;
+          }
+        }
+        return { sel, props, children };
+      },
+      {
+        mount: (_el: any, comp: any) => { if (comp) comp.view(); },
+        redraw: () => {},
+      },
+    );
+    const context: Record<string, any> = {
+      Promise, Error, mapError, appId: 'app-1',
+      document: doc,
+      window: win,
+      console: { warn() {} },
+      location: { reload() {} },
+      HTMLElement: FakeHTMLElement,
+      fakeM,
+      mode: 'render',
+      appMeta: null,
+      runnerPhase: 'idle',
+      runnerPort: null,
+      editorApi: {
+        flushSave: () => flushSaveFn(),
+        hasUnsavedChanges: () => false,
+      },
+      dwebBridgeLifecycle: {
+        isInvalidated: () => false,
+        invalidate: async () => {},
+      },
+      actorAttachment: {
+        retry: async () => ({ ok: true }),
+      },
+      showActorAttachFailure: () => {},
+      flushEditorBeforeSuspension: () => {},
+      rejectAgentCalls: () => {},
+      editorPanel: { hidden: true },
+      actorChatName: { textContent: '' },
+      nameToggle: () => {},
+      copyFileKinds: (v: any) => v ?? {},
+      suspendRunnerForEdit: async () => {},
+      fail: (msg: string) => { fails.push(msg); },
+      showNotice: (text: string) => { notices.push(text); },
+      actorChatCompose: compose,
+      actorChatInput: input,
+      actorChatLocked: lockedBox,
+      actorChatUnlock: unlockBtn,
+      actorChatCheck: checkBox,
+      actorChatRetry: retryBtn,
+      actorChatDrawer: drawer,
+      actorChatToggle: toggle,
+      actorChatClose: closeBtn,
+      actorChatSend: sendBtn,
+      actorChatStatus: status,
+      actorChatMessages: messagesBox,
+      toggleBtn,
+      appendActorChatMessage: (role: string, text: string) => {
+        const node = { role, textContent: text };
+        lines.push(node);
+        return node;
+      },
+      vaultPromptRoot: promptRoot,
+      frame,
+      isServiceWorkerSender: () => true,
+      uiRuntime: {
+        send: (msg: any) => {
+          if (msg?.type === 'vault/prfStatus') { statusCalls += 1; return statusResponder(); }
+          if (msg?.type === 'app/actor-chat') { chatSendCalls += 1; return chatResponder(msg); }
+          if (msg?.type === 'app/get-meta') { return metaResponder(); }
+          if (opts.extraSend) return opts.extraSend(msg);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    const api = runInNewContext(
+      `${openSrc}\n${chatSrc}\nconst onMessage = (message, sender) => {\n${listenerBody}\n};\nconst { swCall } = { ${swCallBlock} };\n${renderModeCheck}\n};\n${editModeHead}\n};\n${visibilityBlock}\n${toggleBlock}\n({ setActorChatOpen, checkChatVaultStatus, openVaultPrompt, sendActorChatMessage, onMessage, swCall, renderMode, editMode })`,
+      context,
+    );
+    const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
+    return {
+      api, lines, messagesBox, input, compose, lockedBox, unlockBtn, checkBox, retryBtn, sendBtn, status, drawer, toggle, closeBtn, toggleBtn, promptRoot, frame, editorInput, doc, win, notices, fails, flush,
+      getStatusCalls: () => statusCalls,
+      getChatSendCalls: () => chatSendCalls,
+      setStatusResponder: (fn: () => Promise<any>) => { statusResponder = fn; },
+      setChatResponder: (fn: (msg: any) => Promise<any>) => { chatResponder = fn; },
+      setMetaResponder: (fn: () => Promise<any>) => { metaResponder = fn; },
+      setFlushSave: (fn: () => Promise<any>) => { flushSaveFn = fn; },
+      getPromptState: () => ({
+        onUnlocked: capturedOnUnlocked,
+        onRetryCleanup: capturedOnRetryCleanup,
+        cancel: capturedCancel,
+        promptScope: capturedPromptScope,
+        vault: capturedPromptVault,
+      }),
+    };
+  };
+
+  test('the actual drawer keeps fixed guidance, drafts and unknown custody', async () => {
     for (const [reply, expected, unknown] of [
       [{ ok: false, error: "Provider 'ollama' HTTP 401: SECRET-PROVIDER-TEXT" }, mapError('provider-http-401'), false],
       [{ ok: false, error: "Provider 'ollama' HTTP 429: SECRET-PROVIDER-TEXT" }, mapError('provider-http-429').replace(/\p{Dash_Punctuation}/gu, '-'), false],
       [{ ok: false, error: 'credit balance SECRET-PROVIDER-TEXT' }, mapError('insufficient_quota').replace(/\p{Dash_Punctuation}/gu, '-'), false],
       [{ ok: false, error: 'provider-usage-limit:SECRET-PROVIDER-TEXT' }, 'The App actor did not reply. Try again.', false],
       [{ ok: false, error: 'provider-http-500:SECRET-PROVIDER-TEXT' }, 'The App actor did not reply. Try again.', false],
-      [{ ok: false, error: 'vault-locked', outcomeKnown: true }, 'Vault is locked. Unlock it in the peerd panel, then send again.', false],
       [{ ok: false, error: 'vault-locked', outcomeKnown: false }, 'Peerd could not confirm whether the App actor received that message.', true],
     ] as const) {
-      const lines: string[] = [];
-      let calls = 0;
-      const input = { value: 'keep this prompt', disabled: false, focus() {} };
-      const context = { Error, mapError, appId: 'app-1', actorChatInput: input,
-        actorChatBusy: false, actorChatUnconfirmed: false,
-        actorChatSend: { disabled: false }, actorChatStatus: { textContent: '' },
-        appendActorChatMessage: (_role: string, text: string) => lines.push(text),
-        uiRuntime: { send: async () => { calls += 1; return reply; } } };
-      const run = runInNewContext(`${send}; sendActorChatMessage`, context);
-      await run();
-      expect(lines.at(-1)).toContain(expected);
-      expect(lines.at(-1)).not.toContain('SECRET-PROVIDER-TEXT');
-      expect(lines.at(-1)?.match(/\p{Dash_Punctuation}/gu)?.every((value) => value === '-') ?? true).toBe(true);
-      expect(input.disabled).toBe(unknown);
-      expect(context.actorChatSend.disabled).toBe(unknown);
-      if (unknown) { input.value = 'do not replay'; await run(); expect(calls).toBe(1); }
-      else expect(input.value).toBe('keep this prompt');
+      const h = await makeAppTabHarness({
+        chatResponder: async () => reply,
+      });
+      await h.api.checkChatVaultStatus();
+      h.input.value = 'keep this prompt';
+      await h.api.sendActorChatMessage();
+      expect(h.lines.at(-1)?.textContent).toContain(expected);
+      expect(h.lines.at(-1)?.textContent).not.toContain('SECRET-PROVIDER-TEXT');
+      expect(h.lines.at(-1)?.textContent.match(/\p{Dash_Punctuation}/gu)?.every((v) => v === '-') ?? true).toBe(true);
+      expect(h.input.disabled).toBe(unknown);
+      expect(h.sendBtn.disabled).toBe(unknown);
+      expect(h.promptRoot.hidden).toBe(true);
+      if (unknown) {
+        h.input.value = 'do not replay';
+        await h.api.sendActorChatMessage();
+        expect(h.getChatSendCalls()).toBe(1);
+      } else {
+        expect(h.input.value).toBe('keep this prompt');
+      }
     }
+
+    // Known vault-locked refusal removes the pending echo, checks status (locked), hides draft,
+    // opens the unlock prompt, and restores the draft on unlock without auto-sending.
+    let statusPayload: any = { ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } };
+    const h = await makeAppTabHarness({
+      statusResponder: async () => statusPayload,
+      chatResponder: async () => {
+        statusPayload = { ok: true, vault: { initialized: true, locked: true, lockEpoch: 2 } };
+        return { ok: false, error: 'vault-locked', outcomeKnown: true };
+      },
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'keep this prompt';
+    await h.api.sendActorChatMessage();
+    await h.flush();
+    expect(h.lines).toEqual([]);
+    expect(h.promptRoot.hidden).toBe(false);
+    expect(h.getPromptState().promptScope).toBe('agent');
+    expect(h.input.disabled).toBe(true);
+    expect(h.input.value).toBe('');
+    expect(h.compose.hidden).toBe(true);
+    expect(h.lockedBox.hidden).toBe(false);
+
+    statusPayload = { ok: true, vault: { initialized: true, locked: false, lockEpoch: 2 } };
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.input.value).toBe('keep this prompt');
+    expect(h.input.disabled).toBe(false);
+    expect(h.compose.hidden).toBe(false);
+    expect(h.lockedBox.hidden).toBe(true);
+    expect(h.getChatSendCalls()).toBe(1);
+  });
+
+  test('app chat lock epoch: all orders of lock, unlock, event and reply, missed lock event, worker restart without lock, and expired session at start', async () => {
+    // 1. Starts disabled until confirmed unlocked.
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 5 },
+    });
+    let resolveChat!: (v: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((r) => { resolveChat = r; }),
+    });
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    h.input.value = 'early attempt';
+    await h.api.sendActorChatMessage();
+    expect(h.getChatSendCalls()).toBe(0);
+
+    // Unlock at epoch 5 and create a transcript + unsent draft.
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'first turn';
+    const p1 = h.api.sendActorChatMessage();
+    resolveChat({ ok: true, content: 'first answer' });
+    await p1;
+    h.input.value = 'my unsent draft';
+    expect(h.lines.map((n) => n.textContent)).toEqual(['first turn', 'first answer']);
+
+    // 2. Routine worker restart WITHOUT a lock (same epoch 5): hides during check, preserves transcript & draft.
+    let resolveRestartCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveRestartCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    expect(h.lines).toEqual([]);
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    resolveRestartCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 5 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines.map((n) => n.textContent)).toEqual(['first turn', 'first answer']);
+    expect(h.input.value).toBe('my unsent draft');
+    expect(h.input.disabled).toBe(false);
+
+    // 3. Missed lock event (epoch 5 -> 6 locked -> 6 unlocked, no lock event ever reached tab):
+    // Race: check #1 reads locked(6), unlock event triggers check #2 before reply #1 settles,
+    // reply #2 returns unlocked(6), then late reply #1 returns locked(6).
+    h.input.value = 'pre-lock send';
+    const preLockSend = h.api.sendActorChatMessage();
+    let resolveCheck1!: (v: any) => void;
+    let resolveCheck2!: (v: any) => void;
+    let callIdx = 0;
+    statusResponder = () => new Promise((r) => {
+      callIdx += 1;
+      if (callIdx === 1) resolveCheck1 = r;
+      else resolveCheck2 = r;
+    });
+    h.api.onMessage({ type: 'vault/state' }, {}); // starts check #1
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+    h.api.onMessage({ type: 'vault/state' }, {}); // unlock event starts check #2 before check #1 replies
+    // Reply #2 arrives FIRST with unlocked at epoch 6 (different from 5!).
+    resolveCheck2({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 6 } });
+    await h.flush();
+    // Late reply #1 (locked at epoch 6) arrives AFTER check #2 and is ignored!
+    resolveCheck1({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 6 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines).toEqual([]); // old epoch 5 transcript discarded!
+    expect(h.input.disabled).toBe(false);
+
+    // Pre-lock send from epoch 5 resolves late -> MUST be discarded!
+    resolveChat({ ok: true, content: 'STALE PRE-LOCK ANSWER' });
+    await preLockSend;
+    expect(h.lines).toEqual([]);
+    expect(h.getChatSendCalls()).toBe(2);
+
+    // 4. Reverse order: check #1 (stale unlocked 6) arrives AFTER check #2 (locked 7) started -> ignored!
+    h.input.value = 'epoch 6 turn';
+    const p6 = h.api.sendActorChatMessage();
+    resolveChat({ ok: true, content: 'epoch 6 reply' });
+    await p6;
+    h.input.value = 'draft across expired start';
+    callIdx = 0;
+    statusResponder = () => new Promise((r) => {
+      callIdx += 1;
+      if (callIdx === 1) resolveCheck1 = r;
+      else resolveCheck2 = r;
+    });
+    h.api.setActorChatOpen(false);
+    h.api.setActorChatOpen(true); // check #1
+    h.api.onMessage({ type: 'vault/state' }, {}); // check #2
+    // Stale unlocked reply for check #1 arrives first -> IGNORED, tab stays checking (never unlocked)!
+    resolveCheck1({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 6 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    // Check #2 settles with expired session at start (locked, epoch 7).
+    resolveCheck2({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 7 } });
+    await h.flush();
+    expect(h.compose.hidden).toBe(true);
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.input.value).toBe('');
+    expect(h.lines).toEqual([]);
+
+    // Delayed event from old worker while locked at epoch 7 triggers a check -> stays locked!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 7 } });
+    h.api.onMessage({ type: 'vault/state', locked: false, initialized: true }, {});
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.input.disabled).toBe(true);
+    expect(h.input.value).toBe('');
+
+    // Clicking Unlock during a pending check and then Cancel NEVER stalls in checking!
+    let resolveUnlockCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveUnlockCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {}); // pending check
+    const promptPromise = h.api.openVaultPrompt({ promptScope: 'agent' });
+    resolveUnlockCheck({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 7 } });
+    await promptPromise;
+    expect(h.promptRoot.hidden).toBe(false);
+    h.getPromptState().cancel!();
+    expect(h.promptRoot.hidden).toBe(true);
+    expect(h.lockedBox.hidden).toBe(false); // cleanly locked, NOT stalled in checking!
+
+    // Unlock at epoch 7 restores the unsent draft without auto-sending, transcript stays empty.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 7 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('draft across expired start');
+    expect(h.input.disabled).toBe(false);
+    expect(h.getChatSendCalls()).toBe(3);
+  });
+
+  test('incomplete or missing fields in status reply never unlock chat and offer Retry', async () => {
+    const html = await Bun.file('./extension/engine-tabs/app-tab/index.html').text();
+    expect(html).toContain('Could not check whether your agent is unlocked.');
+
+    const malformedReplies: Array<{ label: string, reply: any, expectMode: 'failed' | 'locked' }> = [
+      { label: 'null reply', reply: null, expectMode: 'failed' },
+      { label: 'missing ok', reply: { vault: { initialized: true, locked: false, lockEpoch: 1 } }, expectMode: 'failed' },
+      { label: 'ok: false', reply: { ok: false, vault: { initialized: true, locked: false, lockEpoch: 1 } }, expectMode: 'failed' },
+      { label: 'ok: string', reply: { ok: 'true', vault: { initialized: true, locked: false, lockEpoch: 1 } }, expectMode: 'failed' },
+      { label: 'missing vault', reply: { ok: true }, expectMode: 'failed' },
+      { label: 'missing initialized', reply: { ok: true, vault: { locked: false, lockEpoch: 1 } }, expectMode: 'failed' },
+      { label: 'missing locked', reply: { ok: true, vault: { initialized: true, lockEpoch: 1 } }, expectMode: 'failed' },
+      { label: 'initialized: false', reply: { ok: true, vault: { initialized: false, locked: false, lockEpoch: 1 } }, expectMode: 'locked' },
+      { label: 'locked: true', reply: { ok: true, vault: { initialized: true, locked: true, lockEpoch: 1 } }, expectMode: 'locked' },
+      { label: 'missing lockEpoch', reply: { ok: true, vault: { initialized: true, locked: false } }, expectMode: 'failed' },
+      { label: 'null lockEpoch (unknown)', reply: { ok: true, vault: { initialized: true, locked: false, lockEpoch: null } }, expectMode: 'failed' },
+      { label: 'negative lockEpoch', reply: { ok: true, vault: { initialized: true, locked: false, lockEpoch: -1 } }, expectMode: 'failed' },
+      { label: 'float lockEpoch', reply: { ok: true, vault: { initialized: true, locked: false, lockEpoch: 1.5 } }, expectMode: 'failed' },
+      { label: 'string lockEpoch', reply: { ok: true, vault: { initialized: true, locked: false, lockEpoch: '1' } }, expectMode: 'failed' },
+    ];
+
+    for (const tc of malformedReplies) {
+      let currentReply: any = { ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } };
+      const h = await makeAppTabHarness({ statusResponder: async () => currentReply });
+      await h.api.checkChatVaultStatus();
+      h.input.value = 'private draft';
+      currentReply = tc.reply;
+      await h.api.checkChatVaultStatus();
+      expect(h.messagesBox.hidden).toBe(true);
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(h.input.value).toBe('');
+      expect(h.compose.hidden).toBe(true);
+      if (tc.expectMode === 'failed') {
+        expect(h.checkBox.hidden).toBe(false);
+        expect(h.retryBtn.disabled).toBe(false);
+        expect(h.lockedBox.hidden).toBe(true);
+      } else {
+        expect(h.lockedBox.hidden).toBe(false);
+        expect(h.checkBox.hidden).toBe(true);
+      }
+    }
+  });
+
+  test('Edit/View switch with drawer open and Share/Join refusal hide chat before asking and fail closed on error', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 3 },
+    });
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: async () => ({ ok: true, content: 'secret reply' }),
+      extraSend: async (msg: any) => {
+        if (msg?.type === 'dweb/base/room') return { ok: false, error: 'vault-locked' };
+        return { ok: true };
+      },
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'secret prompt';
+    await h.api.sendActorChatMessage();
+    h.input.value = 'secret draft';
+    expect(h.lines.map((n) => n.textContent)).toEqual(['secret prompt', 'secret reply']);
+
+    // 1. Edit switch with drawer open hides text and disables controls BEFORE status reply arrives.
+    let resolveEditCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveEditCheck = r; });
+    const editTask = h.api.editMode();
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    resolveEditCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 3 } });
+    await editTask;
+    await h.flush();
+    expect(h.lines.map((n) => n.textContent)).toEqual(['secret prompt', 'secret reply']);
+    expect(h.input.value).toBe('secret draft');
+
+    // 2. View switch (toggleBtn click AND renderMode) hides text and disables controls BEFORE slow flushSave and slow/failing app/get-meta!
+    let resolveFlush!: () => void;
+    h.setFlushSave(() => new Promise<void>((r) => { resolveFlush = r; }));
+    let resolveMeta!: (v: any) => void;
+    h.setMetaResponder(() => new Promise((r) => { resolveMeta = r; }));
+    let resolveViewCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveViewCheck = r; });
+    const viewClickTasks = h.toggleBtn.click(); // currently in edit mode -> switches to View!
+    // MUST hide synchronously BEFORE flushSave or app/get-meta resolve!
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    resolveFlush();
+    await h.flush();
+    resolveMeta({ ok: false, error: 'meta-unavailable' });
+    resolveViewCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 3 } });
+    await Promise.all(viewClickTasks);
+    await h.flush();
+    // Even though app/get-meta failed, the check STILL ran and updated cleanly!
+    expect(h.lines.map((n) => n.textContent)).toEqual(['secret prompt', 'secret reply']);
+    expect(h.input.value).toBe('secret draft');
+
+    // Direct renderMode() with a slow/failing app/get-meta ALSO hides text synchronously BEFORE app/get-meta resolves!
+    h.setMetaResponder(() => new Promise((r) => { resolveMeta = r; }));
+    statusResponder = () => new Promise((r) => { resolveViewCheck = r; });
+    const directViewTask = h.api.renderMode();
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    resolveMeta({ ok: true, name: 'Demo', entryFile: 'index.html', fileKinds: {} });
+    resolveViewCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 3 } });
+    await directViewTask;
+    await h.flush();
+    expect(h.lines.map((n) => n.textContent)).toEqual(['secret prompt', 'secret reply']);
+    expect(h.input.value).toBe('secret draft');
+
+    // 3. Share or Join refusal starts a check that IMMEDIATELY hides chat before reply, and a failed
+    // prompt status check leaves chat in failed mode (with Retry) rather than previous unlocked state!
+    for (const op of ['publish-app', 'join'] as const) {
+      statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 3 } });
+      await h.api.checkChatVaultStatus();
+      expect(h.messagesBox.hidden).toBe(false);
+      expect(h.input.disabled).toBe(false);
+
+      let rejectPromptStatus!: (e: any) => void;
+      statusResponder = () => new Promise((_res, rej) => { rejectPromptStatus = rej; });
+      await h.api.swCall('dweb/base/room', { op });
+      // Hidden immediately while prompt status check is in flight!
+      expect(h.messagesBox.hidden).toBe(true);
+      expect(h.lines).toEqual([]);
+      expect(h.input.value).toBe('');
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+
+      // Failed status check leaves chat in failed state with Retry (NOT unlocked!).
+      rejectPromptStatus(new Error('transport-lost'));
+      await h.flush();
+      expect(h.messagesBox.hidden).toBe(true);
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(h.checkBox.hidden).toBe(false);
+      expect(h.retryBtn.disabled).toBe(false);
+      expect(h.promptRoot.hidden).toBe(true);
+    }
+  });
+
+  test('send settling during a check or failed check applies on same epoch and discards on different epoch', async () => {
+    // Case A: normal reply + HTTP 401 settle during check -> same epoch applies both!
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 4 },
+    });
+    let resolveChat!: (v: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((r) => { resolveChat = r; }),
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'first message';
+    const send1 = h.api.sendActorChatMessage();
+
+    let resolveCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    expect(h.lines).toEqual([]);
+    expect(h.messagesBox.hidden).toBe(true);
+
+    // Reply settles WHILE check is still pending!
+    resolveChat({ ok: true, content: 'answer during check' });
+    await send1;
+    // Still hidden until check resolves!
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+
+    // Check confirms same epoch 4 -> transcript AND reply appear!
+    resolveCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 4 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines.map((n) => n.textContent)).toEqual(['first message', 'answer during check']);
+    expect(h.input.disabled).toBe(false);
+
+    // Case B: HTTP 401 settles while check is FAILED -> Retry confirms same epoch 4 -> 401 and prompt appear!
+    h.input.value = 'second message';
+    const send2 = h.api.sendActorChatMessage();
+    statusResponder = () => Promise.reject(new Error('timeout'));
+    await h.api.checkChatVaultStatus();
+    expect(h.checkBox.hidden).toBe(false);
+    resolveChat({ ok: false, error: "Provider 'ollama' HTTP 401: bad key" });
+    await send2;
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 4 } });
+    await h.api.checkChatVaultStatus();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.input.disabled).toBe(false);
+    expect(h.input.value).toBe('second message');
+    expect(h.lines.at(-1)?.textContent).toBe('API key rejected (401). Check or update it in Settings.');
+
+    // Case C: Reply settles during check, check confirms DIFFERENT epoch (5) -> transcript & reply discarded!
+    h.input.value = 'third message';
+    const send3 = h.api.sendActorChatMessage();
+    statusResponder = () => new Promise((r) => { resolveCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    resolveChat({ ok: true, content: 'MUST BE DISCARDED' });
+    await send3;
+    resolveCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 5 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(false);
+
+    // Case D: Late confirmed vault-locked refusal after unlock preserves unsent prompt without overwriting newer text or replaying.
+    h.input.value = 'unsent before lock';
+    const send4 = h.api.sendActorChatMessage();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 6 } });
+    await h.api.checkChatVaultStatus();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 6 } });
+    await h.api.checkChatVaultStatus();
+    resolveChat({ ok: false, error: 'vault-locked', outcomeKnown: true });
+    await send4;
+    expect(h.input.value).toBe('unsent before lock');
+    expect(h.input.disabled).toBe(false);
+    expect(h.getChatSendCalls()).toBe(4);
+
+    // Never overwrites newer draft!
+    h.input.value = 'older unsent';
+    const send5 = h.api.sendActorChatMessage();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 7 } });
+    await h.api.checkChatVaultStatus();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 7 } });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'newer user draft';
+    resolveChat({ ok: false, error: 'vault-locked', outcomeKnown: true });
+    await send5;
+    expect(h.input.value).toBe('newer user draft');
+    expect(h.getChatSendCalls()).toBe(5);
+  });
+
+  test('visibility hide clears chat text, returning checks again, and same-epoch draft & transcript survive', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 8 },
+    });
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: async () => ({ ok: true, content: 'visible reply' }),
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'visible prompt';
+    await h.api.sendActorChatMessage();
+    h.input.value = 'draft surviving hide';
+    expect(h.lines.map((n) => n.textContent)).toEqual(['visible prompt', 'visible reply']);
+
+    // Hiding the page immediately hides chat text and disables controls so no stale frame can show on return.
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+
+    // A vault/state arriving while hidden must NOT paint unlocked text into the hidden page.
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+
+    // Becoming visible again runs checkChatVaultStatus; same epoch restores transcript & draft!
+    let resolveReturnCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveReturnCheck = r; });
+    const callsBeforeShow = h.getStatusCalls();
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    expect(h.getStatusCalls()).toBe(callsBeforeShow + 1);
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.input.disabled).toBe(true);
+    resolveReturnCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 8 } });
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines.map((n) => n.textContent)).toEqual(['visible prompt', 'visible reply']);
+    expect(h.input.value).toBe('draft surviving hide');
+    expect(h.input.disabled).toBe(false);
+
+    // Hide again, then return with a DIFFERENT epoch (locked while hidden) -> transcript discarded, draft kept!
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 9 } });
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('draft surviving hide');
+    expect(h.input.disabled).toBe(false);
+  });
+
+  test('ok status reply with unknown epoch discards transcript and pending results (keeps draft) so a resumed old epoch cannot restore them', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 5 },
+    });
+    let resolveChat!: (v: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((r) => { resolveChat = r; }),
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'old epoch 5 turn';
+    const p1 = h.api.sendActorChatMessage();
+    resolveChat({ ok: true, content: 'old epoch 5 answer' });
+    await p1;
+
+    // Start a pending send in epoch 5, then receive ok status reply with unknown lockEpoch: null (failed epoch write).
+    h.input.value = 'in-flight epoch 5 prompt';
+    const p2 = h.api.sendActorChatMessage();
+    h.input.value = '';
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: null } });
+    await h.api.checkChatVaultStatus();
+    expect(h.checkBox.hidden).toBe(false);
+    expect(h.retryBtn.disabled).toBe(false);
+    expect(h.lines).toEqual([]);
+
+    // Resolve the pending send while in failed/unknown state.
+    resolveChat({ ok: true, content: 'stale answer after unknown epoch' });
+    await p2;
+
+    // Now simulate a worker restart that resumes and reads the STALE epoch 5 from storage, triggered by a real Retry click!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 5 } });
+    h.retryBtn.click();
+    await h.flush();
+    expect(h.messagesBox.hidden).toBe(false);
+    expect(h.input.disabled).toBe(false);
+    // MUST NOT restore the old epoch 5 transcript or late reply!
+    expect(h.lines).toEqual([]);
+
+    // Also verify draft is preserved across an unknown epoch status reply!
+    h.input.value = 'unsent draft across unknown epoch';
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: null } });
+    await h.api.checkChatVaultStatus();
+    expect(h.input.value).toBe('');
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 6 } });
+    h.retryBtn.click();
+    await h.flush();
+    expect(h.input.value).toBe('unsent draft across unknown epoch');
+    expect(h.input.disabled).toBe(false);
+  });
+
+  test('unknown outcome from a discarded epoch does not set deliveryUnconfirmed in the new epoch, while current-epoch unknown outcome stays protected', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 10 },
+    });
+    let resolveChat!: (v: any) => void;
+    let rejectChat!: (e: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((res, rej) => { resolveChat = res; rejectChat = rej; }),
+    });
+    await h.api.checkChatVaultStatus();
+
+    // 1. Send in epoch 10 -> lock -> unlock (epoch 11) -> old send times out with outcomeKnown: false.
+    h.input.value = 'slow message before lock';
+    const oldSend = h.api.sendActorChatMessage();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 11 } });
+    await h.api.checkChatVaultStatus();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 11 } });
+    await h.api.checkChatVaultStatus();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+
+    // Old epoch-10 request now times out (outcomeKnown: false) in epoch 11!
+    rejectChat(Object.assign(new Error('Peerd could not confirm whether the requested change finished.'), {
+      code: 'ui-runtime-timeout', outcomeKnown: false, outcomeKind: 'unknown', retryable: false,
+    }));
+    await oldSend;
+    // MUST NOT disable input/send or set deliveryUnconfirmed in epoch 11!
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.status.textContent).not.toContain('Delivery unconfirmed');
+    expect(h.lines).toEqual([]);
+
+    // New send in epoch 11 works normally!
+    h.input.value = 'new conversation message';
+    const newSend = h.api.sendActorChatMessage();
+    resolveChat({ ok: true, content: 'new conversation reply' });
+    await newSend;
+    expect(h.lines.map((n) => n.textContent)).toEqual(['new conversation message', 'new conversation reply']);
+
+    // 2. Send in epoch 11 -> unknown outcome arrives WHILE check is pending -> check confirms NEW epoch 12 -> MUST NOT disable epoch 12!
+    h.input.value = 'message during lock race';
+    const raceSend = h.api.sendActorChatMessage();
+    let resolveRaceCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveRaceCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    resolveChat({ ok: false, error: 'vault-locked', outcomeKnown: false });
+    await raceSend;
+    resolveRaceCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 12 } });
+    await h.flush();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.status.textContent).not.toContain('Delivery unconfirmed');
+
+    // 3. Unknown outcome in the CURRENT epoch 12 STILL sets deliveryUnconfirmed and blocks resending!
+    h.input.value = 'current epoch uncertain send';
+    const currentSend = h.api.sendActorChatMessage();
+    rejectChat(Object.assign(new Error('Peerd could not confirm whether the requested change finished.'), {
+      code: 'ui-runtime-timeout', outcomeKnown: false, outcomeKind: 'unknown', retryable: false,
+    }));
+    await currentSend;
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+    const sendsBefore = h.getChatSendCalls();
+    h.input.value = 'blocked resend';
+    await h.api.sendActorChatMessage();
+    expect(h.getChatSendCalls()).toBe(sendsBefore);
+  });
+
+  test('deliveryUnconfirmed stays blocked in the same epoch across hide and show, and clears when that epoch is discarded on lock/unlock', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 12 },
+    });
+    let resolveChat!: (v: any) => void;
+    let rejectChat!: (e: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((res, rej) => { resolveChat = res; rejectChat = rej; }),
+    });
+    await h.api.checkChatVaultStatus();
+
+    // 1. Timeout arrives while unlocked in epoch 12 -> sets deliveryUnconfirmed and blocks resends.
+    h.input.value = 'slow message before lock';
+    const timedOutSend = h.api.sendActorChatMessage();
+    rejectChat(Object.assign(new Error('Peerd could not confirm whether the requested change finished.'), {
+      code: 'ui-runtime-timeout', outcomeKnown: false, outcomeKind: 'unknown', retryable: false,
+    }));
+    await timedOutSend;
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+
+    // 2. Hide and show within the SAME epoch 12 -> block MUST stay active!
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    await h.flush();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+    const callsWhileBlocked = h.getChatSendCalls();
+    h.input.value = 'still blocked in same epoch';
+    await h.api.sendActorChatMessage();
+    expect(h.getChatSendCalls()).toBe(callsWhileBlocked);
+
+    // 3. Lock and unlock (new epoch 13) -> discards epoch 12 conversation AND clears deliveryUnconfirmed so epoch 13 can send!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 13 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 13 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.status.textContent).toBe('Enter to send · Shift+Enter for a new line');
+
+    h.input.value = 'next conversation after lock';
+    const nextSend = h.api.sendActorChatMessage();
+    resolveChat({ ok: true, content: 'next conversation reply' });
+    await nextSend;
+    expect(h.lines.map((n) => n.textContent)).toEqual(['next conversation after lock', 'next conversation reply']);
+
+    // 4. Missed lock event (timeout in epoch 13 -> hide -> show directly in epoch 14 unlocked) -> clears deliveryUnconfirmed!
+    h.input.value = 'second slow message';
+    const secondTimeout = h.api.sendActorChatMessage();
+    rejectChat(Object.assign(new Error('timeout'), { code: 'ui-runtime-timeout', outcomeKnown: false }));
+    await secondTimeout;
+    expect(h.input.disabled).toBe(true);
+
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 14 } });
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    await h.flush();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.status.textContent).toBe('Enter to send · Shift+Enter for a new line');
+  });
+
+  test('focus: passive checks never steal focus from editor or app frame, typing in chat restores focus unless focus moved, and user chat actions focus unless focus moved', async () => {
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 20 },
+    });
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+    });
+    await h.api.checkChatVaultStatus();
+
+    // 1. User is in the editor with drawer open -> hide and return -> passive check MUST NOT steal focus!
+    h.editorInput.focus();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    let resolveReturn!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveReturn = r; });
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    resolveReturn({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 20 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+
+    // Passive vault/state (unlocked, locked, failed) while in editor -> MUST NOT steal focus!
+    for (const nextStatus of [
+      async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 21 } }),
+      async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } }),
+      async () => { throw new Error('offline'); },
+      async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } }),
+    ]) {
+      statusResponder = nextStatus;
+      h.api.onMessage({ type: 'vault/state' }, {});
+      await h.flush();
+      expect(h.doc.activeElement).toBe(h.editorInput);
+    }
+
+    // Drawer already open -> setActorChatOpen(true) is passive -> MUST NOT steal focus from editor!
+    h.api.setActorChatOpen(true);
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+
+    // 2. User is in the app frame -> hide and return (and clicking frame during a check) -> MUST NOT steal focus!
+    h.frame.focus();
+    expect(h.doc.activeElement).toBe(h.frame);
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    statusResponder = () => new Promise((r) => { resolveReturn = r; });
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    resolveReturn({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.frame);
+
+    // 3. User is typing in chat during a passive check -> input disabled blurs it -> nothing else took focus -> give focus back!
+    h.input.focus();
+    expect(h.doc.activeElement).toBe(h.input);
+    let resolveTypingCheck!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveTypingCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    expect(h.input.disabled).toBe(true);
+    expect(h.doc.activeElement).toBe(h.doc.body);
+    resolveTypingCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    // Same across hide & show when chat input had focus and nothing else took focus!
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatch('visibilitychange');
+    expect(h.doc.activeElement).toBe(h.doc.body);
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatch('visibilitychange');
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    // If user moves focus into app frame (or editor) DURING the check after chat input had focus -> keep focus in frame/editor!
+    statusResponder = () => new Promise((r) => { resolveTypingCheck = r; });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    expect(h.doc.activeElement).toBe(h.doc.body);
+    h.frame.focus();
+    resolveTypingCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.frame);
+
+    // 4. User acted on chat: opening a closed drawer focuses chat input (unless focus moved elsewhere during the check).
+    h.api.setActorChatOpen(false);
+    h.toggle.focus();
+    let resolveOpen!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveOpen = r; });
+    h.toggle.click();
+    resolveOpen({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    // Opening drawer, then clicking editor during the check -> MUST stay in editor!
+    h.api.setActorChatOpen(false);
+    h.toggle.focus();
+    statusResponder = () => new Promise((r) => { resolveOpen = r; });
+    h.toggle.click();
+    h.editorInput.focus();
+    resolveOpen({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+
+    // 5. User pressed Retry -> focuses chat input when unlocked, unless focus moved elsewhere during check.
+    statusResponder = () => Promise.reject(new Error('offline'));
+    await h.api.checkChatVaultStatus();
+    h.retryBtn.focus();
+    let resolveRetry!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveRetry = r; });
+    h.retryBtn.click();
+    resolveRetry({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    statusResponder = () => Promise.reject(new Error('offline'));
+    await h.api.checkChatVaultStatus();
+    h.retryBtn.focus();
+    statusResponder = () => new Promise((r) => { resolveRetry = r; });
+    h.retryBtn.click();
+    h.editorInput.focus();
+    resolveRetry({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 21 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+
+    // 6. User finished unlock prompt for agent -> focuses chat input, unless focus moved elsewhere during check.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 22 } });
+    await h.api.checkChatVaultStatus();
+    h.unlockBtn.focus();
+    h.unlockBtn.click();
+    await h.flush();
+    expect(h.promptRoot.hidden).toBe(false);
+    let resolveAfterUnlock!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveAfterUnlock = r; });
+    h.getPromptState().onUnlocked!();
+    resolveAfterUnlock({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 22 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    // Moving focus to editor during the post-unlock check keeps focus in editor.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 23 } });
+    await h.api.checkChatVaultStatus();
+    h.unlockBtn.focus();
+    h.unlockBtn.click();
+    await h.flush();
+    statusResponder = () => new Promise((r) => { resolveAfterUnlock = r; });
+    h.getPromptState().onUnlocked!();
+    h.editorInput.focus();
+    resolveAfterUnlock({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 23 } });
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+
+    // Unlocking via vault/state while an agent unlock prompt is open focuses chat input; share prompt restores editor focus.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 24 } });
+    await h.api.checkChatVaultStatus();
+    h.unlockBtn.focus();
+    h.unlockBtn.click();
+    await h.flush();
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 24 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.input);
+
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 25 } });
+    await h.api.checkChatVaultStatus();
+    h.editorInput.focus();
+    await h.api.openVaultPrompt({ promptScope: 'share' });
+    expect(h.promptRoot.hidden).toBe(false);
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 25 } });
+    h.getPromptState().onUnlocked!();
+    await h.flush();
+    expect(h.doc.activeElement).toBe(h.editorInput);
+  });
+
+  test('restored listener behavior: real Retry click, delayed unlock callback after second lock, and uncertain reply across lock', async () => {
+    // 1. Real Retry button click drives checkChatVaultStatus through the real listener.
+    let statusResponder: () => Promise<any> = async () => ({
+      ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 },
+    });
+    let resolveChat!: (v: any) => void;
+    const h = await makeAppTabHarness({
+      statusResponder: () => statusResponder(),
+      chatResponder: () => new Promise((r) => { resolveChat = r; }),
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'Private draft';
+    h.input.dispatch('input');
+
+    // Fail a status check so Retry button becomes active.
+    statusResponder = () => Promise.reject(new Error('worker-down'));
+    await h.api.checkChatVaultStatus();
+    expect(h.checkBox.hidden).toBe(false);
+    expect(h.retryBtn.disabled).toBe(false);
+
+    // Click Retry via the REAL button listener!
+    let resolveRetry!: (v: any) => void;
+    statusResponder = () => new Promise((r) => { resolveRetry = r; });
+    const callsBeforeRetry = h.getStatusCalls();
+    h.retryBtn.click();
+    expect(h.getStatusCalls()).toBe(callsBeforeRetry + 1);
+    expect(h.checkBox.hidden).toBe(true);
+    expect(h.retryBtn.disabled).toBe(true);
+    expect(h.messagesBox.hidden).toBe(true);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    resolveRetry({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 2 } });
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.compose.hidden).toBe(true);
+    expect(h.input.value).toBe('');
+
+    // 2. Delayed unlock callback after a second lock (driven via real Unlock button click + VaultGate onUnlocked):
+    // Lock 1 -> click Unlock button -> prompt opens -> unlock 1 -> lock 2 -> delayed onUnlocked() runs -> MUST stay locked!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 2 } });
+    h.unlockBtn.click();
+    await h.flush();
+    expect(h.promptRoot.hidden).toBe(false);
+    const firstOnUnlocked = h.getPromptState().onUnlocked;
+    expect(typeof firstOnUnlocked).toBe('function');
+
+    // Unlock 1 closes prompt & restores draft.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 2 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.promptRoot.hidden).toBe(true);
+    expect(h.input.value).toBe('Private draft');
+
+    // Second lock arrives BEFORE first prompt's delayed onUnlocked callback runs.
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 3 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+
+    // Delayed onUnlocked from prompt 1 fires now -> MUST keep chat locked and empty!
+    firstOnUnlocked!();
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.compose.hidden).toBe(true);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+
+    // Also test delayed onUnlocked firing while the prompt is STILL open after a second lock (worker is locked):
+    h.unlockBtn.click();
+    await h.flush();
+    expect(h.promptRoot.hidden).toBe(false);
+    const secondOnUnlocked = h.getPromptState().onUnlocked;
+    expect(typeof secondOnUnlocked).toBe('function');
+    // Worker is locked at epoch 4; delayed onUnlocked invokes checkChatVaultStatus -> stays locked!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 4 } });
+    secondOnUnlocked!();
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.compose.hidden).toBe(true);
+    expect(h.input.value).toBe('');
+    expect(h.input.disabled).toBe(true);
+
+    // Fresh unlock at epoch 4 restores draft cleanly!
+    statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 4 } });
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.input.value).toBe('Private draft');
+    expect(h.input.disabled).toBe(false);
+
+    // 3. Uncertain reply AND late success across a lock (driven via real Send button click & message listener):
+    let epoch = 4;
+    for (const lateReply of [
+      { ok: true, content: 'late success reply' },
+      { ok: false, error: 'vault-locked', outcomeKnown: false },
+    ]) {
+      const callsBefore = h.getChatSendCalls();
+      h.input.value = 'uncertain prompt';
+      h.input.dispatch('input');
+      const sendTasks = h.sendBtn.click();
+      expect(h.getChatSendCalls()).toBe(callsBefore + 1);
+
+      epoch += 1;
+      statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: epoch } });
+      h.api.onMessage({ type: 'vault/state' }, {});
+      await h.flush();
+
+      resolveChat(lateReply);
+      await Promise.all(sendTasks);
+      expect(h.lines).toEqual([]);
+      expect(h.promptRoot.hidden).toBe(true);
+      expect(h.input.value).toBe('');
+      expect(h.compose.hidden).toBe(true);
+      expect(h.lockedBox.hidden).toBe(false);
+      expect(h.getChatSendCalls()).toBe(callsBefore + 1);
+
+      // Unlocking in the new epoch leaves draft empty (never restores uncertain prompt), never replays, and stays usable!
+      statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: epoch } });
+      h.api.onMessage({ type: 'vault/state' }, {});
+      await h.flush();
+      expect(h.input.value).toBe('');
+      expect(h.input.disabled).toBe(false);
+      expect(h.sendBtn.disabled).toBe(false);
+      expect(h.lines).toEqual([]);
+      expect(h.getChatSendCalls()).toBe(callsBefore + 1);
+    }
+  });
+
+  test('app-tab opens join promptScope for room join and share promptScope for room publish-app', async () => {
+    const source = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
+    const swCallBlock = source.slice(
+      source.indexOf('swCall: async'),
+      source.indexOf('storage: browser.storage.local'),
+    );
+    const scopes: string[] = [];
+    const fn = runInNewContext(
+      `({ ${swCallBlock} }).swCall`,
+      {
+        uiRuntime: { send: async () => ({ ok: false, error: 'vault-locked' }) },
+        openVaultPrompt: (opts: { promptScope?: string }) => { scopes.push(opts.promptScope ?? ''); },
+      },
+    );
+    await fn('dweb/base/room', { op: 'join', roomId: 'room-new' });
+    await fn('dweb/base/room', { op: 'publish-app', appId: 'app-1' });
+    expect(scopes).toEqual(['join', 'share']);
   });
 
   test('the actual Save banner keeps unknown first, then names JSON and lock refusals', async () => {
@@ -45,7 +1306,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     run('data/state.json', { code: 'app-file-invalid-json' });
     expect(context.saveMessage.textContent).toBe('data/state.json is not valid JSON, so it is not saved yet. Fix the JSON to save it.');
     run('index.html', { error: 'vault-locked' });
-    expect(context.saveMessage.textContent).toContain('Unlock it in the peerd panel, then retry.');
+    expect(context.saveMessage.textContent).toContain('Unlock it in the Peerd panel, then retry.');
     expect(context.saveMessage.textContent).not.toContain('free browser storage');
     run('index.html', { error: 'vault-locked', outcomeKnown: false });
     expect(context.saveMessage.textContent).toContain('could not confirm');
@@ -203,8 +1464,14 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(html).toContain('id="actor-chat-drawer"');
     expect(html).toContain('Direct conversation · scoped to this App');
     expect(host).toContain("message.textContent = text");
-    expect(host).toContain('actorChatInput.disabled = failure?.outcomeKnown === false');
-    expect(host).toContain('Delivery unconfirmed · inspect the actor in peerd');
+    expect(host).toContain('if (failure?.outcomeKnown === false) chat.deliveryUnconfirmed = true');
+    expect(html).toContain('id="actor-chat-unlock"');
+    expect(html).toContain('Could not check whether your agent is unlocked.');
+    expect(html).not.toContain('Unlock your agent to chat with this app.');
+    expect(html).not.toContain('actor-chat-locked-msg');
+    expect(html).toContain('id="actor-chat-input" maxlength="12000" placeholder="Ask about the App, its state, or a change you want…" disabled');
+    expect(html).toContain('id="actor-chat-send" class="primary" type="button" disabled');
+    expect(host).toContain('Delivery unconfirmed · inspect the actor in Peerd');
     expect(host).toContain('makeUiRuntimeClient({ browser })');
     expect(host).not.toContain('browser.runtime.sendMessage');
     expect(host).not.toContain('message.innerHTML =');

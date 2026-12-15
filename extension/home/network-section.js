@@ -4,13 +4,13 @@
 // A live window onto the always-on base network: who you're connected to, by
 // what real path (the IPv6 bet, on screen), and the lobby/DHT facts. The
 // centerpiece is an animated radial peer graph in the WebTorrent spirit — YOU
-// at the hub, peers orbiting, each in its own peerd brand color — but honest
+// at the hub in the accent color, peers orbiting in the secondary text color, honest
 // about a browser mesh: nodes are dids/names, NOT IPs (WebRTC hides peer IPs),
 // and each edge shows its TRUE ICE path (direct IPv6 / IPv4-STUN / relay).
 //
 // Data arrives over ONE SW round-trip (dweb/distributed/info → the offscreen
 // base host's info()); this page is a pure CLIENT — it never imports the dweb
-// module (the boundary forbids it), so the brand palette + colorOf are inlined.
+// module (the boundary forbids it).
 // Mounted only when DWEB_ENABLED (home.js): on the store build DWEB_ENABLED is
 // false, so this never mounts — it ships INERT (the dweb MODULE is pruned, but
 // this chassis file isn't), names no dweb path, so the store verifier stays
@@ -31,29 +31,6 @@ import m from '/vendor/mithril/mithril.js';
  */
 
 const SVGNS = 'http://www.w3.org/2000/svg';
-
-// --- brand color per peer (random per did, cached for the session) -----------
-// Mirrors the commons participant rail (owner direction 2026-06-12: every dweb
-// peer gets a peerd brand color, chosen at random client-side — the sanctioned
-// exception to "one accent on monochrome", because the peers ARE the content).
-// Cached in a module Map so a peer keeps its color across the 3s refresh and any
-// graph rebuild. p·cyan e·red e·amber r·green d·magenta.
-const BRAND = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
-/** @type {Map<string, string>} */
-const colorByDid = new Map();
-/** @param {string} did */
-const colorOf = (did) => {
-  if (!colorByDid.has(did)) {
-    // ponytail: hard cap, just clear — the colors are cosmetic random, so
-    // re-rolling on the rare overflow is invisible, and the Map can't grow
-    // unbounded across a long session with peer churn.
-    if (colorByDid.size >= 512) colorByDid.clear();
-    colorByDid.set(did, BRAND[Math.floor(Math.random() * BRAND.length)]);
-  }
-  // why the cast: the key was just ensured present above, so this is
-  // always a string — Map.get's `| undefined` is unreachable here.
-  return /** @type {string} */ (colorByDid.get(did));
-};
 
 // did short form — the codebase-canonical last 8 chars (rooms.js short()).
 /** @param {string} did */
@@ -195,8 +172,7 @@ const PeerGraph = () => {
     writeGeom(n, st.x, st.y);
     n.intro = INTRO_FRAMES; n.via = introId;
     if (n.introEdge) { n.introEdge.remove(); n.introEdge = null; }
-    const vp = peers.find((x) => x.did === introId);
-    n.introEdge = /** @type {SVGLineElement} */ (mk('line', { class: 'pn-intro-edge', x1: st.x, y1: st.y, x2: st.x, y2: st.y, stroke: colorOf((vp && vp.did) || introId) }));
+    n.introEdge = /** @type {SVGLineElement} */ (mk('line', { class: 'pn-intro-edge', x1: st.x, y1: st.y, x2: st.x, y2: st.y }));
     n.g.insertBefore(n.introEdge, n.g.firstChild);  // in the node's group → removed with it
   };
 
@@ -251,7 +227,6 @@ const PeerGraph = () => {
       }
       n.line.setAttribute('class', `pn-edge pn-edge--${info.kind}`);
       n.dot.setAttribute('class', `pn-dot${faint ? ' pn-dot--faint' : ''}`);
-      n.dot.setAttribute('fill', colorOf(p.did));
       n.label.textContent = labelOf(p);
     });
     if (reduced) place();
@@ -463,7 +438,7 @@ export const NetworkSection = () => {
   const stop = async (send) => {
     // Destructive — drops every live connection — so confirm before the kill.
     if (typeof confirm === 'function'
-      && !confirm('Shut down all peer-to-peer networking? This drops every live connection and keeps it off (it won’t come back on unlock) until you start it again.')) return;
+      && !confirm('Shut down all peer-to-peer networking? This drops every live connection and keeps it off until you start it again.')) return;
     stopping = true; error = null; if (!dead) m.redraw();
     /** @type {string | null} */
     let stopErr = null;
@@ -512,7 +487,7 @@ export const NetworkSection = () => {
         return m('.peerd-net', m('.peerd-net-offline', [
           m('p', error && error !== 'unavailable'
             ? `The network isn’t live yet (${error}).`
-            : 'The network isn’t live yet. It comes up on unlock and stays on in the background, '
+            : 'The network isn’t live yet. It starts automatically when enabled and stays on in the background, '
               + 'so your apps keep their connections even with no tab open.'),
           transitionUnknown === 'start' ? m.fragment({}, [
             m('button.peerd-net-btn', {
@@ -551,7 +526,7 @@ export const NetworkSection = () => {
             const pi = pathInfo(p);
             const isBoot = p.kind === 'bootstrap';
             return m('li.peerd-net-row', { key: p.did }, [
-              m('span.peerd-net-swatch', { style: `background:${colorOf(p.did)}` }),
+              m('span.peerd-net-swatch'),
               m('span.peerd-net-name', labelOf(p)),
               m('span.peerd-net-did', isBoot ? '' : short(p.did)),
               m('span.peerd-net-path', { class: `peerd-net-path--${pi.kind}` }, pi.label),

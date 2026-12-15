@@ -18,8 +18,8 @@ describe('kernel executable runtime', () => {
     const factories = {
       makeKernelPodRoutes: routes(['pod/cancel-io', 'pod/get-meta', 'pod/git', 'pod/web-fetch']),
       makeKernelWebFetchRoutes: routes(['sw/web-fetch', 'sw/web-fetch-abort']),
-      makeKernelArtifactRoutes: routes(['export/artifact', 'import/inspect', 'import/apply']),
-      makeKernelAppDeleteRoutes: routes(['apps/delete']),
+      makeKernelArtifactRoutes: routes(['export/artifact', 'import/inspect', 'import/apply', 'starters/inspect', 'starters/add']),
+      makeKernelAppMutationRoutes: routes(['apps/delete', 'apps/make-version', 'apps/art']),
       makeKernelAppActorChatRoutes: (deps: any) => ({
         'app/actor-chat': (message: any, sender: any) => ({
           ok: true,
@@ -75,8 +75,8 @@ describe('kernel executable runtime', () => {
       factories: {
         makeKernelPodRoutes: routes(['pod/cancel-io', 'pod/get-meta', 'pod/git', 'pod/web-fetch']),
         makeKernelWebFetchRoutes: routes(['sw/web-fetch', 'sw/web-fetch-abort']),
-        makeKernelArtifactRoutes: routes(['export/artifact', 'import/inspect', 'import/apply']),
-        makeKernelAppDeleteRoutes: routes(['apps/delete']),
+        makeKernelArtifactRoutes: routes(['export/artifact', 'import/inspect', 'import/apply', 'starters/inspect', 'starters/add']),
+        makeKernelAppMutationRoutes: routes(['apps/delete', 'apps/make-version', 'apps/art']),
         makeKernelAppActorChatRoutes: () => ({ 'app/actor-chat': () => ({ ok: true }) }),
         makeKernelTransferRoutes: ({ privateTransferAuthorization }: any) =>
           Object.fromEntries(KERNEL_TRANSFER_ROUTE_NAMES.map((name) => [name,

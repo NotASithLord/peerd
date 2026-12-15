@@ -1,7 +1,10 @@
 // @ts-check
 // Inject privileged collaborators and share pure App identity validation.
 
+import { forkApp } from '../app-client.js';
 import { APP_DATA_PATH_RE, appReleaseDescriptorMatches } from '/shared/app-dweb-identity.js';
+import { loadPackagedStarter, starterKeys } from '/shared/starter-catalog.js';
+import { withAppSize } from '../kernel-app-catalog.js';
 
 /**
  * Await work through the same cancellation boundary as the operation it gates.
@@ -31,9 +34,11 @@ const awaitWithinSignal = (start, signal) => {
   });
 };
 
+const MAX_ART_APP_IDS = 60;
+
 /**
  * @param {Record<string, any>} deps
- * @returns {Record<string, (msg?: any, sender?: any) => Promise<any>>}
+ * @returns {Record<string, (msg?: any, sender?: any, context?: any) => Promise<any>>}
  */
 export const makeEngineRoutes = (deps) => {
   const {
@@ -46,6 +51,7 @@ export const makeEngineRoutes = (deps) => {
     settingsStore, DWEB_ENABLED, applyWebExtract, withDwebPublication, withAppLifecycle,
     listOffscreenContexts, scriptRuns, isOffscreenSender, awaitDenylistPolicy, assertOpfsWritable,
     repositories, parseAppManifest, podGitRemoteOperation, getCurrentSessionId, onAppDeleted,
+    loadStarter = loadPackagedStarter,
   } = deps;
   const {
     buildAppExport, buildNotebookExport, buildVmRecipeExport,
@@ -74,13 +80,116 @@ export const makeEngineRoutes = (deps) => {
     || (typeof ErrorClass?.name === 'string'
       && /** @type {{name?:unknown}} */ (error)?.name === ErrorClass.name);
 
+  /** @type {Map<string, Promise<{envelope:any, hash:string}>>} */
+  const packagedStarters = new Map();
+  // why lazy: a packaged app is read and hashed on first need, not at start.
+  /** @param {string} key */
+  const packagedStarter = (key) => {
+    let pending = packagedStarters.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => loadStarter(key))
+        .then(async (envelope) => ({ envelope, hash: (await openEnvelope(envelope)).hash }));
+      pending.catch(() => packagedStarters.delete(key));
+      packagedStarters.set(key, pending);
+    }
+    return pending;
+  };
+  // why by digest: a message can not claim that its app is a built-in app.
+  /** @param {unknown} hash @returns {Promise<string|null>} */
+  const starterKeyFor = async (hash) => {
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return null;
+    for (const key of starterKeys) {
+      try { if ((await packagedStarter(key)).hash === hash) return key; }
+      catch { /* a packaged app that can not be read matches nothing */ }
+    }
+    return null;
+  };
+  /** @param {unknown} error */
+  const envelopeRefusal = (error) => (isArtifactError(error, EnvelopeFormatError)
+      || isArtifactError(error, EnvelopeIntegrityError)
+      || isArtifactError(error, ArtifactTooLargeError)
+    // why cast: the error classes arrive via the `any` deps bag, so
+    // instanceof can't narrow `e` for tsc, so read .message off a view.
+    ? { ok: false, error: /** @type {{ message?: string }} */ (error).message } : null);
+  /** @param {unknown} envelope */
+  const applyEnvelope = async (envelope) => {
+    let opened;
+    try {
+      opened = await openEnvelope(envelope);
+    } catch (e) {
+      const refusal = envelopeRefusal(e);
+      if (refusal) return refusal;
+      throw e;
+    }
+    const { kind, name, entry, files, fileKinds, meta } = opened;
+    // why: Apps keep raw bytes, but Notebooks use text files.
+    const textFiles = () => {
+      /** @type {Record<string, string>} */
+      const out = {};
+      const dec = new TextDecoder();
+      for (const [path, bytes] of Object.entries(files)) out[path] = dec.decode(bytes);
+      return out;
+    };
+    let result;
+    if (kind === 'app') {
+      let record;
+      try {
+        const starterKey = await starterKeyFor(opened.hash);
+        record = await appClient.create({
+          name,
+          files,
+          fileKinds,
+          tags: Array.isArray(meta.tags) ? meta.tags : [],
+          entryFile: entry,
+          allowDweb: DWEB_ENABLED,
+          ...(starterKey ? { starterKey } : {}),
+        });
+      } catch (e) {
+        return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
+      }
+      result = { ok: true, kind, id: record.id };
+    } else if (kind === 'notebook') {
+      // why: Refuse before a read-only workspace gets an empty record.
+      try { await assertOpfsWritable(); }
+      catch (error) {
+        return {
+          ok: false,
+          error: /** @type {{ message?: string }} */ (error)?.message ?? String(error),
+        };
+      }
+      const record = await jsRegistry.create({ name });
+      const opfs = opfsHelpers([NOTEBOOK_OPFS_ROOT, record.id]);
+      for (const [path, content] of Object.entries(textFiles())) {
+        await opfs.write(path, content);
+      }
+      result = { ok: true, kind, id: record.id };
+    } else {
+      const record = await vmRegistry.create({ name });
+      // why: Existing local TOFU evidence wins over imported evidence.
+      const image = meta.image;
+      if (typeof image?.url === 'string' && typeof image?.pin?.headSha256 === 'string') {
+        const stored = await browser.storage.local.get(IMAGE_PIN_STORAGE_KEY);
+        const pins = stored?.[IMAGE_PIN_STORAGE_KEY] ?? {};
+        if (!pins[image.url]) {
+          pins[image.url] = {
+            totalBytes: Number.isInteger(image.pin.totalBytes) ? image.pin.totalBytes : null,
+            headSha256: image.pin.headSha256,
+            pinnedAt: Date.now(),
+          };
+          await browser.storage.local.set({ [IMAGE_PIN_STORAGE_KEY]: pins });
+        }
+      }
+      result = { ok: true, kind, id: record.id };
+    }
+    auditLog.append({ type: 'artifact_imported', details: { kind, id: result.id, name } }).catch(() => {});
+    pushState();
+    return result;
+  };
+
   /** @param {string} appId @param {() => Promise<any>} operation */
   const coordinateApp = (appId, operation) => repositories.coordinate(
     { kind: 'app', id: appId },
-    async () => {
-      if (vault.isLocked()) throw new Error('vault-locked');
-      return operation();
-    },
+    async () => operation(),
   );
   /** @param {string} appId @param {() => Promise<any>} operation */
   const quiesceApp = (appId, operation, close = true) => appQuiescence.run(
@@ -554,11 +663,24 @@ export const makeEngineRoutes = (deps) => {
       }
     },
 
-    // why: The vault lock hides plaintext App metadata at the message boundary.
+    // why no vault gate: Library, New tab, and Discover list/open/manage apps
+    // without a passcode. Secrets and agent state stay behind unlock.
     'apps/list': async () => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       try {
-        return { ok: true, apps: await appRegistry.list() };
+        return { ok: true, apps: (await appRegistry.list()).map(withAppSize) };
+      } catch (e) {
+        return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
+      }
+    },
+    // why a separate read: the catalog holds art digests only. The pictures
+    // come from their own rows, already checked when they were stored.
+    'apps/art': async ({ appIds } = {}) => {
+      if (!Array.isArray(appIds) || appIds.length > MAX_ART_APP_IDS
+          || appIds.some((appId) => typeof appId !== 'string' || !appId || appId.length > 128)) {
+        return { ok: false, error: 'appIds-invalid' };
+      }
+      try {
+        return { ok: true, art: await appClient.readArt([...new Set(appIds)]) };
       } catch (e) {
         return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
       }
@@ -586,7 +708,6 @@ export const makeEngineRoutes = (deps) => {
       }
     },
     'apps/favorite': async ({ appId, favorite }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       if (typeof favorite !== 'boolean') return { ok: false, error: 'favorite-boolean-required' };
       try {
@@ -597,12 +718,40 @@ export const makeEngineRoutes = (deps) => {
         return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
       }
     },
+    'apps/make-version': async ({ appId, name } = {}) => {
+      if (typeof appId !== 'string' || !appId) return { ok: false, error: 'appId-required' };
+      if (name != null && (typeof name !== 'string' || !name.trim())) return { ok: false, error: 'name-required' };
+      try {
+        // why: Flush edits before the copy. Keep the original app open.
+        return await quiesceApp(appId, async () => {
+          const record = await appRegistry.get(appId);
+          if (!record) return { ok: false, error: 'app-not-found' };
+          const suffix = ' (my version)';
+          const title = name?.trim().slice(0, 64) ?? `${record.name.slice(0, 64 - suffix.length)}${suffix}`;
+          const app = await forkApp(appClient, repositories, record, title, 'based_on', () => {
+            deps.canWrite?.();
+            return true;
+          });
+          if (!app) return { ok: false, error: 'app-version-aborted' };
+          auditLog.append({ type: 'app_version_created', details: { appId: app.id, sourceAppId: appId } }).catch(() => {});
+          return { ok: true, app };
+        }, false);
+      } catch (cause) {
+        return repositoryFailure(cause, 'make a version of this app');
+      }
+    },
     'apps/rename': async ({ appId, name }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       if (typeof name !== 'string' || !name.trim()) return { ok: false, error: 'name-required' };
       try {
-        const app = await appRegistry.update(appId, { name: name.trim().slice(0, 80) });
+        const existing = typeof appRegistry.get === 'function' ? await appRegistry.get(appId) : null;
+        const preserveReleaseName = existing?.dweb?.local === true
+          && typeof existing.dweb.release_name !== 'string'
+          && typeof existing.name === 'string' && existing.name;
+        const app = await appRegistry.update(appId, {
+          name: name.trim().slice(0, 80),
+          ...(preserveReleaseName ? { dweb: { ...existing.dweb, release_name: existing.name } } : {}),
+        });
         if (!app) return { ok: false, error: 'app-not-found' };
         // why: reload an open tab so its title reflects the rename.
         appTabTracker.reloadTab(appId).catch(() => {});
@@ -612,13 +761,14 @@ export const makeEngineRoutes = (deps) => {
       }
     },
     'apps/open': async ({ appId }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       try {
         const sessionId = typeof getCurrentSessionId === 'function'
           ? await getCurrentSessionId()
           : null;
         await appClient.open({ appId, ...(sessionId ? { sessionId } : {}) });
+        // why: Recent and the New tab tiles order apps by real opens.
+        await Promise.resolve(appRegistry.update(appId, { lastOpenedAt: Date.now() })).catch(() => {});
         return { ok: true };
       } catch (e) {
         return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
@@ -646,7 +796,6 @@ export const makeEngineRoutes = (deps) => {
       catch (e) { return { ok: false, error: /** @type {{message?:string}} */ (e)?.message ?? String(e) }; }
     },
     'apps/repository/status': async ({ appId }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       try {
         const [status, remote, branches] = await Promise.all([
@@ -658,19 +807,16 @@ export const makeEngineRoutes = (deps) => {
       catch (e) { return repositoryFailure(e, 'load Git status'); }
     },
     'apps/repository/history': async ({ appId, depth }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       try { return { ok: true, commits: await repositories.historyApp(appId, { depth, includeSafety: true }) }; }
       catch (e) { return repositoryFailure(e, 'load Git history'); }
     },
     'apps/repository/diff': async ({ appId, from, to }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       try { return { ok: true, diff: await repositories.diffApp(appId, { from: from || 'HEAD', to: to || null }) }; }
       catch (e) { return repositoryFailure(e, 'load this Git diff'); }
     },
     'apps/repository/commit': async ({ appId, message }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
       try {
         const result = await quiesceApp(appId, () => repositories.commitApp(appId, { message: typeof message === 'string' ? message : 'manual edit' }), false);
@@ -679,7 +825,6 @@ export const makeEngineRoutes = (deps) => {
       } catch (e) { return repositoryFailure(e, 'save the Git checkpoint'); }
     },
     'apps/repository/restore': async ({ appId, to }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string' || typeof to !== 'string') return { ok: false, error: 'appId-and-to-required' };
       try {
         const result = await mutateApp(appId, () => repositories.restoreApp(appId, { to }));
@@ -689,13 +834,11 @@ export const makeEngineRoutes = (deps) => {
       } catch (e) { return repositoryFailure(e, 'restore this Git version'); }
     },
     'apps/repository/branch': async ({ appId, name, checkout = true }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string' || typeof name !== 'string') return { ok: false, error: 'appId-and-name-required' };
       try { return { ok: true, result: await (checkout === false ? coordinateApp : mutateApp)(appId, () => repositories.branch({ kind: 'app', id: appId }, { name, checkout: checkout !== false })) }; }
       catch (e) { return repositoryFailure(e, 'create this Git branch'); }
     },
     'apps/repository/checkout': async ({ appId, name }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string' || typeof name !== 'string') return { ok: false, error: 'appId-and-name-required' };
       try {
         const result = await mutateApp(appId, () => repositories.checkout({ kind: 'app', id: appId }, { name }));
@@ -704,7 +847,6 @@ export const makeEngineRoutes = (deps) => {
       } catch (e) { return repositoryFailure(e, 'switch this Git branch'); }
     },
     'apps/repository/link': async ({ appId, url }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof appId !== 'string' || typeof url !== 'string') return { ok: false, error: 'appId-and-url-required' };
       try {
         const remote = await coordinateApp(appId, () => repositories.setRemote({ kind: 'app', id: appId }, { url }));
@@ -741,37 +883,35 @@ export const makeEngineRoutes = (deps) => {
         return { ok: result.ok, result, ...(result.ok ? {} : { error: result.error || 'push rejected (the remote may contain unrelated or newer commits)' }) };
       } catch (e) { return repositoryFailure(e, 'push this Git branch'); }
     },
-    'apps/delete': async ({ appId }) => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
+    'apps/delete': async ({ appId }, /** @type {any} */ _sender = undefined, /** @type {{ unlockedAtEntry?: boolean } | undefined} */ context = undefined) => {
       if (typeof appId !== 'string') return { ok: false, error: 'appId-required' };
+      const unlockedAtEntry = typeof context?.unlockedAtEntry === 'boolean'
+        ? context.unlockedAtEntry : !vault.isLocked();
+      const hasStr = (/** @type {unknown} */ v) => typeof v === 'string' && v.length > 0;
+      const hasList = (/** @type {unknown} */ v) => Array.isArray(v) && v.some(hasStr);
       try {
         const result = await withDwebPublication(() => withAppLifecycle(appId, async () => {
-          // why: Keep the record until all live network copies are revoked.
           const record = await appRegistry.get(appId);
           if (!record) return { ok: false, error: 'app-not-found' };
-          if (DWEB_ENABLED && (record.dweb || record.shared)) {
+          const d = record.dweb;
+          const ownerRelease = DWEB_ENABLED && Boolean(d && (hasList(d.pending_unserve_hashes)
+            || (d.local === true && (hasStr(d.hash) || hasStr(d.uri) || hasStr(d.dwapp_id) || hasStr(d.slug) || hasList(d.published_hashes)))));
+          const ownerShared = DWEB_ENABLED && Boolean(ownerRelease
+            || (d && (hasStr(d.room_hash) || hasStr(d.room_uri) || hasList(d.pending_room_unserve_hashes))));
+          if (ownerShared && !unlockedAtEntry) return { ok: false, error: 'vault-locked' };
+          if (DWEB_ENABLED && (d || record.shared)) {
             try {
-              // why: An absent host cannot still serve in-memory bytes.
               const contexts = await listOffscreenContexts(browser);
               if (contexts.length) {
                 const reply = await browser.runtime.sendMessage({
                   type: 'dweb/base-host/unshare-app', appId, name: record.name,
-                  slug: record.dweb?.slug ?? null,
-                  publisher: record.dweb?.publisher ?? null,
-                  unpublish: record.dweb?.local === true,
-                  hash: record.dweb?.hash ?? null,
+                  slug: d?.slug ?? null, publisher: d?.publisher ?? null,
+                  unpublish: ownerRelease, hash: d?.hash ?? null,
                   hashes: [...new Set([
-                    record.dweb?.hash,
-                    record.dweb?.room_hash,
-                    ...(Array.isArray(record.dweb?.pending_unserve_hashes)
-                      ? record.dweb.pending_unserve_hashes
-                      : []),
-                    ...(Array.isArray(record.dweb?.pending_seed_unserve_hashes)
-                      ? record.dweb.pending_seed_unserve_hashes
-                      : []),
-                    ...(Array.isArray(record.dweb?.pending_room_unserve_hashes)
-                      ? record.dweb.pending_room_unserve_hashes
-                      : []),
+                    d?.hash, d?.room_hash,
+                    ...(Array.isArray(d?.pending_unserve_hashes) ? d.pending_unserve_hashes : []),
+                    ...(Array.isArray(d?.pending_seed_unserve_hashes) ? d.pending_seed_unserve_hashes : []),
+                    ...(Array.isArray(d?.pending_room_unserve_hashes) ? d.pending_room_unserve_hashes : []),
                   ].filter((hash) => typeof hash === 'string' && hash))],
                 });
                 if (!reply?.ok) throw new Error(reply?.error ?? 'app-unshare-failed');
@@ -847,80 +987,33 @@ export const makeEngineRoutes = (deps) => {
     // why: Verify the envelope before any write.
     'import/inspect': async ({ envelope }) => inspectEnvelope(envelope),
 
-    'import/apply': async ({ envelope }) => {
-      let opened;
+    'import/apply': async ({ envelope }) => applyEnvelope(envelope),
+
+    // why key only: Home never sends an envelope. The background reads the
+    // packaged file itself and runs the same checks as an import.
+    'starters/inspect': async ({ key } = {}) => {
+      if (!starterKeys.includes(key)) return { ok: false, error: 'starter-unknown' };
       try {
-        opened = await openEnvelope(envelope);
+        return await inspectEnvelope((await packagedStarter(key)).envelope);
       } catch (e) {
-        if (isArtifactError(e, EnvelopeFormatError)
-            || isArtifactError(e, EnvelopeIntegrityError)
-            || isArtifactError(e, ArtifactTooLargeError)) {
-          // why cast: the error classes arrive via the `any` deps bag, so
-          // instanceof can't narrow `e` for tsc, so read .message off a view.
-          return { ok: false, error: /** @type {{ message?: string }} */ (e).message };
-        }
-        throw e;
+        return envelopeRefusal(e)
+          ?? { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
       }
-      const { kind, name, entry, files, fileKinds, meta } = opened;
-      // why: Apps keep raw bytes, but Notebooks use text files.
-      const textFiles = () => {
-        /** @type {Record<string, string>} */
-        const out = {};
-        const dec = new TextDecoder();
-        for (const [path, bytes] of Object.entries(files)) out[path] = dec.decode(bytes);
-        return out;
-      };
-      let result;
-      if (kind === 'app') {
-        let record;
-        try {
-          record = await appClient.create({
-            name,
-            files,
-            fileKinds,
-            tags: Array.isArray(meta.tags) ? meta.tags : [],
-            entryFile: entry,
-          });
-        } catch (e) {
-          return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
-        }
-        result = { ok: true, kind, id: record.id };
-      } else if (kind === 'notebook') {
-        // why: Refuse before a read-only workspace gets an empty record.
-        try { await assertOpfsWritable(); }
-        catch (error) {
-          return {
-            ok: false,
-            error: /** @type {{ message?: string }} */ (error)?.message ?? String(error),
-          };
-        }
-        const record = await jsRegistry.create({ name });
-        const opfs = opfsHelpers([NOTEBOOK_OPFS_ROOT, record.id]);
-        for (const [path, content] of Object.entries(textFiles())) {
-          await opfs.write(path, content);
-        }
-        result = { ok: true, kind, id: record.id };
-      } else {
-        const record = await vmRegistry.create({ name });
-        // why: Existing local TOFU evidence wins over imported evidence.
-        const image = meta.image;
-        if (typeof image?.url === 'string' && typeof image?.pin?.headSha256 === 'string') {
-          const stored = await browser.storage.local.get(IMAGE_PIN_STORAGE_KEY);
-          const pins = stored?.[IMAGE_PIN_STORAGE_KEY] ?? {};
-          if (!pins[image.url]) {
-            pins[image.url] = {
-              totalBytes: Number.isInteger(image.pin.totalBytes) ? image.pin.totalBytes : null,
-              headSha256: image.pin.headSha256,
-              pinnedAt: Date.now(),
-            };
-            await browser.storage.local.set({ [IMAGE_PIN_STORAGE_KEY]: pins });
-          }
-        }
-        result = { ok: true, kind, id: record.id };
+    },
+    'starters/add': async ({ key } = {}) => {
+      if (!starterKeys.includes(key)) return { ok: false, error: 'starter-unknown' };
+      let envelope;
+      try {
+        // why: a second add returns the app that is there and makes no copy.
+        const existing = (await appRegistry.list())
+          .find((/** @type {{starterKey?:unknown}} */ app) => app.starterKey === key);
+        if (existing) return { ok: true, kind: 'app', id: existing.id, existing: true };
+        ({ envelope } = await packagedStarter(key));
+      } catch (e) {
+        return envelopeRefusal(e)
+          ?? { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
       }
-      auditLog.append({ type: 'artifact_imported', details: { kind, id: result.id, name } }).catch(() => {});
-      pushState();
-      return result;
+      return applyEnvelope(envelope);
     },
   };
 };

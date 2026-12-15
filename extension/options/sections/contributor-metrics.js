@@ -100,7 +100,7 @@ export const ContributorMetricsSection = {
     return m('.contributor-metrics', [
       m('.provider-card.contributor-disclosure', [
         m('h3', 'Optional, content-free contribution'),
-        m('p', 'peerd works fully without Contributor Metrics. Nothing is collected until you press Enable below.'),
+        m('p', 'Peerd works fully without Contributor Metrics. Nothing is collected until you press Enable below.'),
         m('h4', 'Included'),
         m('ul', [
           m('li', 'Requested and resolved code or tool mode, plus reviewed fallback and failure categories.'),
@@ -135,7 +135,7 @@ export const ContributorMetricsSection = {
               onclick: () => ContributorMetricsSection.act(vnode, 'disable'),
             }, ui.busy ? 'Clearing…' : ui.uncertain ? 'Retry disable and clear'
               : 'Disable and clear')
-          : m('button', {
+          : m('button.primary', {
               type: 'button', disabled: ui.busy,
               onclick: () => ContributorMetricsSection.act(vnode, 'enable'),
             }, ui.busy ? 'Enabling…' : ui.uncertain ? 'Retry enable'
@@ -146,7 +146,7 @@ export const ContributorMetricsSection = {
       status?.diagnostic
         ? m('.provider-card', [
             m('h3', 'Read-only local state'),
-            m('p.error', 'This build found a newer or invalid Contributor Metrics record. It has not rewritten or deleted it. Update peerd or disable and clear it deliberately.'),
+            m('p.error', 'This build found a newer or invalid Contributor Metrics record. It has not rewritten or deleted it. Update Peerd or disable and clear it deliberately.'),
             m('code', status.diagnostic),
           ])
         : null,

@@ -27,8 +27,8 @@ export const guardStore = ({ store, found, supported, oldestMigratable }) => {
       return {
         mode: 'read-only',
         versionClass,
-        reason: `profile schema v${String(found)} is newer than this peerd supports (v${supported}); `
-          + 'refusing to mutate — upgrade peerd or restore a compatible backup',
+        reason: `profile schema v${String(found)} is newer than this Peerd supports (v${supported}); `
+          + 'refusing to mutate - upgrade Peerd or restore a compatible backup',
         diagnosticId: `store-${store}-newer-v${String(found)}`,
       };
     case 'unsupported':

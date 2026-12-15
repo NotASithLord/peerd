@@ -35,6 +35,35 @@ describe('createAppRegistry', () => {
       .not.toHaveProperty('syncContentHash');
   });
 
+  test('starterKey is set at create only and no patch adds or changes it', async () => {
+    const reg = createAppRegistry({ storage: createStorageStub() });
+    const builtIn = await reg.create({ name: 'built-in', starterKey: 'csv-lab' } as any);
+    expect(builtIn.starterKey).toBe('csv-lab');
+    for (const starterKey of ['', 'CSV', 'a b', '../csv-lab', 'x'.repeat(65), 7, null]) {
+      expect(await reg.create({ name: 'bad', starterKey } as any)).not.toHaveProperty('starterKey');
+    }
+    expect((await reg.update(builtIn.id, { starterKey: 'wasm-image', favorite: true } as any))?.starterKey)
+      .toBe('csv-lab');
+    const plain = await reg.create({ name: 'plain' });
+    expect(await reg.update(plain.id, { starterKey: 'csv-lab' } as any)).not.toHaveProperty('starterKey');
+  });
+
+  test('lastOpenedAt takes a finite time and an open does not count as an edit', async () => {
+    const reg = createAppRegistry({ storage: createStorageStub() });
+    const rec = await reg.create({ name: 'opened' });
+    const { updatedAt } = rec;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const opened = await reg.update(rec.id, { lastOpenedAt: 1234 } as any);
+    expect(opened).toMatchObject({ lastOpenedAt: 1234, updatedAt });
+    for (const lastOpenedAt of [-1, Number.NaN, Number.POSITIVE_INFINITY, '5', null]) {
+      expect((await reg.update(rec.id, { lastOpenedAt } as any))?.lastOpenedAt).toBe(1234);
+    }
+    expect((await reg.list())[0]).toMatchObject({ lastOpenedAt: 1234 });
+    const renamed = await reg.update(rec.id, { lastOpenedAt: 5000, name: 'renamed' } as any);
+    expect(renamed?.lastOpenedAt).toBe(5000);
+    expect(renamed!.updatedAt).toBeGreaterThan(updatedAt);
+  });
+
   test('a trusted install can reserve its final App id without overwriting another record', async () => {
     const reg = createAppRegistry({ storage: createStorageStub() });
     const id = 'app-12345678-abcd';

@@ -15,6 +15,8 @@ for (const closing of ['Escape', 'Close', 'backdrop']) {
   describe(`sidepanel context inspector focus: ${closing}`, () => {
     it('keeps the menu closed, traps visible summaries and returns to the debug button', async () => {
       const state = structuredClone(INITIAL_STATE);
+      state.hydrated = true;
+      state.vault = { ...state.vault, initialized: true, locked: false };
       const sessionId = `context-focus-${closing}`;
       state.session.sessionId = sessionId;
       state.settings.devMode = true;

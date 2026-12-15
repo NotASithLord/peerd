@@ -49,7 +49,9 @@ const contentKey = (contentAddr) => sha256hex(String(contentAddr));
 export const BASE_TOPIC = 'peerd/base/1';
 const T_ON = `${BASE_TOPIC}/on`;          // PEER_ON_DWAPP — "I'm running dwapp X"
 /** @param {string} id */
-const subMsgTopic = (id) => `dwapp/${id}/msg`;            // a sub-protocol's gossip topic
+const encodeRoomId = (id) => encodeURIComponent(String(id));
+/** @param {string} id */
+const subMsgTopic = (id) => `dwapp/${encodeRoomId(id)}/msg`;            // a sub-protocol's gossip topic
 
 /**
  * @param {{ identity: import('./transport/mesh.js').Identity, mesh: any,
@@ -537,8 +539,9 @@ export const createBaseNetwork = async ({
   /** @param {string} roomId @param {{ meta?: () => any }} [opts] */
   const openRoom = (roomId, { meta: roomMeta = () => ({}) } = {}) => {
     const id = String(roomId);
+    const encodedId = encodeRoomId(id);
     /** @param {string} topic */
-    const ns = (topic) => `dwapp/${id}/${topic}`;
+    const ns = (topic) => `dwapp/${encodedId}/${topic}`;
     const sub = joinSubProtocol(id);   // proto-tagged direct router + T_ON membership announce
     // Per-room presence on a namespaced topic: who's in THIS room, with names
     // (the lobby's global presence is a different, broader set). The anti-flap
@@ -592,15 +595,15 @@ export const createBaseNetwork = async ({
     // (publisher, slug) — so a peer that knows the publisher can resolve it cold
     // (the DHT durability layer the RFC keeps; the content-keyed mirror is the
     // deferred scaling step). Returns { dwapp_id, card }.
-    /** @param {{ slug: string, name: string, description?: string, seq?: number, head: any, icon?: any }} opts */
-    async publishMeta({ slug, name, description = '', seq = now(), head, icon = null }) {
-      const card = await buildMeta({ slug, name, description, seq, head, icon }, identity);
+    /** @param {Omit<Parameters<typeof buildMeta>[0], 'seq'> & {seq?: number}} opts */
+    async publishMeta({ seq = now(), ...fields }) {
+      const card = await buildMeta({ ...fields, seq }, identity);
       // discovery.announce forwards the card to our SUBSCRIBERS — this is what makes
       // peers SEE it, and it's fast (point-to-point sends). The DHT put is the
       // durable cold-lookup copy; awaiting it (with the dialer unwired) is what made
       // share take minutes AND delayed this announce. Background, best-effort.
       const { dwapp_id, propagated } = await discovery.announce(card);
-      dlog('base', `published dwapp meta "${name}" → ${dwapp_id.slice(0, 12)}…`);
+      dlog('base', `published dwapp meta "${fields.name}" → ${dwapp_id.slice(0, 12)}…`);
       node.dht.put(card) // card IS a signed DHT item (records.js shape)
         .then((/** @type {{ stored: number }} */ { stored }) => dlog('base', `DHT put ${dwapp_id.slice(0, 8)}…: stored to ${stored} peer(s)`))
         .catch((/** @type {unknown} */ e) => dlog('base', `DHT put for ${dwapp_id.slice(0, 8)}… failed: ${/** @type {{ message?: string }} */ (e)?.message ?? String(e)}`));
@@ -675,6 +678,26 @@ export const createBaseNetwork = async ({
     announceProvider,
     refreshProviders,
     findProviders,
+    /** @param {Array<{uri:string,publisher?:string|null}>} apps */
+    knownSeederCounts: async (apps) => {
+      const online = new Set([
+        ...node.mesh.peers().map((/** @type {{did:string}} */ peer) => peer.did),
+        ...node.presence.list().map(peer => peer.did),
+      ]);
+      // why: Discover polls often. Use the signed claims that this node holds.
+      const counts = await Promise.allSettled(apps.map(async ({ uri, publisher }) => {
+        const { hash, did } = parsePeerdUri(uri);
+        const maker = did ?? publisher ?? undefined;
+        const key = await contentKey(formatPeerdUri({ did: maker, hash }));
+        const remote = node.dht.cachedProviders(key)
+          .filter((/** @type {string} */ peer) => peer !== identity.did && online.has(peer) && !isBlocked(peer)).length;
+        const local = node.content.isAnnounced(hash)
+          && (!maker || node.content.getManifest(hash)?.publisher === maker);
+        return remote + Number(local);
+      }));
+      // why: One unreadable address must not hide the other counts.
+      return counts.map(result => result.status === 'fulfilled' ? result.value : null);
+    },
     seedApp,
 
     joinSubProtocol,

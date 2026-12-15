@@ -5,6 +5,7 @@ document.documentElement.dataset.peerdBootModule = 'evaluated';
 afterStaticShellPaint(() => {
   startVaultShell({
     portName: 'sidepanel',
+    allowLocked: true,
     appSelector: '.app-shell',
     loadApplication: async () => {
       const app = await import('./sidepanel.js');

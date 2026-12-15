@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { makeOptionsApp } from '../../extension/options/components/options-app-core.js';
+import { TransferSection } from '../../extension/options/sections/transfer.js';
 import m from '../../extension/vendor/mithril/mithril.js';
 
-test('actual Settings shell isolates keyed transfer instances across starter query changes', () => {
+test('Settings ignores old starter links and shows Backup & restore', () => {
   const originalParam = m.route.param;
   try {
     for (const starter of [undefined, 'csv-lab', 'wasm-image', undefined]) {
@@ -11,10 +12,10 @@ test('actual Settings shell isolates keyed transfer instances across starter que
         state: {vault:{initialized:true,locked:false}}, section:'transfer', send:async () => ({ok:true}),
       }, state:{} });
       const page = (shell.children as any[])[1].children[0];
-      expect(page.children.every((child: any) => child.key == null)).toBe(true);
-      const transfer = page.children[2].children[0];
-      expect(transfer.key).toBe(starter ?? 'transfer');
-      expect(transfer.attrs.starter).toBe(starter);
+      expect(page.children.every((child: any) => child?.key == null)).toBe(true);
+      const transfer = page.children.at(-1);
+      expect(transfer.tag).toBe(TransferSection);
+      expect(transfer.attrs.starter).toBeUndefined();
     }
   } finally { m.route.param = originalParam; }
 });

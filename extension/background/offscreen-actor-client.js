@@ -2111,7 +2111,7 @@ export const makeOffscreenActorClient = ({
         origins: [origin],
         summary: intent.op === 'push'
           ? `Allow this one Pod job to push code and commit history to ${target}?`
-          : `Allow this one Pod job to ${intent.op} ${target} through peerd's audited Git transport?`,
+          : `Allow this one Pod job to ${intent.op} ${target} through Peerd's audited Git transport?`,
       }, entry.grant.relaySignal), HOST_EFFECT_OUTCOME.confirmation));
       const answer = exactAuthorityValue(result);
       if (runIsLive(entry.grant) && [true, 'yes_once', 'yes_session'].includes(answer)) {

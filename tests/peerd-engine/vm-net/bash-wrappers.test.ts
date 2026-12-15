@@ -166,7 +166,7 @@ d('bash wrappers — stubs + framing', () => {
     c.on('close', () => resolve({ out, err }));
   });
 
-  test('ssh stub prints a peerd error and exits 1', async () => {
+  test('ssh stub prints a Peerd error and exits 1', async () => {
     const { out, err } = await runBare('ssh user@host');
     expect(err).toContain("peerd: 'ssh' is not available");
     expect(out).toContain('__EXIT:1');

@@ -58,7 +58,7 @@ const EVENT_META = {
   // whenever peerd actually waited before acting, which is the only evidence a
   // user has that a slow turn was politeness rather than a hang.
   origin_paced:               { label: 'waited for site limits', level: 'info' },
-  origin_pacing_learned:      { label: 'site asked peerd to slow down', level: 'info' },
+  origin_pacing_learned:      { label: 'site asked Peerd to slow down', level: 'info' },
   origin_pacing_forgotten:    { label: 'site pacing forgotten', level: 'warn' },
   actor_origin_stop:          { label: 'web helper stopped',     level: 'warn' },
   browser_child_navigation_blocked:

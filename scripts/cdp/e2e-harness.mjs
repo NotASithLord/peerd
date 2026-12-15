@@ -237,11 +237,8 @@ export const NARROW_PANEL_METRICS = Object.freeze({ width: 310, height: 900, dev
 const STABLE_STYLE_ID = 'e2e-visual-stable';
 
 // why: reduced motion preserves the visible state of filled animations.
-// Hide the caret and random canvas. Fix the random send color for comparison.
-export const VISUAL_STABLE_CSS =
-  '*{caret-color:transparent!important}'
-  + '.input-bar .composer-slot{--send-accent:var(--cyan)!important}'
-  + 'canvas.code-stream{display:none!important}';
+// Hide the caret.
+export const VISUAL_STABLE_CSS = '*{caret-color:transparent!important}';
 
 const stableStyleSource = `(() => {
   const install = () => {

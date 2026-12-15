@@ -171,7 +171,7 @@ export const INITIAL_STATE = Object.freeze({
   // why assume complete here: only a real SW push (which carries the
   // persisted latch) may open the gate — never a first paint, so
   // existing installs can't flash the onboarding screen on load.
-  profile: { id: 'default', peerName: 'peerd', onboardingComplete: true },
+  profile: { id: 'default', peerName: 'Peerd', onboardingComplete: true },
   settings: { reasoningEnabled: true, spendLimitUsd: 0, pricingOverrides: {} },
   pendingConfirm: null,
   // Cost/usage telemetry (feature 06). `cost.turn` is the live tally for
@@ -233,24 +233,68 @@ export const INITIAL_STATE = Object.freeze({
   goalRuns: Object.freeze({}),
 });
 
-/** Drop live worker projections while preserving durable display posture. */
-export const resetChatAfterRuntimeLoss = (/** @type {ChatState} */ state) => ({
-  ...state,
-  projection: null,
-  hydrated: false,
-  vault: { ...state.vault, locked: true, unlockedAt: 0 },
+/** @param {ChatState} state */
+const clearedPrivateFields = (state) => ({
+  session: INITIAL_STATE.session,
+  profile: INITIAL_STATE.profile,
   providers: { ...state.providers, hasKey: false },
+  composer: {
+    provider: '', model: '', keyless: false, credentialReady: false,
+    localReady: false, canSend: false, reason: 'vault-locked',
+  },
+  cost: INITIAL_STATE.cost,
   lastError: null,
   pendingConfirm: null,
   rateLimit: null,
+  pacing: null,
   streaming: false,
   notices: INITIAL_STATE.notices,
+  agentTab: null,
+  agentTabEvents: INITIAL_STATE.agentTabEvents,
+  confirmEvents: INITIAL_STATE.confirmEvents,
+  composerPrefill: null,
+  vmStreams: INITIAL_STATE.vmStreams,
+  scriptOps: INITIAL_STATE.scriptOps,
   goalRuns: INITIAL_STATE.goalRuns,
   actors: INITIAL_STATE.actors,
   actorProjectionEpoch: INITIAL_STATE.actorProjectionEpoch,
   actorProjectionRevision: INITIAL_STATE.actorProjectionRevision,
   spawned: INITIAL_STATE.spawned,
   asyncTasks: INITIAL_STATE.asyncTasks,
+});
+
+/**
+ * Clear private session projections on the first lock signal.
+ * @param {ChatState} state
+ * @param {Record<string, unknown>} [signal]
+ * @returns {ChatState}
+ */
+export const clearPrivateStateOnLock = (state, signal = {}) => {
+  /** @type {'pending' | 'unconfirmed' | 'restart-required' | undefined} */
+  const lockCleanup = signal.lockCleanup === 'pending'
+    || signal.lockCleanup === 'unconfirmed'
+    || signal.lockCleanup === 'restart-required'
+    ? signal.lockCleanup : undefined;
+  return {
+    ...state,
+    vault: {
+      ...state.vault,
+      locked: true,
+      unlockedAt: 0,
+      ...(typeof signal.initialized === 'boolean' ? { initialized: signal.initialized } : {}),
+      lockCleanup,
+    },
+    ...clearedPrivateFields(state),
+  };
+};
+
+/** Drop live worker projections while preserving durable display posture. */
+export const resetChatAfterRuntimeLoss = (/** @type {ChatState} */ state) => ({
+  ...state,
+  projection: null,
+  hydrated: false,
+  vault: { ...state.vault, locked: true, unlockedAt: 0 },
+  ...clearedPrivateFields(state),
 });
 
 // One quiet sentence per confirm settle (§4e - the four undrawn states). The
@@ -260,7 +304,7 @@ export const resetChatAfterRuntimeLoss = (/** @type {ChatState} */ state) => ({
  *  @returns {string|null} */
 const confirmSettleText = ({ cause, answer, via }) => {
   if (cause === 'timeout') return 'Not approved - no answer in two minutes.';
-  if (cause === 'unreachable') return 'Not approved - peerd wasn’t open to ask.';
+  if (cause === 'unreachable') return 'Not approved - Peerd wasn’t open to ask.';
   if (cause === 'stop' || cause === 'abort') return 'Not approved - you stopped the turn.';
   if (cause === 'answer') {
     const verdict = answer === 'no' ? 'Not approved'
@@ -1004,6 +1048,18 @@ export const reduceChat = (state, msg) => {
         : acceptsActorEpoch
           ? Math.max(state.actorProjectionRevision, incomingActorRevision ?? 0)
           : state.actorProjectionRevision;
+      const lockedSnapshot = msg.state?.vault?.locked === true
+        || msg.state?.vault?.initialized === false;
+      if (lockedSnapshot) {
+        return {
+          ...state,
+          ...msg.state,
+          hydrated: true,
+          ...clearedPrivateFields(state),
+          providers: msg.state?.providers ?? { ...state.providers, hasKey: false },
+          composer: msg.state?.composer ?? clearedPrivateFields(state).composer,
+        };
+      }
       const next = { ...state, ...msg.state, hydrated: true, ...pruneProjections, notices,
         actorProjectionEpoch,
         actorProjectionRevision,

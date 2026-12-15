@@ -252,12 +252,12 @@ export const FIRST_TAB_STATES = [
         rec.check('Home sends the turn', sent?.ok === true, JSON.stringify(sent));
         const working = await waitFor(async () => {
           const face = await tabFace(home);
-          return face?.title === 'peerd is working…' && iconSvg(face).includes('stroke="#00b7eb"') ? face : null;
+          return face?.title === 'Peerd is working…' && iconSvg(face).includes('stroke-dasharray=') ? face : null;
         }, { budgetMs: 15_000, pollMs: 80 });
-        rec.check('while peerd works, the tab shows the ring and says so', !!working,
+        rec.check('while Peerd works, the tab shows the ring and says so', !!working,
           JSON.stringify(working ?? await tabFace(home)));
         releasePresence();
-        const replied = (face) => face?.title === 'peerd has a reply' && iconSvg(face).includes('class="d"');
+        const replied = (face) => face?.title === 'Peerd has a reply' && iconSvg(face).includes('class="d"');
         const reply = await waitFor(async () => {
           const faces = [await tabFace(home), await tabFace(other)];
           return faces.every(replied) ? faces : null;
@@ -316,7 +316,7 @@ export const FIRST_TAB_STATES = [
               strip.append(img);
             }
             const caption = document.createElement('figcaption');
-            caption.textContent = presenceTitle(presence, 'peerd - home');
+            caption.textContent = presenceTitle(presence, 'Peerd');
             cell.append(strip, caption);
             host.append(cell);
             return presenceIcon(presence);
@@ -370,9 +370,9 @@ export const FIRST_TAB_STATES = [
           } : null;
         })()`), { budgetMs: 10_000, pollMs: 80 });
         rec.check('after the last setup step, Home offers the first tab in plain words',
-          offer?.name === 'Keep peerd as the first tab?'
+          offer?.name === 'Keep Peerd as the first tab?'
             && JSON.stringify(offer.text) === JSON.stringify([
-              'It stays at the start of your tabs in every window, so peerd is one click away.',
+              'It stays at the start of your tabs in every window, so Peerd is one click away.',
               'You can turn this on later in Settings.',
             ])
             && JSON.stringify(offer.buttons) === JSON.stringify(['Keep it', 'Not now']), JSON.stringify(offer));
@@ -403,7 +403,7 @@ export const FIRST_TAB_STATES = [
         }, { budgetMs: 10_000, pollMs: 100 });
         rec.check('"Keep it" pins this Home tab at the start, with no second Home tab in this window',
           JSON.stringify(kept?.homes) === JSON.stringify([{ id: thisTab, index: 0, pinned: true }]), JSON.stringify(kept));
-        rec.check('the result shows here: the hint says where peerd lives', kept?.hint === true, JSON.stringify(kept));
+        rec.check('the result shows here: the hint says where Peerd lives', kept?.hint === true, JSON.stringify(kept));
         const state = await rpc(page, { type: 'state/get' });
         rec.check('"Keep it" saves the answer and turns the setting on',
           state?.state?.settings?.firstTabEnabled === true && state.state.settings.firstTabOffered === true,
@@ -451,7 +451,7 @@ export const FIRST_TAB_STATES = [
           return host.querySelector('p.error')?.textContent ?? null;
         })()`, true);
         rec.check('a refused "Keep it" says what failed, then what to do',
-          shown === 'peerd could not turn this on. Try again, or turn it on in Settings.', String(shown));
+          shown === 'Peerd could not turn this on. Try again, or turn it on in Settings.', String(shown));
         await rec.visualPage('home-first-tab-offer-error', page);
       } finally { try { page.close(); } catch { /* */ } }
     },
@@ -495,7 +495,7 @@ export const FIRST_TAB_STATES = [
         await page.send('Page.bringToFront');
         const shown = await waitFor(() => hint(page), { budgetMs: 15_000, pollMs: 80 });
         rec.check('pinned while open, the tab shows the hint once it is back in view, in plain words',
-          shown?.name === 'peerd lives here.' && shown.text === 'Click P anytime to ask peerd or open your apps.'
+          shown?.name === 'Peerd lives here.' && shown.text === 'Click P anytime to ask Peerd or open your apps.'
             && shown.button === 'Got it', JSON.stringify(shown));
         await sleep(800);
         const placed = await inView(page, '.first-tab-hint');
@@ -584,8 +584,8 @@ export const FIRST_TAB_STATES = [
           return section && section.parentElement.firstElementChild === section
             ? document.getElementById(section.getAttribute('aria-labelledby'))?.textContent ?? null : null;
         })()`), { budgetMs: 10_000, pollMs: 80 });
-        rec.check('once peerd can answer, the panel offers the first tab at the top of the chat',
-          offer === 'Keep peerd as the first tab?', String(offer));
+        rec.check('once Peerd can answer, the panel offers the first tab at the top of the chat',
+          offer === 'Keep Peerd as the first tab?', String(offer));
         await evalIn(ctx.page, `document.querySelector('.first-tab-offer .first-tab-later')?.focus()`);
         const before = await evalIn(ctx.page, 'document.activeElement?.textContent ?? null');
         await enter('keyDown');
@@ -661,7 +661,7 @@ export const FIRST_TAB_STATES = [
           return { line: host.querySelector('.first-tab-kept')?.textContent ?? null, sent };
         })()`, true);
         rec.check('after "Keep it" the panel says what changed in one line',
-          kept?.line === 'peerd is now the first tab in every window.'
+          kept?.line === 'Peerd is now the first tab in every window.'
             && kept.sent?.[0]?.patch?.firstTabEnabled === true, JSON.stringify(kept));
         await rec.visual('sidepanel-first-tab-kept');
         const voice = await evalIn(ctx.page, `(() => {

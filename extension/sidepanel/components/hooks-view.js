@@ -169,7 +169,7 @@ export const HooksView = {
         m('p.muted', { style: 'font-size:11px; margin:0;' },
           'Markdown with frontmatter (id, event, match, an optional declarative '
           + 'rule block) — the .peerd/hooks/*.md format. Compile errors surface here.'),
-        m('button', { type: 'submit', disabled: ui.busy || !ui.addText.trim() },
+        m('button.primary', { type: 'submit', disabled: ui.busy || !ui.addText.trim() },
           ui.busy ? 'Saving…' : 'Save hook'),
       ]) : null,
 

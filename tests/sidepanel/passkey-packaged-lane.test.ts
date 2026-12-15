@@ -77,6 +77,7 @@ const validReport = () => ({
       controllerRecovery: { completionCalls: 2 },
       recycledUi: { stage: 'app-ready', appShell: true, failure: false },
     },
+    unlock: { secretRestored: true, message: { completionCalls: 3 } },
     lockTeardown: {
       offscreenContexts: [],
       state: {
@@ -143,6 +144,8 @@ describe('packaged first-install passkey lane', () => {
       /authoritative worker stop/);
     rejects((report) => { report.observations.coldRecycle.controllerRecovery.completionCalls = 3; },
       /cold recycle continuity/);
+    rejects((report) => { report.observations.unlock.secretRestored = false; }, /passkey unlock/);
+    rejects((report) => { report.observations.unlock.message.completionCalls = 2; }, /passkey unlock/);
     rejects((report) => { report.observations.lockTeardown.offscreenContexts.push({}); },
       /physical vault-lock teardown/);
     rejects((report) => { report.observations.lockTeardown.state.vault.locked = false; },
