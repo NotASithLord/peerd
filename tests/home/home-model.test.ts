@@ -287,3 +287,220 @@ test('locked Home hides chat title on first vault/state signal before full snaps
   const dialog = api.getRemoveDialog();
   expect(dialog?.attrs?.['aria-label']).toBe('Unlock to remove');
 });
+
+test('B03: home.js renders only PeerNetworkStep on Discover with declined network, shows visible Finish setup on Start, and keeps Manage tail', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const { INITIAL_STATE } = await import('../../extension/sidepanel/chat-reducer.js');
+  const {
+    availableView, hashForRoute, homeView, manageIdFromRoute, networkChoicePage,
+    pageRegionLabel, postSetupRoute, restoreView, routeFromHash, setupGateVisible,
+  } = await import('../../extension/home/home-model.js');
+  const { firstTabHintVisible, firstTabOfferVisible, setupPending } = await import('../../extension/home/first-tab.js');
+
+  const homeSrc = readFileSync(new URL('../../extension/home/home.js', import.meta.url), 'utf8');
+  const contentStart = homeSrc.indexOf('const openSetup = async () => {');
+  const homeAppEnd = homeSrc.indexOf('// A deep-link to an ALREADY-open home tab');
+  expect(contentStart).toBeGreaterThan(-1);
+  expect(homeAppEnd).toBeGreaterThan(contentStart);
+  const renderSrc = homeSrc.slice(contentStart, homeAppEnd);
+
+  const mStub: any = (tag: any, attrsOrKids?: any, maybeKids?: any) => {
+    const hasAttrs = attrsOrKids && typeof attrsOrKids === 'object' && !Array.isArray(attrsOrKids) && !attrsOrKids.__vnode;
+    return {
+      __vnode: true,
+      tag,
+      attrs: hasAttrs ? attrsOrKids : {},
+      kids: hasAttrs ? maybeKids : attrsOrKids,
+    };
+  };
+  mStub.redraw = () => {};
+
+  const walk = (node: any, pred: (v: any) => boolean): any => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const item of node) { const hit = walk(item, pred); if (hit) return hit; }
+      return null;
+    }
+    if (node.__vnode && pred(node)) return node;
+    return walk(node.kids, pred);
+  };
+
+  const makeHarness = ({ view, tail = '', explicit = true, state }: any) => {
+    const opened: string[] = [];
+    const pushed: string[] = [];
+    const ctx: any = runInNewContext(
+      `let currentState = initialState;
+       let booted = true;
+       let sawSetup = false;
+       let offerAnswered = false;
+       let hintSeen = true;
+       let activeView = initialView;
+       let routeTail = initialTail;
+       let explicitRoute = initialExplicit;
+       let manageId = manageIdFromRoute(activeView, routeTail);
+       let titleDetail = null;
+       let discoverOpenKey = null;
+       let discoverHandoff = null;
+       let homeUnlockPromptScope = null;
+       let landingView = null;
+       let sidePanelOpen = false;
+       let chatListCollapsed = false;
+       let evalLoadState = 'idle';
+       let appsFailed = false;
+       let discoverFailed = false;
+       let onboardingFailed = false;
+       let networkStepFailed = false;
+       let homeTab = null;
+       const syncHash = ({ push = false } = {}) => { if (push) pushed.push(hashForRoute(activeView, routeTail)); };
+       const setView = (v, t = '', opts = {}) => {
+         activeView = v; routeTail = t; explicitRoute = opts.explicit ?? true;
+         manageId = manageIdFromRoute(v, t); syncHash(opts);
+       };
+       ${renderSrc}
+       ({
+         render: () => HomeApp.view(),
+         setState: (next) => { currentState = next; },
+         getRoute: () => ({ activeView, routeTail, explicitRoute, manageId }),
+       });`,
+      {
+        initialState: state,
+        initialView: view,
+        initialTail: tail,
+        initialExplicit: explicit,
+        m: mStub,
+        DWEB_ENABLED: true,
+        inBrowser: true,
+        availableView,
+        hashForRoute,
+        homeView,
+        manageIdFromRoute,
+        networkChoicePage,
+        pageRegionLabel,
+        postSetupRoute,
+        restoreView,
+        routeFromHash,
+        setupGateVisible,
+        setupPending,
+        firstTabHintVisible,
+        firstTabOfferVisible,
+        navItems: () => [
+          { id: 'library', label: 'Library' },
+          { id: 'discover', label: 'Discover' },
+        ],
+        groupedNavItems: (items: any[]) => [{ id: 'main', label: 'Main', items }],
+        statePort: { failed: false, retry: () => {} },
+        gate: () => mStub('.options-gate', 'Loading'),
+        StateRuntimeFailure: 'StateRuntimeFailure',
+        OnboardingGate: 'OnboardingGate',
+        PeerNetworkStep: 'PeerNetworkStep',
+        StartSection: 'StartSection',
+        LibrarySection: 'LibrarySection',
+        DiscoverSection: 'DiscoverSection',
+        ContactsSection: 'ContactsSection',
+        NetworkSection: 'NetworkSection',
+        ActorsSection: 'ActorsSection',
+        EvalSection: null,
+        ChatListPanel: 'ChatListPanel',
+        ChatView: 'ChatView',
+        VaultGate: 'VaultGate',
+        FirstTabHint: 'FirstTabHint',
+        FirstTabOffer: 'FirstTabOffer',
+        NoticeBar: 'NoticeBar',
+        ActorIsolationBanner: 'ActorIsolationBanner',
+        ConfirmModal: 'ConfirmModal',
+        NotificationsBell: 'NotificationsBell',
+        ActorsNavCount: 'ActorsNavCount',
+        sidePanelApi: () => null,
+        peerNotifications: { list: () => [] },
+        notifBanner: () => null,
+        send: async () => ({ ok: true }),
+        uiActions: {},
+        settleUiEffect: () => {},
+        settleSessionEffect: () => {},
+        toggleChatList: () => {},
+        popToSide: () => {},
+        bringChatHome: () => {},
+        openHomeUnlockPrompt: () => {},
+        browser: {
+          tabs: {
+            query: async () => [],
+            create: async ({ url }: { url: string }) => { opened.push(url); },
+            update: async () => ({}),
+          },
+          windows: { update: async () => ({}) },
+        },
+        openOptions: () => {},
+        navigateHome: () => {},
+        focusActiveContent: () => {},
+        showTitle: () => {},
+        loadApps: () => {},
+        loadDiscover: () => {},
+        loadOnboarding: () => {},
+        loadNetworkStep: () => {},
+        loadEvalSection: () => {},
+        reconcileState: () => {},
+        reportActorCount: () => {},
+        openActorSession: () => {},
+        wordmark: () => null,
+        icon: () => null,
+        onRoute: () => {},
+        dismissHint: () => {},
+        answerOffer: () => {},
+        pinThisTab: () => {},
+        settleContentFocus: () => {},
+        location: { origin: 'chrome-extension://test', pathname: '/home/home.html', search: '?shell=browser', hash: `#${view}${tail ? `/${tail}` : ''}` },
+        history: { pushState: (_s: any, _t: any, url: string) => { pushed.push(url); } },
+        pushed,
+      },
+    );
+    return { ...ctx, opened, pushed };
+  };
+
+  const pendingDeclinedState = {
+    ...INITIAL_STATE,
+    hydrated: true,
+    vault: { initialized: true, locked: false, unlockedAt: 10, prfEnrolled: false, hasRecovery: true },
+    profile: { onboardingComplete: false, peerName: 'Peerd' },
+    settings: { ...INITIAL_STATE.settings, dwebChoiceMade: true, dwebEnabled: false },
+  };
+
+  // 1) Discover with declined network while setup is still pending: must render ONLY PeerNetworkStep, NOT OnboardingGate.
+  const disc = makeHarness({ view: 'discover', tail: '', explicit: true, state: pendingDeclinedState });
+  const discTree = disc.render();
+  expect(walk(discTree, (v) => v.tag === '.options-gate')).toBeNull();
+  expect(walk(discTree, (v) => v.tag === 'OnboardingGate')).toBeNull();
+  expect(walk(discTree, (v) => v.tag === 'PeerNetworkStep')).not.toBeNull();
+
+  // 2) Start after vault creation: stays on Start AND exposes a visible Finish setup control that enters setup.
+  const start = makeHarness({ view: 'start', tail: '', explicit: true, state: pendingDeclinedState });
+  const startTree = start.render();
+  expect(walk(startTree, (v) => v.tag === '.options-gate')).toBeNull();
+  expect(walk(startTree, (v) => v.tag === 'StartSection')).not.toBeNull();
+  const finishBtn = walk(startTree, (v) => v.attrs?.['data-home-action'] === 'finish-setup');
+  expect(finishBtn).not.toBeNull();
+  finishBtn.attrs.onclick();
+  const afterClickTree = start.render();
+  expect(walk(afterClickTree, (v) => v.tag === '.options-gate')).not.toBeNull();
+  expect(walk(afterClickTree, (v) => v.tag === 'OnboardingGate')).not.toBeNull();
+
+  // 3) #library/manage/app-42 keeps its Manage route while setup is pending and after setup finishes.
+  const manage = makeHarness({ view: 'library', tail: 'manage/app-42', explicit: true, state: pendingDeclinedState });
+  const manageBefore = manage.render();
+  expect(walk(manageBefore, (v) => v.tag === '.options-gate')).toBeNull();
+  const libBefore = walk(manageBefore, (v) => v.tag === 'LibrarySection');
+  expect(libBefore?.attrs?.manageId).toBe('app-42');
+  const manageFinishBtn = walk(manageBefore, (v) => v.attrs?.['data-home-action'] === 'finish-setup');
+  expect(manageFinishBtn).not.toBeNull();
+  await manageFinishBtn.attrs.onclick();
+  expect(manage.opened).toEqual(['chrome-extension://test/home/home.html?shell=browser#setup']);
+  expect(manage.getRoute().manageId).toBe('app-42');
+  manage.setState({
+    ...pendingDeclinedState,
+    profile: { onboardingComplete: true, peerName: 'Peerd' },
+    settings: { ...pendingDeclinedState.settings, dwebEnabled: true },
+  });
+  const manageAfter = manage.render();
+  expect(walk(manageAfter, (v) => v.tag === 'LibrarySection')?.attrs?.manageId).toBe('app-42');
+  expect(walk(manageAfter, (v) => v.attrs?.['data-home-action'] === 'finish-setup')).toBeNull();
+});

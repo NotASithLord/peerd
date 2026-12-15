@@ -29,6 +29,7 @@ import {
 import { packTransportBundle } from './content/bundle.js';
 import { chunkBytes, sha256hex as sha256ChunkHex } from './content/chunk.js';
 import { createRoutedContentChannel } from './content/routed.js';
+import { createChannelClient } from './content/transfer.js';
 import { RETRIEVAL_CONCURRENCY } from './transport/retrieval-protocol.js';
 import { swarmFetch } from './content/swarm.js';
 import { formatPeerdUri, parsePeerdUri } from './content/uri.js';
@@ -71,17 +72,116 @@ export const createBaseNetwork = async ({
     throw new Error('unsupported discovery dissemination profile');
   }
   dlog('base', `assembling base network for ${(identity.did || '').slice(-8)} on lobby "${BASE_TOPIC}"`);
-  const node = await createPeerNode({ identity, mesh, meta, dial, audit, now });
+  /** @type {((key: string) => Promise<void> | void) | null} */
+  let onBeforeGetProviders = null;
+  const node = await createPeerNode({ identity, mesh, meta, dial, audit, now, beforeGetProviders: (key) => onBeforeGetProviders?.(key) });
   let closed = false;
+  let started = false;
   /** @type {ReturnType<typeof setInterval> | null} */
   let maintenanceTimer = null;
   /** @type {Map<string, number>} */
   const providerRenewals = new Map();
+  /** @type {Set<string>} */
+  const needsPeerAnnounce = new Set();
+  /** @type {Map<string, string>} */
+  const announcedKeyToHash = new Map();
+  /** @type {Map<string, string>} */
+  const hashToAnnouncedKey = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const localRenewals = new Map();
+  /** @type {Map<string, number>} */
+  const lastClaimTs = new Map();
+  /** @param {string} key */
+  const nextClaimTs = (key) => {
+    const prev = lastClaimTs.get(key) ?? -1;
+    const next = Math.max(now(), prev + 1);
+    lastClaimTs.set(key, next);
+    return next;
+  };
   let renewingProviders = false;
   /** @type {Set<AbortController>} */
   const operations = new Set();
   /** @type {Map<string, Set<AbortController>>} */
   const providerAttempts = new Map();
+  /** @type {Map<string, Promise<boolean>>} */
+  const providerChecks = new Map();
+  let peerSetEpoch = 0;
+  /** @type {Set<string>} */
+  const refreshedThisEpoch = new Set();
+  const onPeerChange = () => {
+    peerSetEpoch += 1;
+    refreshedThisEpoch.clear();
+  };
+  const offMeshPeer = node.mesh.onPeer?.(() => {
+    onPeerChange();
+    if (!closed && started) {
+      for (const hash of needsPeerAnnounce) providerRenewals.set(hash, 0);
+      refreshProviders().catch(() => {});
+    }
+  }) ?? (() => {});
+  const offMeshGone = node.mesh.onPeerGone?.(onPeerChange) ?? (() => {});
+  const offPresJoin = node.presence.onJoin?.(onPeerChange) ?? (() => {});
+  const offPresLeave = node.presence.onLeave?.(onPeerChange) ?? (() => {});
+  /**
+   * Renew a live local provider claim before answering GET_PROVIDERS when a
+   * started maker's lease is due or expired (for example after clock jump or
+   * publishing before linking), without blocking on remote DHT RPCs.
+   * @param {string} key
+   */
+  const ensureLocalProvider = (key) => {
+    if (closed || !started) return;
+    const hash = announcedKeyToHash.get(key);
+    if (!hash || !node.content.isAnnounced(hash)) return;
+    const due = providerRenewals.get(hash) ?? 0;
+    const hasOwnClaim = node.dht.cachedProviders(key)?.includes(identity.did) ?? false;
+    if (hasOwnClaim && now() < due) return;
+    const existing = localRenewals.get(key);
+    if (existing) return existing;
+    const pending = (async () => {
+      const entry = await signProvider({ key, ts: nextClaimTs(key) }, identity);
+      if (closed || !node.content.isAnnounced(hash)) return;
+      await node.dht.recordLocalProvider?.(entry);
+      if (closed || !node.content.isAnnounced(hash)) return;
+      providerRenewals.set(hash, now() + PROVIDER_TTL_MS / 2);
+    })().catch(() => {}).finally(() => { localRenewals.delete(key); });
+    localRenewals.set(key, pending);
+    return pending;
+  };
+  onBeforeGetProviders = ensureLocalProvider;
+  /**
+   * Verify a claimed remote provider is currently serving the exact release
+   * before counting its claim (for example after an unshare while connected).
+   * @param {string} peerDid
+   * @param {string} hash
+   * @param {string | undefined} maker
+   * @param {AbortSignal} signal
+   * @returns {Promise<'serving' | 'absent' | 'unknown'>}
+   */
+  const checkRemoteService = async (peerDid, hash, maker, signal) => {
+    if (closed) return 'unknown';
+    if (isBlocked(peerDid)) return 'absent';
+    const channel = node.mesh.contentChannel(peerDid)
+      ?? (dial?.retrieval ? createRoutedContentChannel({
+        isAllowed: () => !closed && !isBlocked(peerDid),
+        read: (kind, h, sig, onPart) => dial.retrieval.read(peerDid, { kind, hash: h }, sig, onPart),
+      }) : null);
+    if (!channel) return 'unknown';
+    const client = createChannelClient(channel, 2_500);
+    try {
+      const resp = await client.manifest(hash, signal);
+      if (resp.t === 'NOMANIFEST') return 'absent';
+      if (resp.t !== 'MANIFEST' || !resp.manifest) return 'unknown';
+      if (await manifestHash(resp.manifest) !== hash) return 'absent';
+      if (maker && resp.manifest.publisher !== maker) return 'absent';
+      assertBundleWithinLimits(resp.manifest);
+      if (!(await verifyManifest(resp.manifest)).ok) return 'absent';
+      return 'serving';
+    } catch {
+      return 'unknown';
+    } finally {
+      client.close();
+    }
+  };
   // The injected dialer must honor cancellation by closing pending transports.
   // Production propagates it through the room dial and HELLO admission fence.
   /** @template T @param {(signal: AbortSignal) => Promise<T>} run @param {string} [hash] @param {AbortSignal} [parentSignal] */
@@ -114,6 +214,19 @@ export const createBaseNetwork = async ({
   const revokeProvider = (hash) => {
     for (const ac of providerAttempts.get(hash) ?? []) ac.abort();
     providerRenewals.delete(hash);
+    needsPeerAnnounce.delete(hash);
+    const trackedKey = hashToAnnouncedKey.get(hash);
+    if (trackedKey) {
+      hashToAnnouncedKey.delete(hash);
+      announcedKeyToHash.delete(trackedKey);
+      node.dht.forgetProvider?.(trackedKey, identity.did);
+    }
+    const manifest = node.content.getManifest(hash);
+    if (manifest?.publisher) {
+      contentKey(formatPeerdUri({ did: manifest.publisher, hash }))
+        .then((key) => node.dht.forgetProvider?.(key, identity.did))
+        .catch(() => {});
+    }
     return node.content.unannounce(hash);
   };
 
@@ -208,16 +321,25 @@ export const createBaseNetwork = async ({
     const { hash } = parsePeerdUri(contentAddr);
     const key = await contentKey(contentAddr);
     if (closed || !node.content.isAnnounced(hash)) return { key, stored: 0 };
+    announcedKeyToHash.set(key, hash);
+    hashToAnnouncedKey.set(hash, key);
     try {
       const result = await withNetworkBudget(async (signal) => {
-        const entry = await signProvider({ key, ts: now() }, identity);
+        const entry = await signProvider({ key, ts: nextClaimTs(key) }, identity);
         signal.throwIfAborted();
         return node.dht.announceProvider(key, entry, { signal });
       }, hash);
-      if (!closed && node.content.isAnnounced(hash)) providerRenewals.set(hash, now() + (result.stored ? PROVIDER_TTL_MS / 2 : 30_000));
+      if (!closed && node.content.isAnnounced(hash)) {
+        if (result.stored) needsPeerAnnounce.delete(hash);
+        else needsPeerAnnounce.add(hash);
+        providerRenewals.set(hash, now() + (result.stored ? PROVIDER_TTL_MS / 2 : 30_000));
+      }
       return result;
     } catch (e) {
-      if (!closed && node.content.isAnnounced(hash)) providerRenewals.set(hash, now() + 30_000);
+      if (!closed && node.content.isAnnounced(hash)) {
+        needsPeerAnnounce.add(hash);
+        providerRenewals.set(hash, now() + 30_000);
+      }
       dlog('base', `announceProvider ${key.slice(0, 8)} failed: ${/** @type {{ message?: string }} */ (e)?.message ?? String(e)}`);
       return { key, stored: 0 };
     }
@@ -276,9 +398,14 @@ export const createBaseNetwork = async ({
     }
     node.content.publish({ manifest, hash, chunks });
     const uri = formatPeerdUri({ did: identity.did, hash });
+    const key = await contentKey(uri);
+    if (!closed && node.content.isAnnounced(hash)) {
+      announcedKeyToHash.set(key, hash);
+      hashToAnnouncedKey.set(hash, key);
+    }
     // why NOT awaited: we already serve the bytes (content.publish), so the DHT
     // provider record is pure durability for cold lookups. With the per-hop dialer
-    // unwired, that lookup can stall on unreachable contacts — awaiting it made
+    // unwired, that lookup can stall on unreachable contacts - awaiting it made
     // share take MINUTES and delayed the discovery announce behind it. Background.
     announceProvider(uri).catch(() => {}); // the publisher is the first provider
     dlog('base', `published app "${name}" → ${uri}`);
@@ -316,7 +443,13 @@ export const createBaseNetwork = async ({
     }
     if (isBlocked(manifest.publisher)) throw new Error('publisher-user-blocked');
     node.content.publish({ manifest, hash, chunks });
-    announceProvider(formatPeerdUri({ did: manifest.publisher ?? identity.did, hash })).catch(() => {}); // background durability
+    const uri = formatPeerdUri({ did: manifest.publisher ?? identity.did, hash });
+    const key = await contentKey(uri);
+    if (!closed && node.content.isAnnounced(hash)) {
+      announcedKeyToHash.set(key, hash);
+      hashToAnnouncedKey.set(hash, key);
+    }
+    announceProvider(uri).catch(() => {}); // background durability
     return hash;
   };
 
@@ -346,7 +479,16 @@ export const createBaseNetwork = async ({
     if (!h && id) { const card = library.get(id); h = card?.value?.head?.version_id ?? null; }
     const releaseHashes = [...new Set([h, ...hashes].filter((value) => typeof value === 'string'))];
     let unserved = 0;
-    for (const releaseHash of releaseHashes) if (revokeProvider(releaseHash)) unserved += 1;
+    for (const releaseHash of releaseHashes) {
+      const manifest = node.content.getManifest(releaseHash);
+      const maker = manifest?.publisher ?? publisher;
+      if (revokeProvider(releaseHash)) unserved += 1;
+      if (maker) {
+        try {
+          node.dht.forgetProvider?.(await contentKey(formatPeerdUri({ did: maker, hash: releaseHash })), identity.did);
+        } catch { /* unreadable maker or hash */ }
+      }
+    }
     // tombstone (not a bare remove): also blocks a peer's cached copy from
     // re-infecting our Library on the next snapshot. Lifted if we re-share.
     await unpublishMeta({ slug, publisher });
@@ -678,22 +820,213 @@ export const createBaseNetwork = async ({
     announceProvider,
     refreshProviders,
     findProviders,
-    /** @param {Array<{uri:string,publisher?:string|null}>} apps */
+    /**
+     * Compute the supplier count for each release under one rule:
+     * - Positive count: distinct suppliers with a current, verified, signed
+     *   claim (plus local when this node serves the release).
+     * - Zero: only from a fresh, completed service check confirming no peer
+     *   can serve the release; never returned from a cache (an empty cache is
+     *   unknown and always triggers a fresh check).
+     * - Never zero while the release can download or a peer serves it.
+     * - Otherwise unknown (null), and the UI shows no number.
+     *
+     * @param {Array<{uri:string,publisher?:string|null}>} apps
+     * @returns {Promise<Array<number | null>>}
+     */
     knownSeederCounts: async (apps) => {
-      const online = new Set([
+      const readOnline = () => new Set([
         ...node.mesh.peers().map((/** @type {{did:string}} */ peer) => peer.did),
-        ...node.presence.list().map(peer => peer.did),
+        ...node.presence.list().map((peer) => peer.did),
       ]);
-      // why: Discover polls often. Use the signed claims that this node holds.
+      /** @param {Set<string>} a @param {Set<string>} b */
+      const samePeerSet = (a, b) => a.size === b.size && [...a].every((did) => b.has(did));
+      /** @param {string} key @returns {Promise<boolean>} */
+      const refreshClaims = (key) => {
+        if (closed || !node.dht.routingTable?.size?.()) return Promise.resolve(false);
+        const reqKey = `${key}:${peerSetEpoch}`;
+        const existing = providerChecks.get(reqKey);
+        if (existing) return existing;
+        const pending = withNetworkBudget(async (signal) => {
+          let queryFailed = false;
+          let unresolved = false;
+          let answered = 0;
+          await node.dht.findProviderContacts(key, {
+            signal,
+            onAnswered: () => { answered += 1; },
+            onQueryFailure: () => { queryFailed = true; },
+            onUnresolvedReferral: () => { unresolved = true; },
+          });
+          return !signal.aborted && !queryFailed && !unresolved && answered > 0;
+        }).catch(() => false).finally(() => { providerChecks.delete(reqKey); });
+        providerChecks.set(reqKey, pending);
+        return pending;
+      };
       const counts = await Promise.allSettled(apps.map(async ({ uri, publisher }) => {
+        if (closed) return null;
         const { hash, did } = parsePeerdUri(uri);
         const maker = did ?? publisher ?? undefined;
         const key = await contentKey(formatPeerdUri({ did: maker, hash }));
-        const remote = node.dht.cachedProviders(key)
-          .filter((/** @type {string} */ peer) => peer !== identity.did && online.has(peer) && !isBlocked(peer)).length;
-        const local = node.content.isAnnounced(hash)
+        const isLocalServing = () => node.content.isAnnounced(hash)
           && (!maker || node.content.getManifest(hash)?.publisher === maker);
-        return remote + Number(local);
+        const hasLocalClaim = () => isLocalServing()
+          && (node.dht.cachedProviders(key)?.includes(identity.did) ?? false);
+        /** @returns {Map<string, { ts: number, seq: number }>} */
+        const readCachedClaims = () => {
+          const map = node.dht.cachedProviderClaims?.(key);
+          if (map) return map;
+          const list = node.dht.cachedProviders(key);
+          return new Map((list ?? []).map((/** @type {string} */ peer) => [peer, { ts: 0, seq: 0 }]));
+        };
+        /** @param {string[] | null} peers @param {Set<string>} set */
+        const remoteCandidates = (peers, set) => peers
+          ? peers.filter((peer) => peer !== identity.did && set.has(peer) && !isBlocked(peer))
+          : [];
+        /** @param {string[]} peers */
+        const probePeers = (peers) => withNetworkBudget(async (signal) => Promise.all(
+          peers.map(async (peer) => ({ peer, status: await checkRemoteService(peer, hash, maker, signal) })),
+        )).catch(() => peers.map((peer) => ({ peer, status: /** @type {'unknown'} */ ('unknown') })));
+
+        if (isLocalServing() && !hasLocalClaim() && started) {
+          await ensureLocalProvider(key);
+        }
+        const local = hasLocalClaim();
+        const online = readOnline();
+        let cached = node.dht.cachedProviders(key);
+        let candidates = remoteCandidates(cached, online);
+        let didLookup = false;
+        let lookupClean = false;
+
+        // Cached empty (null) is always unknown and triggers a fresh check.
+        if (online.size > 0 && (cached === null || !refreshedThisEpoch.has(key) || (!local && candidates.length === 0))) {
+          const epochAtStart = peerSetEpoch;
+          didLookup = true;
+          lookupClean = await refreshClaims(key);
+          if (peerSetEpoch === epochAtStart) refreshedThisEpoch.add(key);
+          const afterOnline = readOnline();
+          cached = node.dht.cachedProviders(key);
+          candidates = remoteCandidates(cached, afterOnline);
+        }
+
+        /** @type {Set<string>} */
+        const verified = new Set();
+        /** @type {Set<string>} */
+        const unverified = new Set();
+        /** @type {Map<string, { ts: number, seq: number }>} */
+        const confirmedAbsent = new Map();
+        /** @type {Set<string>} */
+        const reprobedAfterAbsence = new Set();
+        /** @param {string[]} peers @param {boolean} [afterAbsence] */
+        const probeClaimed = async (peers, afterAbsence = false) => {
+          if (!peers.length) return;
+          const claimsBefore = readCachedClaims();
+          /** @type {string[]} */
+          const retryNewer = [];
+          for (const { peer, status } of await probePeers(peers)) {
+            if (status === 'serving') {
+              verified.add(peer);
+            } else if (status === 'absent') {
+              const before = claimsBefore.get(peer);
+              const current = readCachedClaims().get(peer);
+              const newerArrived = !!current && (!before || current.ts > before.ts || current.seq > before.seq);
+              if (newerArrived) {
+                confirmedAbsent.delete(peer);
+                if (!afterAbsence && !reprobedAfterAbsence.has(peer)) {
+                  reprobedAfterAbsence.add(peer);
+                  retryNewer.push(peer);
+                } else {
+                  unverified.add(peer);
+                }
+              } else if (afterAbsence) {
+                if (before) node.dht.forgetProvider?.(key, peer, { maxTs: before.ts, maxSeq: before.seq });
+                unverified.add(peer);
+              } else {
+                if (before) node.dht.forgetProvider?.(key, peer, { maxTs: before.ts, maxSeq: before.seq });
+                else node.dht.forgetProvider?.(key, peer);
+                confirmedAbsent.set(peer, before ?? { ts: -Infinity, seq: 0 });
+              }
+            } else {
+              unverified.add(peer);
+            }
+          }
+          if (retryNewer.length) await probeClaimed(retryNewer, true);
+        };
+
+        await probeClaimed(candidates);
+
+        // If every cached claim proved absent and no fresh lookup ran yet,
+        // refresh once to find any other live supplier before checking zero.
+        if (!didLookup && confirmedAbsent.size > 0 && !local && verified.size === 0 && unverified.size === 0 && readOnline().size > 0) {
+          const epochAtStart = peerSetEpoch;
+          didLookup = true;
+          lookupClean = await refreshClaims(key);
+          if (peerSetEpoch === epochAtStart) refreshedThisEpoch.add(key);
+          const afterClaims = readCachedClaims();
+          const remaining = remoteCandidates(node.dht.cachedProviders(key), readOnline());
+          /** @type {string[]} */
+          const toProbe = [];
+          /** @type {string[]} */
+          const toReprobe = [];
+          for (const peer of remaining) {
+            const absent = confirmedAbsent.get(peer);
+            const claim = afterClaims.get(peer);
+            if (!absent) {
+              toProbe.push(peer);
+            } else if (claim && claim.ts > absent.ts) {
+              confirmedAbsent.delete(peer);
+              reprobedAfterAbsence.add(peer);
+              toReprobe.push(peer);
+            } else {
+              node.dht.forgetProvider?.(key, peer, { maxTs: absent.ts });
+            }
+          }
+          await probeClaimed(toProbe, false);
+          await probeClaimed(toReprobe, true);
+        }
+
+        if (closed) return null;
+        if (isLocalServing() && !hasLocalClaim() && started) {
+          await ensureLocalProvider(key);
+        }
+        if (closed) return null;
+        const liveLocalServing = isLocalServing();
+        const liveLocalClaim = liveLocalServing && (node.dht.cachedProviders(key)?.includes(identity.did) ?? false);
+        const liveOnline = readOnline();
+        const liveRemoteClaims = new Set(remoteCandidates(node.dht.cachedProviders(key), liveOnline));
+        const liveVerified = [...verified].filter((peer) => liveRemoteClaims.has(peer));
+        if (liveLocalClaim || liveVerified.length > 0) {
+          return liveVerified.length + Number(liveLocalClaim);
+        }
+        if (verified.size > 0 || liveLocalServing || unverified.size > 0) return null;
+
+        const finalOnline = readOnline();
+        if (finalOnline.size === 0 || !didLookup || !lookupClean) return null;
+        const remainingRemoteClaims = (node.dht.cachedProviders(key) ?? [])
+          .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
+        if (remainingRemoteClaims.length > 0) return null;
+
+        // Fresh service check across every candidate peer before reporting zero.
+        const servicePeers = [...new Set([
+          ...[...finalOnline].filter((peer) => peer !== identity.did),
+          ...(maker && maker !== identity.did && !isBlocked(maker) && dial?.retrieval ? [maker] : []),
+        ])].filter((peer) => !confirmedAbsent.has(peer));
+
+        if (servicePeers.length > 0) {
+          const verdicts = await probePeers(servicePeers);
+          if (verdicts.some(({ status }) => status !== 'absent')) return null;
+        }
+
+        if (closed) return null;
+        if (isLocalServing()) {
+          if (started && !hasLocalClaim()) await ensureLocalProvider(key);
+          return !closed && hasLocalClaim() ? 1 : null;
+        }
+        const settledOnline = readOnline();
+        const settledClaims = (node.dht.cachedProviders(key) ?? [])
+          .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
+        if (settledOnline.size > 0 && samePeerSet(finalOnline, settledOnline) && settledClaims.length === 0) {
+          return 0;
+        }
+        return null;
       }));
       // why: One unreadable address must not hide the other counts.
       return counts.map(result => result.status === 'fulfilled' ? result.value : null);
@@ -744,6 +1077,7 @@ export const createBaseNetwork = async ({
 
     start: () => {
       if (closed) return;
+      started = true;
       if (!maintenanceTimer) maintenanceTimer = setInterval(() => {
         // A SUB may race link admission or replacement. Reconcile here, at the
         // reusable base-network owner, so every client self-heals rather than
@@ -751,6 +1085,9 @@ export const createBaseNetwork = async ({
         discovery.subscribeAll();
         refreshProviders().catch(() => {});
       }, 12_000);
+      if (node.mesh.peers().length > 0) {
+        for (const hash of needsPeerAnnounce) providerRenewals.set(hash, 0);
+      }
       refreshProviders().catch(() => {});
       dlog('base', 'base network ONLINE (presence + liveness started)');
       node.start();
@@ -759,6 +1096,6 @@ export const createBaseNetwork = async ({
       // subscribe to current peers too, or a late starter's Library stays empty.
       discovery.subscribeAll();
     },
-    close: () => { closed = true; retrievalHistory.clear(); library.clearContributors(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
+    close: () => { closed = true; started = false; offMeshPeer(); offMeshGone(); offPresJoin(); offPresLeave(); refreshedThisEpoch.clear(); needsPeerAnnounce.clear(); announcedKeyToHash.clear(); hashToAnnouncedKey.clear(); localRenewals.clear(); lastClaimTs.clear(); retrievalHistory.clear(); library.clearContributors(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
   });
 };

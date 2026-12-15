@@ -24,7 +24,10 @@
 :root[data-shell="browser"] .boot-shell p { min-height: 59px; margin: 0; color: var(--secondary); font: 400 13px/1.45 var(--font-ui); }
 
 /* System notices keep the page padding on the New tab, which has none. */
-:root[data-shell="browser"] .home-content--start > :is(.notice-bar, .actor-isolation-banner) {
+:root[data-shell="browser"] .home-content--start > :is(.notice-bar, .actor-isolation-banner, .home-setup-banner) {
   margin-left: var(--content-padding);
   margin-right: var(--content-padding);
+}
+:root[data-shell="browser"] .home-content--start > .home-setup-banner {
+  margin-top: 16px;
 }

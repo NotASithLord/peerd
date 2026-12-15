@@ -28,7 +28,7 @@ import { icon } from '/shared/icons.js';
 import { wordmark } from '/shared/peerd-logo.js';
 import {
   availableView, browserMode, contentFocusStep, hashForRoute, homeView, manageIdFromRoute, networkChoicePage,
-  pageRegionLabel, pageTitle, restoreView, routeFromHash,
+  pageRegionLabel, pageTitle, postSetupRoute, restoreView, routeFromHash, setupGateVisible,
 } from './home-model.js';
 import { NetworkSection } from './network-section.js';
 import { ContactsSection } from './contacts-section.js';
@@ -87,17 +87,19 @@ const loadEvalSection = () => {
 // component graph on every Home visit. Load it only after state requires it.
 /** @type {any} */
 let OnboardingGate = null;
+/** @type {any} */
+let PeerNetworkStep = null;
 let onboardingLoading = false;
 let onboardingFailed = false;
 // Where setup lands once it ends. The network step sets it.
 /** @type {string | null} */
 let landingView = null;
 const loadOnboarding = () => {
-  if (OnboardingGate || onboardingLoading) return;
+  if ((OnboardingGate && PeerNetworkStep) || onboardingLoading) return;
   onboardingLoading = true;
   onboardingFailed = false;
   import('../sidepanel/components/onboarding-view.js')
-    .then((mod) => { OnboardingGate = mod.OnboardingGate; })
+    .then((mod) => { OnboardingGate = mod.OnboardingGate; PeerNetworkStep = mod.PeerNetworkStep; })
     .catch(() => { onboardingFailed = true; })
     .finally(() => { onboardingLoading = false; m.redraw(); });
 };
@@ -158,6 +160,7 @@ const routeFromLocation = () => {
 // page inside the section.
 /** @param {{ push?: boolean }} [how] push adds a history entry, so Back returns to the page before */
 const syncHash = ({ push = false } = {}) => {
+  if (!explicitRoute && inBrowser && location.hash === '#setup') return;
   const next = `${location.pathname}${location.search}${inBrowser ? hashForRoute(activeView, routeTail) : ''}`;
   try {
     if (`${location.pathname}${location.search}${location.hash}` === next) return;
@@ -166,12 +169,12 @@ const syncHash = ({ push = false } = {}) => {
 };
 const readRoute = () => {
   const fromHash = routeFromLocation();
-  if (fromHash) return fromHash;
+  if (fromHash) return { ...fromHash, explicitRoute: true };
   let stored = null;
   try { stored = localStorage.getItem(VIEW_KEY); } catch { /* storage disabled */ }
-  return { view: restoreView(stored, inBrowser, DWEB_ENABLED), tail: '' };
+  return { view: restoreView(stored, inBrowser, DWEB_ENABLED), tail: '', explicitRoute: false };
 };
-let { view: activeView, tail: routeTail } = readRoute();
+let { view: activeView, tail: routeTail, explicitRoute } = readRoute();
 // The Library opens this app for management ('#library/manage/<appId>').
 /** @type {string | null} */
 let manageId = manageIdFromRoute(activeView, routeTail);
@@ -191,15 +194,16 @@ const openHomeUnlockPrompt = (scope = 'share') => {
 syncHash();                   // deep-link consumed at boot (kept in the browser shell); see routeFromLocation
 /**
  * @param {string} v @param {string} [tail]
- * @param {{ push?: boolean }} [how]
+ * @param {{ push?: boolean, explicit?: boolean }} [how]
  */
-const setView = (v, tail = '', { push = false } = {}) => {
+const setView = (v, tail = '', { push = false, explicit = true } = {}) => {
   if (v !== activeView || tail !== routeTail) {
     titleDetail = null;
     homeUnlockPromptScope = null;
   }
   activeView = v;
   routeTail = tail;
+  explicitRoute = explicit;
   manageId = manageIdFromRoute(v, tail);
   syncHash({ push });
   showTitle();
@@ -956,6 +960,32 @@ const notifBanner = (n) => m('.notif-banner', [
   m('button.notif-banner-x', { 'aria-label': 'Dismiss', onclick: () => peerNotifications.dismiss(n.id) }, '×'),
 ]);
 
+const openSetup = async () => {
+  // why: keep Library / Manage / Discover tabs undisturbed by opening setup in
+  // its own entry tab; from Start, enter setup directly in this tab.
+  if (manageId || activeView !== 'start') {
+    const prefix = `${location.origin}${location.pathname}`;
+    const url = `${prefix}${location.search}#setup`;
+    try {
+      const tabs = (await browser.tabs?.query?.({})) ?? [];
+      const existing = tabs.find((t) => typeof t.url === 'string' && t.url.startsWith(prefix) && t.url.endsWith('#setup'));
+      if (existing?.id != null) {
+        await browser.tabs.update(existing.id, { active: true });
+        if (existing.windowId != null) await browser.windows?.update?.(existing.windowId, { focused: true });
+        return;
+      }
+      await browser.tabs?.create?.({ url });
+    } catch { /* ignore */ }
+    return;
+  }
+  explicitRoute = false;
+  try {
+    const next = `${location.pathname}${location.search}#setup`;
+    if (`${location.pathname}${location.search}${location.hash}` !== next) history.pushState(null, '', next);
+  } catch { /* history API unavailable */ }
+  m.redraw();
+};
+
 /** @param {boolean} showDweb @param {boolean} holdNudges a first tab prompt shows */
 const content = (showDweb, holdNudges) => {
   // Defensive: if a panel opened while the chat view was somehow still active, say
@@ -1040,8 +1070,8 @@ const content = (showDweb, holdNudges) => {
     // the network choice page. App and maker pages still open
     // so users can see app details from the Library offline.
     if (networkChoicePage({ browser: inBrowser, view: activeView, tail: routeTail, dwebBuild: DWEB_ENABLED, dwebEnabled: !!showDweb })) {
-      if (OnboardingGate) return m(OnboardingGate, {
-        state: currentState, send, reconcileState, page: true,
+      if (PeerNetworkStep) return m(PeerNetworkStep, {
+        send, reconcileState, page: true,
         onChosen: (/** @type {boolean} */ enabled) => navigateHome(enabled ? 'discover' : 'start'),
       });
       if (!onboardingFailed) loadOnboarding();
@@ -1087,9 +1117,11 @@ const HomeApp = {
       homeUnlockPromptScope = null;
     }
 
-    // Onboarding runs only once the vault is unlocked; never gate New tab,
-    // Discover, or Library behind vault setup or unlock.
-    if (!vaultLocked && setupPending(currentState, DWEB_ENABLED)) {
+    // Onboarding runs only once the vault is unlocked and only on its own
+    // entry tab; never replace explicit public pages (Start, Library,
+    // Discover, #library/manage/<id>) or discard their route tail.
+    const pendingSetup = setupPending(currentState, DWEB_ENABLED);
+    if (setupGateVisible({ vaultLocked, pending: pendingSetup, view: activeView, explicitRoute })) {
       if (OnboardingGate) return m('.options-gate', m(OnboardingGate, {
         state: currentState, send, reconcileState,
         // The first page after setup in the browser shell: Discover when the
@@ -1103,11 +1135,13 @@ const HomeApp = {
         ? m('button.secondary', { onclick: loadOnboarding }, 'Try again')
         : m('p.home-status', { role: 'status' }, 'Loading setup…'));
     }
-    if (landingView) {
-      const view = landingView;
+    if (!pendingSetup && landingView) {
+      const next = postSetupRoute({ landingView, view: activeView, tail: routeTail, explicitRoute });
       landingView = null;
-      setView(view);
-      focusActiveContent();
+      if (next) {
+        setView(next.view, next.tail);
+        focusActiveContent();
+      }
     }
 
     const showDweb = DWEB_ENABLED && currentState.settings?.dwebEnabled;
@@ -1175,6 +1209,16 @@ const HomeApp = {
             ? m(NoticeBar, { notices: currentState.notices, uiActions })
             : null,
           !vaultLocked ? m(ActorIsolationBanner, { capability: currentState.capabilities?.actorExecution, send }) : null,
+          !vaultLocked && pendingSetup
+            ? m('.home-panel-bar.home-setup-banner', { role: 'region', 'aria-label': 'Finish setup' }, [
+                m('span', 'Finish setting up Peerd.'),
+                m('button.home-popout', {
+                  type: 'button',
+                  'data-home-action': 'finish-setup',
+                  onclick: openSetup,
+                }, 'Finish setup'),
+              ])
+            : null,
           // Chat is single-homed: when the side panel owns it, home shows tools
           // only — so give an obvious way to bring chat back (the inverse of
           // "Pop to side", since that button rode away with the chat). Closing
@@ -1224,21 +1268,26 @@ const HomeApp = {
 // events read the view AND the tail through the one parser. The rail layout
 // then clears the fragment, so it stays a one-shot jump.
 const onLocationChange = () => {
+  if (location.hash === '#setup') {
+    explicitRoute = false;
+    m.redraw();
+    return;
+  }
   const route = routeFromLocation();
   if (!route) { syncHash(); return; }
-  if (route.view === activeView && route.tail === routeTail) { syncHash(); return; }
+  if (route.view === activeView && route.tail === routeTail) { explicitRoute = true; syncHash(); m.redraw(); return; }
   // why only for another section: Discover places focus for its own pages.
   const moved = route.view !== activeView;
   setView(route.view, route.tail);
   m.redraw();
   if (moved) focusActiveContent();
 };
-const root = document.getElementById('app');
-if (!root) throw new Error('home: #app missing from HTML');
 let started = false;
 export const startHome = () => {
-  if (started) return;
-  if (document.documentElement.dataset.peerdBootStage === 'failed') return;
+  if (started) return () => {};
+  if (document.documentElement.dataset.peerdBootStage === 'failed') return () => {};
+  const root = document.getElementById('app');
+  if (!root) throw new Error('home: #app missing from HTML');
   started = true;
   statePort.start();
   document.addEventListener('visibilitychange', onVisibility);
@@ -1247,4 +1296,13 @@ export const startHome = () => {
   showTitle();
   window.addEventListener('storage', onStorage);
   m.mount(root, HomeApp);
+  return () => {
+    if (!started) return;
+    started = false;
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('hashchange', onLocationChange);
+    window.removeEventListener('popstate', onLocationChange);
+    window.removeEventListener('storage', onStorage);
+    m.mount(root, null);
+  };
 };

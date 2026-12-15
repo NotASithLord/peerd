@@ -49,6 +49,69 @@ describe('dht/provider-store', () => {
     t += 200;
     expect(store.list(KEY)).toHaveLength(0);
   });
+
+  test('never caches zero: empty, expired, or removed lookups always return null', async () => {
+    let t = 1000;
+    const a = await generateIdentity();
+    const store = createProviderStore({ now: () => t, ttl: 100 });
+    expect(store.lookup(KEY)).toBeNull();
+    const claim = await signProvider({ key: KEY, ts: t }, a);
+    await store.add(claim);
+    expect(store.lookup(KEY)).toEqual([a.did]);
+    expect(store.entries(KEY)).toEqual([{ entry: claim, ageMs: 0 }]);
+    t += 40;
+    expect(store.entries(KEY)).toEqual([{ entry: claim, ageMs: 40 }]);
+    // Re-adding an already-held claim never extends its TTL.
+    await store.add(claim);
+    expect(store.entries(KEY)).toEqual([{ entry: claim, ageMs: 40 }]);
+    t += 70;
+    expect(store.lookup(KEY)).toBeNull();
+    expect(store.list(KEY)).toEqual([]);
+    await store.add(await signProvider({ key: KEY, ts: t }, a));
+    expect(store.remove(KEY, a.did)).toBe(true);
+    expect(store.lookup(KEY)).toBeNull();
+  });
+});
+
+describe('dht node - unresolved referrals', () => {
+  test('provider IDs without signed claims stay unresolved and keep cache unknown', async () => {
+    const reader = await generateIdentity();
+    const olderMaker = await generateIdentity();
+    const store = createProviderStore();
+    const node = createDhtNode({
+      identity: reader,
+      selfId: await nodeIdOf(reader.did),
+      store: createDhtStore(),
+      providers: store,
+      // Parent-commit responder shape: provider IDs only, no signed claims.
+      rpc: async () => ({ t: 'PROVIDERS', providers: [olderMaker.did], nodes: [] }),
+    });
+    await node.learn(olderMaker.did);
+    let unresolved = 0;
+    const contacts = await node.findProviderContacts(KEY, { onUnresolvedReferral: () => { unresolved += 1; } });
+    expect(contacts.map((c: any) => c.did)).toEqual([olderMaker.did]);
+    expect(unresolved).toBe(1);
+    expect(node.cachedProviders(KEY)).toBeNull();
+  });
+
+  test('empty GET_PROVIDERS reply keeps cache unknown (null), never cached empty', async () => {
+    const reader = await generateIdentity();
+    const peer = await generateIdentity();
+    const store = createProviderStore();
+    const node = createDhtNode({
+      identity: reader,
+      selfId: await nodeIdOf(reader.did),
+      store: createDhtStore(),
+      providers: store,
+      rpc: async () => ({ t: 'PROVIDERS', providers: [], claims: [], nodes: [] }),
+    });
+    await node.learn(peer.did);
+    let answered = 0;
+    const contacts = await node.findProviderContacts(KEY, { onAnswered: () => { answered += 1; } });
+    expect(answered).toBe(1);
+    expect(contacts).toEqual([]);
+    expect(node.cachedProviders(KEY)).toBeNull();
+  });
 });
 
 describe('dht node — provider sets', () => {
@@ -113,4 +176,30 @@ test('provider lookup reports RPC and malformed-reply uncertainty without losing
     expect(failures).toBe(next === 'failure' || next === 'malformed' ? 1 : 0);
     expect(result.map(contact => contact.did)).toEqual(next === 'provider' ? [provider.did] : []);
   }
+});
+
+test('B01: provider store remove with maxTs/maxSeq never deletes a newer signed claim', async () => {
+  let clock = 1000;
+  const store = createProviderStore({ now: () => clock });
+  const maker = await generateIdentity();
+  const c1 = await signProvider({ key: KEY, ts: 1000 }, maker);
+  await store.add(c1);
+  const first = store.claims(KEY)?.get(maker.did);
+  expect(first?.ts).toBe(1000);
+
+  // Newer claim replaces the old one.
+  const c2 = await signProvider({ key: KEY, ts: 1001 }, maker);
+  await store.add(c2);
+  const second = store.claims(KEY)?.get(maker.did);
+  expect(second?.ts).toBe(1001);
+  expect((second?.seq ?? 0) > (first?.seq ?? 0)).toBe(true);
+
+  // Stale absence removal keyed to the older ts/seq must keep the newer claim.
+  expect(store.remove(KEY, maker.did, { maxTs: first!.ts, maxSeq: first!.seq })).toBe(false);
+  expect(store.lookup(KEY)).toEqual([maker.did]);
+
+  // Removal matching the current claim succeeds, and empty store returns null.
+  expect(store.remove(KEY, maker.did, { maxTs: second!.ts, maxSeq: second!.seq })).toBe(true);
+  expect(store.lookup(KEY)).toBeNull();
+  expect(store.claims(KEY)).toBeNull();
 });

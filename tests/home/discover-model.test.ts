@@ -4,7 +4,7 @@ import {
   appCountLabel, resultCountLabel, statusLine, BLOCKED, bytesLabel, createEffects, descriptionLine, emptyBrowse, FAILED, failureHint, installSteps, isFailure, kbLabel,
   keptCards, letterOf, libraryName, libraryPeerApps, libraryPreviews, libraryStatus, makerMenu, networkState, pageState, peerCountLabel,
   pillFilter, rootView, savedContactNames, savedNameForm, saysIt, shareLinkError, shortKey, tileAction, UNKNOWN,
-  unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps, nobodyNote, SHARING_NOTE, statsLine, stepsShown,
+  unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps, nobodyNote, SHARING_NOTE, statsLine, stepsShown, knownSharingCount,
 } from '../../extension/home/discover-model.js';
 import type { DwebApp } from '../../extension/home/discover-model.js';
 import { encodeDidKey } from '../../extension/shared/address/did.js';
@@ -566,6 +566,13 @@ describe('the app page summary', () => {
     expect(statsLine({ size: '590 KB' })).toBe('590 KB');
     expect(statsLine({ count: 3, size: null })).toBe('3 people sharing');
     expect(statsLine({ count: null, size: null })).toBe(null);
+    expect(statsLine({ count: Number.NaN, size: '590 KB' })).toBe('590 KB');
+    expect(statsLine({ count: -1, size: '590 KB' })).toBe('590 KB');
+    expect(knownSharingCount(null)).toBe(null);
+    expect(knownSharingCount(undefined)).toBe(null);
+    expect(knownSharingCount(0)).toBe(0);
+    expect(knownSharingCount(1)).toBe(1);
+    expect(knownSharingCount(-1)).toBe(null);
   });
 
   test('the browser shell shows the steps only while an install or update runs, fails or is not confirmed', () => {

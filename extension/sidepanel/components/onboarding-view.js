@@ -34,6 +34,8 @@ import { ProviderStep } from './onboarding-provider-step.js';
 import { PeerNetworkStep, networkChoiceIsPage } from './onboarding-network-step.js';
 import { DWEB_ENABLED } from '/shared/channel-config.js';
 
+export { PeerNetworkStep };
+
 /** @typedef {import('../chat-reducer.js').ChatState} ChatState */
 /** @typedef {(msg: object) => Promise<any>} Send */
 

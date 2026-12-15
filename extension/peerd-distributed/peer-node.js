@@ -38,9 +38,10 @@ import { nodeIdOf } from './dht/distance.js';
  *   dial?: (((contact: any, opts?: {signal?: AbortSignal}) => Promise<boolean>) & {retrieval?:ReturnType<typeof import('./transport/room-retrieval.js').createRoomRetrieval>}) | null, // DHT per-hop dialer (prod/sim)
  *   audit?: import('./transport/mesh.js').AuditFn,
  *   now?: () => number,
+ *   beforeGetProviders?: ((key: string) => Promise<void> | void) | null,
  * }} opts
  */
-export const createPeerNode = async ({ identity, mesh, meta = () => ({}), dial = null, audit = null, now = Date.now }) => {
+export const createPeerNode = async ({ identity, mesh, meta = () => ({}), dial = null, audit = null, now = Date.now, beforeGetProviders = null }) => {
   const selfId = await nodeIdOf(identity.did);
   const gossip = createGossip({ mesh, now, audit });
   const presence = createPresence({ gossip, selfDid: identity.did, meta });
@@ -48,7 +49,7 @@ export const createPeerNode = async ({ identity, mesh, meta = () => ({}), dial =
   const direct = createDirect({ mesh });
   const content = createContentStore();
   mesh.serveContent(content);
-  const { node: dht, detach: detachDht } = attachDht({ mesh, identity, selfId, store: createDhtStore({ now }), providers: createProviderStore({ now }), dial, now });
+  const { node: dht, detach: detachDht } = attachDht({ mesh, identity, selfId, store: createDhtStore({ now }), providers: createProviderStore({ now }), dial, now, beforeGetProviders });
 
   const stopRetrieval=dial?.retrieval?.serve(createRoutedContentReader({store:content,
     providers:key=>dht.handle(identity.did,{t:'GET_PROVIDERS',key})}));

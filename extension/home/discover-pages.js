@@ -12,7 +12,7 @@ import m from '/vendor/mithril/mithril.js';
 import { icon as lineIcon } from '/shared/icons.js';
 import { appMark, appPicture } from '/shared/ui/app-mark.js';
 import { Dialog } from '/shared/ui/dialog.js';
-import { descriptionLine, installSteps, kbLabel, PILL_TITLES } from './discover-model.js';
+import { descriptionLine, installSteps, kbLabel, knownSharingCount, PILL_TITLES } from './discover-model.js';
 import { sharedWhen, sharingWords } from './discover-versions.js';
 
 /** @typedef {import('./discover-model.js').InstallState} InstallState */
@@ -352,10 +352,11 @@ export const featuredApp = ({ app, name, art, maker, versions, onView, onVersion
   ]);
 /** @param {number|null|undefined} count @param {'card'|'table'|'page'} [place] */
 export const sharingCount = (count, place = 'card') => {
-  if (count == null) return null;
-  if (!count) return place === 'page' ? m('strong', 'We see nobody sharing this now') : m('span.disc-muted', sharingWords({ count }));
+  const known = knownSharingCount(count);
+  if (known == null) return null;
+  if (!known) return place === 'page' ? m('strong', 'We see nobody sharing this now') : m('span.disc-muted', sharingWords({ count: known }));
   return m('span.disc-sharing', [
-    m('strong', count), place === 'table' ? null : ` ${count === 1 ? 'person' : 'people'} sharing`,
+    m('strong', known), place === 'table' ? null : ` ${known === 1 ? 'person' : 'people'} sharing`,
     place === 'page' ? ' now' : null,
   ]);
 };
@@ -423,7 +424,7 @@ export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('
         m('strong', credit(makerOf(app.publisher), !!app.basedOn) ?? m('bdi', app.name)),
         descriptionView(app.changes || app.description, 'span.disc-version-desc'),
       ]),
-      m('span.disc-muted', sharingCount(app.peopleSharing) ?? 'Unavailable'),
+      m('span.disc-muted', sharingCount(app.peopleSharing)),
       m('span', kbLabel(app.size)),
       selected ? [m('span.sr-only', 'This one'), browserIcon('check', 19)] : browserIcon('next', 19),
     ]);

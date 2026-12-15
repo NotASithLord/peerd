@@ -292,13 +292,25 @@ export const stepsShown = ({ browser, state, mine }) => !(mine && state === 'ins
   && (!browser || state === 'installing' || state === 'failed' || state === 'unknown');
 
 /**
+ * Normalize a supplier count under the single count rule:
+ * - Positive integer: distinct suppliers with a current, verified, signed claim.
+ * - Zero: only from a fresh, completed service check finding no supplier.
+ * - Otherwise null (unknown), and the UI shows no number.
+ * @param {unknown} count
+ * @returns {number|null}
+ */
+export const knownSharingCount = (count) =>
+  typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
+
+/**
  * The stats line of the app page: the count, then the size. No count part
- * when the count is not known.
+ * when the count is unknown (null).
  * @param {{count?:number|null, size?:string|null}} stats
  * @returns {string|null}
  */
 export const statsLine = ({ count, size }) => {
-  const people = count == null ? null : count ? `${count} ${count === 1 ? 'person' : 'people'} sharing` : 'Nobody sharing now';
+  const known = knownSharingCount(count);
+  const people = known == null ? null : known ? `${known} ${known === 1 ? 'person' : 'people'} sharing` : 'Nobody sharing now';
   return [people, size].filter(Boolean).join(' · ') || null;
 };
 

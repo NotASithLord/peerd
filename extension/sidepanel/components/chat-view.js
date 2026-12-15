@@ -237,10 +237,7 @@ export const ChatView = {
         active: !!state.goalRuns?.[state.session?.sessionId ?? '']?.active,
       }) : null,
 
-      // The Actor Fabric unifies the previously separate background-task bar,
-      // bound-actor cards, and spawned streams into one live topology. It is a
-      // projection only. Transcript cards remain the durable chronological
-      // receipt, and the fabric self-hides when this chat has no isolated work running.
+      // Live Actor Fabric projection (self-hides when no isolated work runs).
       !vaultLocked ? m(ActorFabric, {
         session: state.session,
         actors: state.actors,
@@ -248,12 +245,13 @@ export const ChatView = {
         asyncTasks: state.asyncTasks,
       }) : null,
 
-      showVoiceOnboarding ? m(VoiceOnboardingCard, { send }) : null,
-
-      vaultLocked || messages.length === 0 ? m(EmptyState, {
-        canSend, vaultLocked, onLockedSubmit, composer, send, surface, activeTabStatus, sessionId: sid,
-        actorExecution: state.capabilities?.actorExecution,
-      })
+      vaultLocked || messages.length === 0 ? m('.chat-empty-scroll', [
+        showVoiceOnboarding ? m(VoiceOnboardingCard, { send }) : null,
+        m(EmptyState, {
+          canSend, vaultLocked, onLockedSubmit, composer, send, surface, activeTabStatus, sessionId: sid,
+          actorExecution: state.capabilities?.actorExecution,
+        }),
+      ])
         : m(MessageList, {
             sessionId: state.session?.sessionId, followSequence: ui.sendSequence,
             announceOnMount,

@@ -226,7 +226,7 @@ const firstRun = securityKey => ({
         await press(page, '.gate-card button[type=submit]', 'Create vault');
       }
       await until(page, `!document.querySelector('.gate-card')`, 120_000);
-      await page.send('Page.navigate', { url: `chrome-extension://${fresh.sw.id}/${homePath('start')}` });
+      await page.send('Page.navigate', { url: `chrome-extension://${fresh.sw.id}/${homePath('setup')}` });
       await need('[data-network-choice="skip"]:enabled', 15_000);
       await press(page, '[data-network-choice="skip"]', 'Continue without it');
       await need('.onboarding-card .onboarding-skip:not([data-network-choice])');
@@ -269,6 +269,104 @@ const firstRun = securityKey => ({
 
 const GATE_STATES = [
   firstRun(false), firstRun(true),
+  {
+    name: 'public-pages-through-setup',
+    kind: 'functional', phase: 'pre-unlock',
+    async run(ctx, rec) {
+      const fresh = await launchPeerd({
+        extensionDir: ctx.extensionDir, panelPath: homePath('start'), enforceWebSecurity: true,
+      });
+      const { page } = fresh;
+      const need = async (targetPage, selector, budgetMs = 15_000) => {
+        if (!await until(targetPage, `!!document.querySelector(${JSON.stringify(selector)})`, budgetMs)) {
+          throw new Error(`Expected ${selector}`);
+        }
+      };
+      let managePage = null;
+      try {
+        await page.send('Emulation.setDeviceMetricsOverride', SHELL_METRICS);
+        await need(page, '.start-page');
+        // Import a real app before vault creation / network choice.
+        const appId = await addApp(fresh, { name: 'Pre-vault note' });
+        rec.check('app imported before vault creation', typeof appId === 'string' && appId.length > 0, String(appId));
+
+        // Decline the peer network on Discover BEFORE vault creation.
+        const preDisc = await openShell(fresh, 'discover', '.home-shell--browser');
+        try {
+          await need(preDisc, '[data-network-choice="skip"]:enabled', 10_000);
+          await press(preDisc, '[data-network-choice="skip"]', 'Continue without it');
+          await until(preDisc, `!!document.querySelector('.start-page')`, 10_000);
+        } finally { closePage(preDisc); }
+
+        // Create the vault on an agent-only Home entry tab (vault unlocks while profile setup is still pending).
+        await page.send('Page.navigate', { url: `chrome-extension://${fresh.sw.id}/home/home.html#actors` });
+        await need(page, '.gate-card button:enabled');
+        if (!await evalIn(page, `!!document.querySelector('#pass2')`)) await press(page, '.gate-card .linklike', 'Use a passphrase instead');
+        await type(page, '#pass', PASSPHRASE);
+        await type(page, '#pass2', PASSPHRASE);
+        await press(page, '.gate-card button[type=submit]', 'Create vault');
+        await until(page, `!document.querySelector('.gate-card')`, 120_000);
+
+        // Open explicit public pages while setup is still pending: none may be replaced by .options-gate.
+        const libPage = await openShell(fresh, 'library', '.home-shell--browser, .options-gate');
+        try {
+          const libOk = await until(libPage, `!document.querySelector('.options-gate') && document.body.textContent.includes('Pre-vault note')`, 5_000);
+          rec.check('Library stays visible while setup is pending', libOk);
+        } finally { closePage(libPage); }
+
+        // Discover with a declined network choice before vault creation must render ONLY the network choice,
+        // never the full setup wizard or provider setup.
+        const discPage = await openShell(fresh, 'discover', '.home-shell--browser, .options-gate');
+        try {
+          const discOk = await until(discPage,
+            `!document.querySelector('.options-gate') && !document.querySelector('.onboarding-view, .onboarding-card') && !!document.querySelector('.first-visit [data-network-choice="enable"]') && !!document.querySelector('.first-visit [data-network-choice="skip"]')`,
+            5_000);
+          rec.check('Discover with declined network renders only the network choice while setup is pending', discOk);
+        } finally { closePage(discPage); }
+
+        // Keep Start open with its visible Finish setup control, and keep #library/manage/<appId> open in a second tab.
+        const startPage = await openShell(fresh, 'start', '.home-shell--browser, .options-gate');
+        try {
+          const startOk = await until(startPage,
+            `!!document.querySelector('.start-page') && !document.querySelector('.options-gate') && !!document.querySelector('[data-home-action="finish-setup"]')`,
+            5_000);
+          rec.check('Start stays visible with Finish setup control while setup is pending', startOk);
+
+          const manageHash = `library/manage/${encodeURIComponent(appId)}`;
+          managePage = await openShell(fresh, manageHash, '.home-shell--browser, .options-gate');
+          const manageBefore = await until(managePage,
+            `!document.querySelector('.options-gate') && !!document.querySelector('dialog.library-manage[open]') && document.querySelector('dialog.library-manage')?.textContent.includes('Pre-vault note')`,
+            8_000);
+          rec.check('Manage route stays open with its app before setup finishes', manageBefore);
+
+          // Reach setup via the visible Finish setup button on Start (not a direct #setup URL).
+          await startPage.send('Page.bringToFront');
+          await press(startPage, '[data-home-action="finish-setup"]', 'Finish setup');
+          await need(startPage, '.options-gate .onboarding-card .onboarding-skip:not([data-network-choice])', 15_000);
+          await press(startPage, '.onboarding-skip', 'I’ll do this later');
+          await need(startPage, '.peer-name-input');
+          await press(startPage, '.onboarding-card button.primary', 'Continue');
+          await need(startPage, '#onb-call');
+          await press(startPage, '.onboarding-skip', 'Skip');
+          await need(startPage, '#onb-notes');
+          await press(startPage, '.onboarding-skip', 'Skip');
+          await need(startPage, '.start-page', 15_000);
+          const setupDone = await until(startPage, `!document.querySelector('.options-gate') && !document.querySelector('[data-home-action="finish-setup"]')`, 5_000);
+          rec.check('Finish setup button completes setup and returns to Start', setupDone);
+
+          // Verify the Manage tab kept its open Manage dialog and app after setup ended.
+          await managePage.send('Page.bringToFront');
+          const manageAfter = await until(managePage,
+            `!document.querySelector('.options-gate') && !!document.querySelector('dialog.library-manage[open]') && document.querySelector('dialog.library-manage')?.textContent.includes('Pre-vault note')`,
+            5_000);
+          rec.check('Manage route keeps its app after setup finishes', manageAfter);
+        } finally { closePage(startPage); }
+      } finally {
+        if (managePage) closePage(managePage);
+        await fresh.close();
+      }
+    },
+  },
   {
     name: 'home-browser-first-run-gate', kind: 'functional', visual: true, phase: 'pre-unlock', responder: null,
     async run(ctx, rec) {
@@ -843,9 +941,20 @@ export const checkPeerVersions = async (ctx, versions, check) => {
         `document.querySelector('${selector}')?.textContent.trim() === '${name}' && document.querySelectorAll('.disc-card').length === 1`));
       await press(page, selector);
       await until(page, `document.querySelector('.disc-panel .disc-primary:enabled')?.textContent.trim() === 'Add to Library'`);
+      const beforeAdd = await evalIn(page, `({
+        stats: document.querySelector('.disc-stats')?.textContent.trim() ?? '',
+        primary: document.querySelector('.disc-panel .disc-primary:enabled')?.textContent.trim() ?? '',
+      })`);
+      check('live release shows 1 supplier and Add before install for ' + name,
+        beforeAdd.stats.includes('1 person sharing') && !beforeAdd.stats.includes('Nobody sharing now') && beforeAdd.primary === 'Add to Library',
+        beforeAdd);
       await press(page, '.disc-panel button:enabled', 'Add to Library');
       check('the app page offers Open for ' + name, await until(page,
         `document.querySelector('.disc-panel .disc-primary:enabled')?.textContent.trim() === 'Open'`, 30_000));
+      check('provider count increments to 2 after install for ' + name, await waitFor(async () => {
+        const heard = await rpc(ctx.page, { type: 'dweb/base/heard' });
+        return heard?.apps?.find(row => row.dwapp_id === version.dwapp_id)?.peopleSharing === 2;
+      }, { budgetMs: 10_000, pollMs: 200 }));
       const app = (await catalog(ctx)).find(row => row.dweb?.dwapp_id === version.dwapp_id);
       check('the Library stores the signed version and sanitized pictures for ' + name,
         app?.dweb?.hash === version.version_id && app.dweb.publisher === version.publisher && !!app.art?.icon && !!app.art.preview);

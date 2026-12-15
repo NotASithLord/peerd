@@ -13715,6 +13715,107 @@ Promise.resolve().then(async () => {
       }
     },
   },
+
+  // --- functional: B04 composer stays inside 420x840 viewport ----------------
+  {
+    name: 'assistant-composer-visible-420x840', kind: 'functional', phase: 'post-unlock',
+    responder: () => ({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { message: 'e2e composer send error', type: 'invalid_request_error' } }),
+    }),
+    async run(ctx, rec) {
+      const targetMetrics = { width: 420, height: 840, deviceScaleFactor: 1, mobile: false };
+      const beforeSettings = (await rpc(ctx.page, { type: 'state/get' }))?.state?.settings ?? {};
+      const prevVoiceDismissed = beforeSettings.voiceOnboardingDismissed;
+      const prevVoiceEnabled = beforeSettings.voiceEnabled;
+      const measure = () => evalIn(ctx.page, `(() => {
+        const ta = document.querySelector('form.input-bar textarea');
+        const send = document.querySelector('form.input-bar button.send-btn');
+        const offer = [...document.querySelectorAll('.onboarding-card h3')].some(h => h.textContent?.includes('Try voice input'));
+        const paths = document.querySelectorAll('.path-card').length;
+        const err = document.querySelector('.error-banner[role="alert"], .composer-readiness-note[role="alert"]')?.textContent?.trim() ?? null;
+        const composerErr = document.querySelector('.composer-readiness-note[role="alert"]')?.textContent?.trim() ?? null;
+        const tr = ta?.getBoundingClientRect();
+        const sr = send?.getBoundingClientRect();
+        return {
+          vw: innerWidth, vh: innerHeight, offer, paths, err, composerErr,
+          draft: ta?.value ?? '',
+          ta: tr ? { top: Math.round(tr.top), bottom: Math.round(tr.bottom), left: Math.round(tr.left), right: Math.round(tr.right), width: Math.round(tr.width), height: Math.round(tr.height) } : null,
+          send: sr ? { top: Math.round(sr.top), bottom: Math.round(sr.bottom), left: Math.round(sr.left), right: Math.round(sr.right), width: Math.round(sr.width), height: Math.round(sr.height) } : null,
+        };
+      })()`);
+      const inViewport = (m) => !!m?.ta && !!m?.send
+        && m.ta.top >= 0 && m.ta.bottom <= m.vh && m.ta.left >= 0 && m.ta.right <= m.vw
+        && m.ta.height >= 40 && m.ta.width > 0
+        && m.send.top >= 0 && m.send.bottom <= m.vh && m.send.left >= 0 && m.send.right <= m.vw
+        && m.send.height > 0 && m.send.width > 0;
+      try {
+        await ctx.page.send('Emulation.setDeviceMetricsOverride', targetMetrics);
+        await rpc(ctx.page, { type: 'settings/update', patch: { voiceOnboardingDismissed: false, voiceEnabled: false } });
+        await rpc(ctx.page, { type: 'session/new' });
+        await waitFor(async () => {
+          const m = await measure();
+          return m.offer && m.paths >= 6 && !!m.ta && !!m.send;
+        }, { budgetMs: 12_000 });
+
+        // 1) Voice offer + all starter paths shown.
+        const offerMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport with voice offer and paths',
+          offerMetrics.offer && offerMetrics.paths >= 6 && inViewport(offerMetrics),
+          JSON.stringify(offerMetrics));
+
+        // 2) Restored multi-line draft after side panel reload.
+        const draft = '/init workspace\nLine two of restored draft\nLine three';
+        await evalIn(ctx.page, `(() => {
+          const ta = document.querySelector('form.input-bar textarea');
+          ta.value = ${JSON.stringify(draft)};
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await waitFor(() => evalIn(ctx.page, `document.querySelector('form.input-bar textarea')?.value === ${JSON.stringify(draft)}`), { budgetMs: 5_000 });
+        await ctx.page.send('Page.reload');
+        await waitFor(async () => {
+          const m = await measure();
+          return m.offer && m.paths >= 6 && m.draft === draft;
+        }, { budgetMs: 15_000 });
+        const draftMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport with restored draft',
+          draftMetrics.draft === draft && draftMetrics.offer && draftMetrics.paths >= 6 && inViewport(draftMetrics),
+          JSON.stringify(draftMetrics));
+
+        // 3) Failed send that leaves the draft, voice offer, and starter paths visible together.
+        await evalIn(ctx.page, `(() => {
+          const btn = document.querySelector('form.input-bar button.send-btn');
+          if (!btn || btn.disabled) throw new Error('send button unavailable');
+          btn.click();
+        })()`);
+        await waitFor(async () => {
+          const m = await measure();
+          return !!m.composerErr && m.draft === draft;
+        }, { budgetMs: 25_000 });
+        const failedDraftMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport on failed send with draft, voice offer and paths visible',
+          !!failedDraftMetrics.composerErr && failedDraftMetrics.draft === draft
+            && failedDraftMetrics.offer && failedDraftMetrics.paths >= 6 && inViewport(failedDraftMetrics),
+          JSON.stringify(failedDraftMetrics));
+      } finally {
+        await evalIn(ctx.page, `(() => {
+          for (const key of Object.keys(localStorage)) {
+            if (key.startsWith('peerd.unconfirmed-send.') || key.startsWith('peerd.draft.')) localStorage.removeItem(key);
+          }
+        })()`).catch(() => {});
+        await rpc(ctx.page, { type: 'session/new' }).catch(() => {});
+        await rpc(ctx.page, {
+          type: 'settings/update',
+          patch: {
+            voiceOnboardingDismissed: prevVoiceDismissed ?? true,
+            voiceEnabled: prevVoiceEnabled ?? false,
+          },
+        }).catch(() => {});
+        await ctx.page.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS).catch(() => {});
+      }
+    },
+  },
 ];
 
 // why: keep the functional check and include the same real flow in CI images.

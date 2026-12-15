@@ -28,7 +28,7 @@ import { exploreOrder, EXPLORE_WINDOW } from './explore-order.js';
 import { groupVersions, otherShared, sortFamilies } from './discover-versions.js';
 import {
   BLOCKED, BLOCKED_ERROR, browseSections, bytesLabel, createEffects, discoverTail, emptyBrowse, FAILED, failureHint, featuredPick, isFailure,
-  kbLabel, keptCards, libraryPeerApps, libraryStatus, makerMenu, networkState, nobodyNote, pageState,
+  kbLabel, keptCards, knownSharingCount, libraryPeerApps, libraryStatus, makerMenu, networkState, nobodyNote, pageState,
   pageTitle, parseDiscoverRoute, pillFilter,
   appCountLabel, peerCountLabel, resultCountLabel, rootView, savedContactNames, savedNameForm, saysIt, sectionHasPictures, shareLinkError,
   SHARING_NOTE, shortKey, statsLine, statusLine, stepsShown, tileAction, UNKNOWN, unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps,
@@ -368,10 +368,20 @@ export const DiscoverSection = (initialVnode) => {
           for (const a of /** @type {DwebApp[]} */ (r.apps)) if (a?.dwapp_id) seen.set(a.dwapp_id, a);
           const next = [...seen.values()];
           // A refresh is not an effect receipt. Retain the exact pending card,
-          // including its version, until the mutation can be reconciled.
+          // including its version, until the mutation can be reconciled, while
+          // using the latest count for the same URI (or unknown if missing).
+          /** @type {Map<string, number|null>} */ const countByUri = new Map();
+          for (const a of next) {
+            if (typeof a.uri === 'string') countByUri.set(a.uri, knownSharingCount(a.peopleSharing));
+          }
           const retained = new Map(apps.filter(app => app.dwapp_id
             && (unconfirmed.has(app.dwapp_id) || ['installing', 'updating'].includes(busy[app.dwapp_id])))
-            .map(app => [app.dwapp_id, app]));
+            .map(app => [app.dwapp_id, {
+              ...app,
+              peopleSharing: typeof app.uri === 'string' && countByUri.has(app.uri)
+                ? countByUri.get(app.uri)
+                : null,
+            }]));
           // why here too: the host drops a blocked maker's cards on its own
           // policy read, which can come after this view's block.
           apps = withoutBlocked([...next.map(app => retained.get(app.dwapp_id) ?? app),
@@ -384,7 +394,12 @@ export const DiscoverSection = (initialVnode) => {
         }
         return true;
       } catch {
-        if (epoch >= appliedRefreshEpoch) heardFailed = true;
+        if (epoch >= appliedRefreshEpoch) {
+          heardFailed = true;
+          // Keep cached descriptions, but clear availability until the next good read.
+          apps = apps.map(app => app.peopleSharing == null ? app : { ...app, peopleSharing: null });
+          if (pageApp && pageApp.peopleSharing != null) pageApp = { ...pageApp, peopleSharing: null };
+        }
         return false;
       } finally {
         loading = false;
@@ -1800,7 +1815,7 @@ export const DiscoverSection = (initialVnode) => {
     const onOriginal = source ? () => openAppPage(source) : null;
     const family = groupVersions(apps).find(group => group.lead === app || group.others.includes(app));
     // why only a live card: a page can outlast the last report for this version.
-    const count = !offline && family && !heardFailed ? app.peopleSharing : null;
+    const count = !offline && family && !heardFailed ? knownSharingCount(app.peopleSharing) : null;
     const nobody = count === 0 && state === 'review';
     const versionsShown = !!family?.others.length;
     const seeOriginal = nobody && onOriginal;
@@ -1955,7 +1970,7 @@ export const DiscoverSection = (initialVnode) => {
     const offline = net?.kind === 'offline';
     const family = card ? groupVersions(apps).find(group => group.lead === card || group.others.includes(card)) : null;
     // why only a live card: see the app page.
-    const count = card && family && !offline && !heardFailed ? card.peopleSharing : null;
+    const count = card && family && !offline && !heardFailed ? knownSharingCount(card.peopleSharing) : null;
     const versionsShown = !!family?.others.length;
     const source = card ? sourceOf(card) : null;
     const size = kbLabel(linkPreview?.decodedBytes);

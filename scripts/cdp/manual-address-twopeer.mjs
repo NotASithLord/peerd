@@ -183,8 +183,84 @@ try {
       return true;
     })()`);
   }
+  let prePublished = null;
+  if (!randomDiscovery && !wasmExecution && !cancellation) {
+    const preCreated = await bounded('pre-join publisher tab', async () => (await fetch(`http://127.0.0.1:${ctx.port}/json/new?about:blank`, { method: 'PUT' })).json());
+    publisher = await bounded('attach pre-join publisher', () => attach(preCreated.webSocketDebuggerUrl));
+    await bounded('pre-join publisher domains', async () => { await publisher.send('Runtime.enable'); await publisher.send('Page.enable'); await publisher.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/` }); });
+    await until('pre-join publisher document', () => evalIn(publisher, `location.origin === 'http://127.0.0.1:${httpPort}' && document.readyState === 'complete'`));
+    prePublished = await invoke(publisher, `async function(signalPort) {
+      const { generateIdentity, joinRoom } = await import('/peerd-distributed/index.js');
+      const { createBaseNetwork } = await import('/peerd-distributed/base-network.js');
+      const identity = await generateIdentity();
+      const lobby = await joinRoom({ identity, roomId: 'peerd/base/1', url: 'ws://127.0.0.1:' + signalPort + '/rendezvous', iceServers: [] });
+      const liveBase = await createBaseNetwork({ identity, mesh: lobby.mesh, meta: () => ({ name: 'pre-join-publisher' }) });
+      const files = { 'index.html': '<!doctype html><title>Pre-join release</title><h1>Live</h1>' };
+      const liveApp = await liveBase.publishApp({ name: 'Pre-join release', entry: 'index.html', files });
+      const announceResult = await liveBase.announceProvider(liveApp.uri);
+      const peersAtPublish = lobby.mesh.peers().length;
+      const liveMeta = await liveBase.publishMeta({
+        name: 'Pre-join release', slug: 'pre-join-release',
+        head: { version_id: liveApp.hash, content_addr: liveApp.uri, size: liveApp.packedBytes },
+      });
+      window.preJoinPublisher = { base: liveBase, room: lobby };
+      return { dwapp_id: liveMeta.dwapp_id, publisher: identity.did, version_id: liveApp.hash, peersAtPublish, storedAtPublish: announceResult.stored };
+    }`, [signalPort]);
+    check('pre-join publisher announced before receiver joined', prePublished.peersAtPublish === 0 && prePublished.storedAtPublish === 0, prePublished);
+    await bounded('foreground Home before Turn on', () => ctx.page.send('Page.bringToFront'));
+    await until('Home visible before Turn on', () => evalIn(ctx.page, `document.visibilityState === 'visible'`));
+  }
   await click('Turn on');
   const receiver = await until('actual offscreen network active', async () => { const r = await rpc(ctx.page, { type: 'dweb/distributed/info' }); evidence.lastNetworkInfo = r; evidence.rendezvousTunnels = tunnels; return r?.running && r.did && r.rendezvous === 'up' ? r : null; });
+  if (prePublished) {
+    const firstHeard = await until('receiver hears pre-join release with non-zero supplier count', async () => {
+      const heard = await call({ type: 'dweb/base/heard' });
+      const row = heard?.apps?.find(item => item.dwapp_id === prePublished.dwapp_id && item.version_id === prePublished.version_id);
+      return row ?? null;
+    });
+    check('pre-join release never reports false zero on first read', firstHeard.peopleSharing !== 0, firstHeard);
+    const confirmedPre = await until('pre-join release resolves to 1 supplier', async () => {
+      const heard = await call({ type: 'dweb/base/heard' });
+      const row = heard?.apps?.find(item => item.dwapp_id === prePublished.dwapp_id && item.version_id === prePublished.version_id);
+      return row?.peopleSharing === 1 ? row : null;
+    });
+    check('pre-join release reports 1 supplier after provider refresh', confirmedPre.peopleSharing === 1, confirmedPre);
+    await until('pre-join release card visible in Discover', () => evalIn(ctx.page,
+      `!!document.querySelector('.disc-card[data-key="${prePublished.dwapp_id}"] .disc-tile-open')`));
+    await evaluate(ctx.page, `document.querySelector('.disc-card[data-key="${prePublished.dwapp_id}"] .disc-tile-open')?.click()`);
+    const preBeforeAdd = await until('pre-join release shows 1 supplier and Add to Library', () => evalIn(ctx.page, `(() => {
+      const stats = document.querySelector('.disc-page .disc-stats')?.textContent?.trim()
+        || document.querySelector('.disc-page .disc-offer')?.textContent?.trim() || '';
+      const primary = document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() ?? '';
+      return stats.includes('1 person sharing') && primary === 'Add to Library' ? { stats, primary } : null;
+    })()`));
+    check('pre-join release shows 1 supplier and Add before install',
+      preBeforeAdd.stats.includes('1 person sharing') && !preBeforeAdd.stats.includes('Nobody sharing now') && preBeforeAdd.primary === 'Add to Library',
+      preBeforeAdd);
+    await click('Add to Library', '.disc-page .disc-panel');
+    await until('pre-join release installs and offers Open', () => evalIn(ctx.page,
+      `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Open'`));
+    const afterPreAdd = await until('pre-join release count increments to 2 after install', async () => {
+      const heard = await call({ type: 'dweb/base/heard' });
+      const row = heard?.apps?.find(item => item.dwapp_id === prePublished.dwapp_id && item.version_id === prePublished.version_id);
+      return row?.peopleSharing === 2 ? row : null;
+    });
+    check('pre-join release reports 2 suppliers after install', afterPreAdd.peopleSharing === 2, afterPreAdd);
+    // Withdraw the pre-join release while the maker stays connected: count must drop to 1 (receiver only).
+    await invoke(publisher, `async function(hash) {
+      await window.preJoinPublisher?.base?.unshareApp({ slug: 'pre-join-release', hash });
+      return true;
+    }`, [prePublished.version_id]);
+    const afterPreUnshare = await until('pre-join release count drops to 1 when maker unshares while connected', async () => {
+      const heard = await call({ type: 'dweb/base/heard' });
+      const row = heard?.apps?.find(item => item.dwapp_id === prePublished.dwapp_id && item.version_id === prePublished.version_id);
+      return row?.peopleSharing === 1 ? row : null;
+    });
+    check('pre-join release drops to 1 supplier after maker unshares while connected', afterPreUnshare.peopleSharing === 1, afterPreUnshare);
+    await click('Discover', '.disc-page');
+    await until('returned to Discover root after pre-join check', () => evalIn(ctx.page, `!document.querySelector('.disc-page')`));
+    await invoke(publisher, `function() { window.preJoinPublisher?.base?.close(); window.preJoinPublisher?.room?.leave(); return true; }`, []);
+  }
   if (process.env.P2P_ACTIVATION_RACE === '1') {
     evidence.activationDemand = await evaluate(ctx.page, `(() => {
       const state = globalThis.__activationDemand;
@@ -195,10 +271,12 @@ try {
   }
   evidence.receiverDid = receiver.did;
 
-  const created = await bounded('publisher tab', async () => (await fetch(`http://127.0.0.1:${ctx.port}/json/new?about:blank`, { method: 'PUT' })).json());
-  publisher = await bounded('attach publisher', () => attach(created.webSocketDebuggerUrl));
-  await bounded('publisher domains', async () => { await publisher.send('Runtime.enable'); await publisher.send('Page.enable'); await publisher.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/` }); });
-  await until('publisher document', () => evalIn(publisher, `location.origin === 'http://127.0.0.1:${httpPort}' && document.readyState === 'complete'`));
+  if (!publisher) {
+    const created = await bounded('publisher tab', async () => (await fetch(`http://127.0.0.1:${ctx.port}/json/new?about:blank`, { method: 'PUT' })).json());
+    publisher = await bounded('attach publisher', () => attach(created.webSocketDebuggerUrl));
+    await bounded('publisher domains', async () => { await publisher.send('Runtime.enable'); await publisher.send('Page.enable'); await publisher.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/` }); });
+    await until('publisher document', () => evalIn(publisher, `location.origin === 'http://127.0.0.1:${httpPort}' && document.readyState === 'complete'`));
+  }
   const published = await bounded('publish real signed bundle', () => evalIn(publisher, `(async () => {
     const { generateIdentity, joinRoom } = await import('/peerd-distributed/index.js');
     const { createBaseNetwork } = await import('/peerd-distributed/base-network.js');

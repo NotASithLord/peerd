@@ -667,8 +667,9 @@ button.icon.is-active:enabled:hover {
 }
 
 /* --- chat view layout --- */
-.app-shell { display: flex; flex-direction: column; min-height: 100%; }
+.app-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .app-shell .body { display: flex; flex-direction: column; min-height: 0; }
+.app-shell .body:has(> .chat-view) { overflow: hidden; }
 
 .chat-view {
   display: flex;
@@ -684,7 +685,23 @@ button.icon.is-active:enabled:hover {
   margin-inline: auto;
 }
 
+.chat-empty-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-empty-scroll > :not(.placeholder) { flex: 0 0 auto; }
+.chat-empty-scroll > .placeholder {
+  flex: 1 0 auto;
+  height: auto;
+  padding: 4px 0;
+}
+
 .error-banner {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1362,6 +1379,7 @@ button.tool-call-header:focus-visible { outline-offset: -2px; }
    morphs into the send disc (.composer-slot below), which has the action
    color. */
 .input-bar {
+  flex: 0 0 auto;
   border-top: 1px solid var(--border);
   padding-top: 8px;
 }

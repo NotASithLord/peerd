@@ -1,9 +1,38 @@
 // @ts-check
 const networkViews = ['discover', 'contacts', 'network'];
 const railViews = ['chat', 'chats', 'actors', 'eval'];
+const publicViews = ['start', 'library', 'discover'];
 
 /** @param {string|null} shell */
 export const browserMode = shell => shell === 'browser';
+
+/**
+ * Explicit public destinations stay reachable through vault creation and
+ * pending setup instead of being replaced by the setup wizard.
+ * @param {{ view: string, explicitRoute: boolean }} input
+ */
+export const isPublicDestination = ({ view, explicitRoute }) =>
+  explicitRoute && publicViews.includes(view);
+
+/**
+ * Show the full-tab setup wizard only on its own entry tab (bare Home,
+ * `#setup`, or private agent views), never over an explicit public page.
+ * @param {{ vaultLocked: boolean, pending: boolean, view: string, explicitRoute: boolean }} input
+ */
+export const setupGateVisible = ({ vaultLocked, pending, view, explicitRoute }) =>
+  !vaultLocked && pending && !isPublicDestination({ view, explicitRoute });
+
+/**
+ * Resolve where Home lands when setup finishes. Explicit routes and route
+ * tails (such as `#library/manage/<id>`) are always preserved.
+ * @param {{ landingView: string | null, view: string, tail: string, explicitRoute: boolean }} input
+ * @returns {{ view: string, tail: string } | null}
+ */
+export const postSetupRoute = ({ landingView, view, tail, explicitRoute }) => {
+  if (!landingView) return null;
+  if (tail || isPublicDestination({ view, explicitRoute })) return null;
+  return { view: landingView, tail: '' };
+};
 
 /** @param {string|null} view @param {boolean} browser @param {boolean} dweb */
 export const homeView = (view, browser, dweb) => {
