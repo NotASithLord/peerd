@@ -12,7 +12,7 @@ import {
 import { makeUiRuntimeClient } from '/shared/ui-runtime-client.js';
 import { wordmark } from '/shared/peerd-logo.js';
 import { iconSprite } from '/shared/icons.js';
-import { VaultGate } from './components/vault-gate.js';
+import { VaultGate } from './components/vault-gate-lazy.js';
 
 /**
  * @typedef {object} VaultShellState

@@ -1,13 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  DWEB_SIGNING_KEY_ID,
   DWEB_SIGNING_KEY_STORE,
   DWEB_SIGNING_KEY_SYNC_KEY,
   DWEB_VAULT_IDENTITY_SECRET,
   importSigningKeyFromMaterial,
   loadVerifiedMigratedSigningKey,
   migrateVaultIdentityToIdb,
-  syncAdoptedIdentityToIdb,
   usableDwebSigningKey,
   verifyDwebSigningKey,
 } from '../../extension/shared/dweb-signing-key.js';
@@ -25,7 +23,6 @@ import { createVaultLockLifecycle } from '../../extension/background/routes/vaul
 import { createDwebRollbackGuard, DWEB_HIGH_WATER_KEY } from '../../extension/background/dweb-rollback-guard.js';
 import { rollbackSharePublication } from '../../extension/offscreen/share-publication.js';
 import { createShareRollbackStore } from '../../extension/offscreen/share-rollback-store.js';
-import { runDwebReseedPublication } from '../../extension/offscreen/dweb-reseed-publication.js';
 import { serveVaultAuthority } from '../../extension/offscreen/vault-authority-runtime.js';
 import { makeDwebShare } from '../../extension/background/dweb-share.js';
 import { makeKernelDemandRoutes } from '../../extension/background/kernel-demand-routes.js';
@@ -87,17 +84,6 @@ const memoryKv = () => {
     set: async (key: string, value: any) => { map.set(key, value); },
     raw: map,
   };
-};
-
-const domainBytes = (domain: string, body: string) => {
-  const enc = new TextEncoder();
-  const d = enc.encode(domain);
-  const b = enc.encode(body);
-  const out = new Uint8Array(d.length + 1 + b.length);
-  out.set(d, 0);
-  out[d.length] = 0;
-  out.set(b, d.length + 1);
-  return out;
 };
 
 const waitUntil = async (check: () => boolean, timeoutMs = 2000) => {
@@ -372,12 +358,6 @@ describe('dweb signing key (locked owner policy and recovery)', () => {
   test('User publish actions while locked: share, unshare, and new room join are refused (including after wait), and rename stays local without leaking into reseed', async () => {
     // 1. Share: refused at admission AND refused if vault locks during prepareRuntime before publish.
     let locked = true;
-    let unlockGen = 1;
-    const captureUnlockAuthority = () => {
-      if (locked) return () => false;
-      const g = unlockGen;
-      return () => !locked && unlockGen === g;
-    };
     const hostMsgs: any[] = [];
     let releaseStart!: () => void;
     const startGate = new Promise<void>((r) => { releaseStart = r; });
@@ -1194,6 +1174,7 @@ describe('dweb signing key (locked owner policy and recovery)', () => {
     );
     harness.connect();
     const port1 = createdPorts[0];
+    expect(harness.activePort()).toBe(port1);
     const port2 = { id: 'replacement' };
     harness.replacePort(port2);
     expect(harness.activePort()).toBe(port2);
@@ -1357,7 +1338,7 @@ describe('dweb signing key (locked owner policy and recovery)', () => {
     let releaseAdmit!: () => void;
     let admitEntered!: () => void;
     let admitGate = Promise.resolve();
-    let admitStarted = Promise.resolve();
+    let admitStarted!: Promise<void>;
     const ownerBase = await createBaseNetwork({
       identity: ownerId,
       mesh: ownerMesh,

@@ -5,6 +5,13 @@
 import { decodeAppArt } from './app-art-sanitize.js';
 
 self.onmessage = async (event) => {
+  // A DedicatedWorker can only receive messages from its creator. Browsers
+  // expose those messages with an empty origin; reject any non-empty origin
+  // unless it is this exact extension origin as an additional fail-closed rail.
+  if (event.origin !== '' && event.origin !== location.origin) {
+    self.close();
+    return;
+  }
   const { bytes, kind } = /** @type {{bytes?:unknown, kind?:unknown}} */ (event.data ?? {});
   const uri = await decodeAppArt(bytes, kind, {
     createImageBitmap: (blob) => createImageBitmap(blob),

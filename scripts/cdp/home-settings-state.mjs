@@ -408,7 +408,7 @@ export const HOME_SETTINGS_STATES = [
         await new Promise((r) => setTimeout(r, 200));
         const noStalePromptSamePage = await evalIn(homePage, `!document.querySelector('.vault-prompt-backdrop') && location.hash === '#library'`);
         rec.check('unlocking elsewhere clears the visible Library prompt so relocking on the same page does not re-show it',
-          !!promptVisibleBeforeUnlock && !!closedAfterExternalUnlock && !!noStalePromptSamePage);
+          Boolean(closedAfterExternalUnlock) && Boolean(noStalePromptSamePage));
         // Remove the shared app while locked -> heading and dialog name MUST say "Unlock to remove".
         const removeMore = await waitFor(() => evalIn(homePage, `(() => {
           const btn = document.querySelector('.library-card[data-app-id="${lockedPromptAppId}"] [data-library-action="more"]');

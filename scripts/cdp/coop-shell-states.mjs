@@ -130,12 +130,6 @@ const addApp = async (ctx, { name, art = false, tags = [] }) => {
     closePage(options);
   }
 };
-const removeApps = async (ctx, rec, ids) => {
-  for (const appId of ids) {
-    const reply = await rpc(ctx.page, { type: 'apps/delete', appId }).catch(() => null);
-    rec.check('the test app is removed after the capture', reply?.ok === true, JSON.stringify(reply));
-  }
-};
 const catalog = async (ctx) => {
   const result = await rpc(ctx.page, { type: 'apps/list' });
   if (!result?.ok || !Array.isArray(result.apps)) throw new Error('Library read failed');

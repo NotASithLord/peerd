@@ -461,7 +461,7 @@ describe('kernel executable owner', () => {
 
   test('app/actor-chat is captured at demand entry and never runs after a later unlock during route load', async () => {
     const kernelSrc = readFileSync(join(import.meta.dir, '../../extension/background/vault-kernel.js'), 'utf8');
-    const captureMatch = /captureContext:\s*\(n\)\s*=>\s*(\/(?:\\.|[^/\n])+\/)\.test\(n\)/.exec(kernelSrc);
+    const captureMatch = /captureContext:\s*\(n\)\s*=>\s*(\/(?:\\[^\n]|[^/\\\n])+\/)\.test\(n\)/.exec(kernelSrc);
     expect(captureMatch).not.toBeNull();
     const captureRegex = new RegExp(captureMatch![1].slice(1, -1));
     expect(captureRegex.test('app/actor-chat')).toBe(true);
