@@ -1072,6 +1072,7 @@ export const createBaseNetwork = async ({
         linkedCount: links.length,
         presentCount: present.length,
         dhtSize: node.dht?.routingTable?.size?.() ?? 0,
+        announcedHashes: node.content.announcedHashes(),
       };
     },
 

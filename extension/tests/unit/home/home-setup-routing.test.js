@@ -154,7 +154,7 @@ const mountRealHome = async ({ query = '?shell=browser', hash = '#start', state,
 };
 
 let stateGen = 1;
-const makeKernelState = ({ settingsPatch = {}, onboardingComplete = false } = {}) => {
+const makeKernelState = ({ settingsPatch = {}, onboardingComplete = false, vaultLocked = false } = {}) => {
   const state = {
     projection: {
       schema: KERNEL_STATE_SCHEMA,
@@ -169,7 +169,7 @@ const makeKernelState = ({ settingsPatch = {}, onboardingComplete = false } = {}
     },
     hydrated: true,
     vault: {
-      initialized: true, locked: false, unlockedAt: 100,
+      initialized: true, locked: vaultLocked, unlockedAt: vaultLocked ? 0 : 100,
       prfEnrolled: false, hasRecovery: true, lockReason: null,
     },
     settings: {
@@ -346,5 +346,112 @@ describe('home.js: setup routing keeps public pages and Manage through setup', (
       if (origView === null) localStorage.removeItem('peerd.home.activeView');
       else localStorage.setItem('peerd.home.activeView', origView);
     }
+  });
+
+  it('B10 & B18: refreshes lock state and keeps the warning and unlock prompt when a lock reply arrives while Home reports unlocked', async () => {
+    const nextLocked = () => makeKernelState({
+      vaultLocked: true,
+      settingsPatch: { dwebChoiceMade: true, dwebEnabled: true },
+      onboardingComplete: true,
+    });
+    const nextUnlocked = () => makeKernelState({
+      vaultLocked: false,
+      settingsPatch: { dwebChoiceMade: true, dwebEnabled: true },
+      onboardingComplete: true,
+    });
+    let stateGetCalls = 0;
+    const h = await mountRealHome({
+      query: '?shell=browser',
+      hash: '#library',
+      state: nextUnlocked(),
+      onMessage: (msg) => {
+        if (msg?.type === 'state/get') { stateGetCalls += 1; return { ok: true, state: nextLocked() }; }
+        if (msg?.type === 'apps/list') return { ok: true, apps: [] };
+        if (msg?.type === 'apps/import-git') return { ok: false, error: 'vault-locked' };
+        return undefined;
+      },
+    });
+    try {
+      const libReady = await waitUntil(() => !!h.root.querySelector('.library-more'));
+      expect(libReady).toBe(true);
+      /** @type {HTMLButtonElement} */ (h.root.querySelector('.library-more')).click();
+      await waitUntil(() => [...h.root.querySelectorAll('.library-menu-item')].some((b) => b.textContent?.includes('Import from Git')));
+      /** @type {HTMLButtonElement} */ ([...h.root.querySelectorAll('.library-menu-item')].find((b) => b.textContent?.includes('Import from Git'))).click();
+      await waitUntil(() => !!h.root.querySelector('.library-git-import input'));
+      const urlInput = /** @type {HTMLInputElement} */ (h.root.querySelector('.library-git-import input'));
+      urlInput.value = 'https://github.com/example/demo-app';
+      urlInput.dispatchEvent(new Event('input'));
+      m.redraw.sync();
+
+      const beforeStateGets = stateGetCalls;
+      /** @type {HTMLButtonElement} */ ([...h.root.querySelectorAll('.library-git-import button')].find((b) => b.textContent === 'Import')).click();
+      const kept = await waitUntil(() =>
+        stateGetCalls > beforeStateGets
+        && !!h.root.querySelector('.vault-prompt-backdrop')
+        && (h.root.querySelector('.library-git-import')?.textContent ?? '').includes('Peerd is locked'));
+      expect(kept).toBe(true);
+      // Force another render to ensure nothing strips the warning or unlock prompt.
+      m.redraw.sync();
+      expect(!!h.root.querySelector('.vault-prompt-backdrop')).toBe(true);
+      expect(h.root.querySelector('.library-git-import')?.textContent ?? '').toContain('Peerd is locked');
+
+      // When Peerd confirms unlock, both the unlock prompt and form warning clear.
+      h.pushState(nextUnlocked());
+      const unlocked = await waitUntil(() =>
+        !h.root.querySelector('.vault-prompt-backdrop')
+        && !(h.root.querySelector('.library-git-import')?.textContent ?? '').includes('Peerd is locked'));
+      expect(unlocked).toBe(true);
+    } finally { h.cleanup(); }
+
+    // Same stale-unlocked lock-reply flow for Discover maker rename (B10).
+    let discStateGets = 0;
+    const makerDid = 'did:key:z6MkmakerB10TestKey111111111111111111111111111111';
+    const d = await mountRealHome({
+      query: '?shell=browser',
+      hash: `#discover/maker/${encodeURIComponent(makerDid)}`,
+      state: nextUnlocked(),
+      onMessage: (msg) => {
+        if (msg?.type === 'state/get') { discStateGets += 1; return { ok: true, state: nextLocked() }; }
+        if (msg?.type === 'bootstrap/ready') return { ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } };
+        if (msg?.type === 'dweb/distributed/info') return { ok: true, running: true, linkedCount: 1, did: 'did:key:z6Mkself' };
+        if (msg?.type === 'dweb/base/heard') return { ok: true, apps: [] };
+        if (msg?.type === 'apps/list') return { ok: true, apps: [] };
+        if (msg?.type === 'contacts/list') return { ok: true, contacts: [] };
+        if (msg?.type === 'dweb/blocked-peers') return { ok: true, blocked: [] };
+        if (msg?.type === 'contacts/set') return { ok: false, error: 'vault-locked' };
+        return undefined;
+      },
+    });
+    try {
+      const makerReady = await waitUntil(() => !!d.root.querySelector('[data-maker-menu]'));
+      expect(makerReady).toBe(true);
+      /** @type {HTMLButtonElement} */ (d.root.querySelector('[data-maker-menu]')).click();
+      await waitUntil(() => [...d.root.querySelectorAll('button')].some((b) => b.textContent === 'Add a name'));
+      /** @type {HTMLButtonElement} */ ([...d.root.querySelectorAll('button')].find((b) => b.textContent === 'Add a name')).click();
+      await waitUntil(() => !!d.root.querySelector('#disc-rename-name'));
+      const nameInput = /** @type {HTMLInputElement} */ (d.root.querySelector('#disc-rename-name'));
+      nameInput.value = 'Bobby';
+      nameInput.dispatchEvent(new Event('input'));
+      m.redraw.sync();
+
+      const beforeDiscGets = discStateGets;
+      /** @type {HTMLButtonElement} */ (d.root.querySelector('.disc-rename button[type="submit"]')).click();
+      const keptDisc = await waitUntil(() =>
+        discStateGets > beforeDiscGets
+        && !!d.root.querySelector('.vault-prompt-backdrop')
+        && (d.root.querySelector('.disc-rename')?.textContent ?? '').includes('locked'));
+      expect(keptDisc).toBe(true);
+      m.redraw.sync();
+      expect(!!d.root.querySelector('.vault-prompt-backdrop')).toBe(true);
+      expect(d.root.querySelector('.disc-rename')?.textContent ?? '').toContain('locked');
+      expect(/** @type {HTMLInputElement} */ (d.root.querySelector('#disc-rename-name')).value).toBe('Bobby');
+
+      d.pushState(nextUnlocked());
+      const unlockedDisc = await waitUntil(() =>
+        !d.root.querySelector('.vault-prompt-backdrop')
+        && !(d.root.querySelector('.disc-rename')?.textContent ?? '').includes('Peerd is locked'));
+      expect(unlockedDisc).toBe(true);
+      expect(/** @type {HTMLInputElement} */ (d.root.querySelector('#disc-rename-name')).value).toBe('Bobby');
+    } finally { d.cleanup(); }
   });
 });

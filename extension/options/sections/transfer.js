@@ -22,13 +22,17 @@ const IMPORT_NOT_STARTED_CODES = new Set([
 /** @param {string | null | undefined} did */
 const displayDid = (did) => did || 'unknown';
 /** @param {any} summary */
-const hasApplicableImport = (summary) => !!summary && (
+const hasOtherImportContent = (summary) => !!summary && (
   summary.settingsKeys?.length > 0
   || summary.hasSecrets
-  || (summary.hasIdentityRecord && !summary.dwebDropped)
   || summary.memoryDocs > 0
   || summary.hooks > 0
   || summary.endpointUrls?.length > 0
+);
+/** @param {any} summary */
+const hasApplicableImport = (summary) => !!summary && (
+  hasOtherImportContent(summary)
+  || (summary.hasIdentityRecord && !summary.dwebDropped)
 );
 /** @param {any} counts */
 const describeImportedCounts = (counts = {}) =>
@@ -51,7 +55,7 @@ const describeImportError = (error) => {
   return (/** @type {Record<string, string>} */ ({
     'wrong-passphrase': 'Wrong passphrase for this backup’s encrypted credentials or peer identity.',
     'vault-locked': 'Vault is locked. Unlock it in the Peerd panel, then try again.',
-    'dweb-identity-in-use': 'This identity cannot be replaced while locally authored apps are shared. Unshare them first, then try again.',
+    'dweb-identity-in-use': 'You used this identity to share apps. Keep it to import the rest of the backup, or cancel.',
     'dweb-identity-unavailable': 'Peer identity restore is unavailable in this build. Update Peerd Preview, then try again.',
     'dweb-identity-dweb-disabled': 'Peer identity restore is unavailable because the peer network is disabled in this build.',
     'dweb-identity-vault-locked': 'Vault is locked. Unlock it in the Peerd panel, then try again.',
@@ -74,7 +78,7 @@ const describeSettingValue = (value) => {
 /** @typedef {import('./reset-row.js').Send} Send */
 
 export const TransferSection = {
-  /** @param {{ state: any, attrs: { send: Send, state?: any, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } } }} vnode */
+  /** @param {{ state: any, attrs: { send: Send, state?: any, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } } }} vnode */
   oninit(vnode) {
     vnode.state.mounted = true;
     vnode.state.downloadGeneration = 0;
@@ -97,6 +101,8 @@ export const TransferSection = {
     vnode.state.restoreFocusToReview = false;
     vnode.state.focusImportFileOnUpdate = false;
     vnode.state.focusImportStatusOnUpdate = false;
+    vnode.state.artifactFileInput = null;
+    vnode.state.focusedArtifactTarget = false;
     // Artifacts (.peerd app/notebook/vm files — DESIGN-10). Same
     // inspect-then-apply shape as the settings import above, but a
     // separate state island: artifacts and settings never mix.
@@ -147,9 +153,9 @@ export const TransferSection = {
     vnode.state.downloadGeneration += 1;
   },
 
-  /** @param {{ attrs: { send: Send, state?: any, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} rootVnode */
+  /** @param {{ attrs: { send: Send, state?: any, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} rootVnode */
   view: ({ attrs, state: ui }) => {
-    const { send, state } = attrs;
+    const { send, state, target } = attrs;
     ui.latestAttrs = attrs;
     const readLiveVault = () => {
       const snap = ui.latestAttrs?.getVaultSnapshot?.();
@@ -321,6 +327,8 @@ export const TransferSection = {
       ui.replacementPending = false;
       const file = e.target.files?.[0];
       if (!file) return;
+      // Clear value right after taking the File so selecting the same path again fires change.
+      e.target.value = '';
       ui.importInspectBusy = true;
       m.redraw();
       if (file.size > MAX_BACKUP_FILE_BYTES) {
@@ -371,6 +379,8 @@ export const TransferSection = {
       ui.artifactEnvelope = null;
       const file = e.target.files?.[0];
       if (!file) return;
+      // Clear value right after taking the File so selecting the same path again fires change.
+      e.target.value = '';
       let exportFileLimitBytes;
       try {
         ({ EXPORT_FILE_LIMIT_BYTES: exportFileLimitBytes } = await import('/peerd-engine/artifact.js'));
@@ -532,6 +542,10 @@ export const TransferSection = {
           ui.identityConflict = reply.conflict;
           ui.replacementPending = false;
           ui.importMsg = null;
+        } else if (reply?.error === 'dweb-identity-in-use') {
+          ui.identityConflict = { ...(reply.conflict ?? ui.identityConflict ?? {}), inUse: true };
+          ui.replacementPending = false;
+          ui.importMsg = null;
         } else {
           ui.importMsg = {
             ok: false,
@@ -571,6 +585,22 @@ export const TransferSection = {
       m('input', {
         id: 'peerd-artifact-file', type: 'file', accept: '.peerd',
         disabled: ui.artifactBusy,
+        oncreate: (/** @type {{ dom: HTMLInputElement }} */ inputVnode) => {
+          ui.artifactFileInput = inputVnode.dom;
+          if (target === 'file-import' && !ui.focusedArtifactTarget && !inputVnode.dom.disabled) {
+            ui.focusedArtifactTarget = true;
+            inputVnode.dom.scrollIntoView?.({ block: 'center' });
+            inputVnode.dom.focus({ preventScroll: true });
+          }
+        },
+        onupdate: (/** @type {{ dom: HTMLInputElement }} */ inputVnode) => {
+          ui.artifactFileInput = inputVnode.dom;
+          if (target === 'file-import' && !ui.focusedArtifactTarget && !inputVnode.dom.disabled) {
+            ui.focusedArtifactTarget = true;
+            inputVnode.dom.scrollIntoView?.({ block: 'center' });
+            inputVnode.dom.focus({ preventScroll: true });
+          }
+        },
         onchange: onArtifactFile,
       }),
       ui.artifactSummary ? m('.import-summary', [
@@ -597,6 +627,7 @@ export const TransferSection = {
               ui.artifactInspectGeneration += 1;
               ui.artifactEnvelope = null;
               ui.artifactSummary = null;
+              if (ui.artifactFileInput) ui.artifactFileInput.value = '';
             },
           }, 'Cancel'),
         ]),
@@ -729,11 +760,15 @@ export const TransferSection = {
           ui.identityConflict.existingUnreadable
             ? m('p', ['This install’s local peer identity is unreadable. The backup contains ',
                 m('code.identity-did', displayDid(ui.identityConflict.incomingDid)), '.'])
-            : m('p', ['This install uses ', m('code.identity-did', displayDid(ui.identityConflict.existingDid)),
+            : m('p', ['Your current identity is ', m('code.identity-did', displayDid(ui.identityConflict.existingDid)),
                 '; the backup uses ', m('code.identity-did', displayDid(ui.identityConflict.incomingDid)), '.']),
-          m('p.hint', ui.identityConflict.existingUnreadable
-            ? 'Keeping the current data imports the other backup sections only. Restoring the backup discards the damaged identity data.'
-            : 'Keeping it imports the other backup sections only. Replacing changes the permanent peer identity seen by existing peers.'),
+          m('p.hint', ui.identityConflict.inUse
+            ? (hasOtherImportContent(ui.importSummary)
+              ? 'You used this identity to share apps. Keep it to import the rest of the backup, or cancel.'
+              : 'You used this identity to share apps, so it cannot be replaced. This backup has nothing else to import.')
+            : ui.identityConflict.existingUnreadable
+              ? 'Keeping the current data imports the other backup sections only. Restoring the backup discards the damaged identity data.'
+              : 'Keeping it imports the other backup sections only. Replacing changes the permanent peer identity seen by existing peers.'),
         ]) : null,
         ui.identityConflict && ui.replacementPending ? m('.identity-replace-confirmation', {
           id: 'identity-replace-confirmation', role: 'alert', tabindex: -1,
@@ -757,8 +792,10 @@ export const TransferSection = {
           'After restore starts, it cannot be canceled. Keep this page open until it finishes.') : null,
         m('div', { style: 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;' }, [
           ui.identityConflict
+            ? (!ui.identityConflict.inUse || hasOtherImportContent(ui.importSummary)
               ? m('button.primary', { type: 'button', disabled: ui.importBusy, onclick: () => doImport('skip') },
                 ui.importBusy ? 'Importing…' : 'Keep current identity & import rest')
+              : null)
             : m('button.primary', {
                 type: 'button',
                 disabled: ui.importBusy || !hasApplicableImport(ui.importSummary)
@@ -766,7 +803,7 @@ export const TransferSection = {
                 onclick: () => doImport('normal'),
               },
                 ui.importBusy ? 'Importing…' : hasApplicableImport(ui.importSummary) ? 'Apply import' : 'Nothing to restore'),
-          ui.identityConflict
+          ui.identityConflict && !ui.identityConflict.inUse
             ? ui.replacementPending
               ? m('button.danger', { type: 'button', disabled: ui.importBusy, onclick: () => doImport('replace') },
                   ui.importBusy ? 'Replacing identity…'

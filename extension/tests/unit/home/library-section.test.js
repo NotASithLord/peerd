@@ -319,6 +319,8 @@ describe('home.library', () => {
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(apps) }),
       'contacts/list': () => ({ ok: true, contacts: [{ did: publisher, saved: true, name: 'Sam' }] }),
+      'bootstrap/ready': () => ({ ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } }),
+      'dweb/distributed/info': () => ({ ok: true, running: true, announcedHashes: [version_id] }),
     });
     const { root, unmount } = await mountView(send, { dweb: true, onDetails: (id) => { opened.push(id); } });
     try {
@@ -476,7 +478,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      expect(root.textContent).toContain('People get everything saved in this app.');
+      expect(root.textContent).toContain('Your ordinary saved data stays on this computer.');
       const input = need(root, '.library-share input', HTMLInputElement);
       expect(input).toBeTruthy();
       expect(input.disabled).toBe(false);        // editable on first share
@@ -525,6 +527,8 @@ describe('home.library', () => {
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(seeded) }),
       'dweb/app-local-changes': () => ({ ok: true, changed }),
+      'bootstrap/ready': () => ({ ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } }),
+      'dweb/distributed/info': () => ({ ok: true, running: true, announcedHashes: [version_id] }),
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
@@ -558,6 +562,8 @@ describe('home.library', () => {
       'apps/list': () => ({ ok: true, apps: [installed] }),
       'contacts/list': () => ({ ok: true, contacts: [{ did: publisher, saved: true, name: 'Sam' }] }),
       'apps/make-version': () => ({ ok: true, app: version }),
+      'bootstrap/ready': () => ({ ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } }),
+      'dweb/distributed/info': () => ({ ok: true, running: true, announcedHashes: [version_id] }),
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
@@ -1300,5 +1306,951 @@ describe('home.library', () => {
       expect(names(root)).toEqual(['Snake Game', 'Calculator']);
       expect(root.textContent.includes('boom')).toBe(false);
     } finally { unmount(); }
+  });
+
+  it('B12: Library suppresses Sharing when host is stopped or release is not announced, and restores it only when announced', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'c'.repeat(64);
+    const sharedApp = {
+      ...FIXTURE[0], shared: true,
+      dweb: { local: true, slug: 'calc', publisher, hash: version_id, version_id, uri: `peerd://${publisher}/${version_id}` },
+    };
+    let leaseStatus = 'idle';
+    let infoReply = { ok: true, running: false, announcedHashes: /** @type {string[]} */ ([]) };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(sharedApp)] }),
+      'bootstrap/ready': () => ({ ok: true, featureLeases: { leases: { dweb: { status: leaseStatus } } } }),
+      'dweb/distributed/info': () => infoReply,
+    });
+    const { root, unmount } = await mountView(send, { dweb: true });
+    try {
+      // Host lease idle -> must NOT say Sharing even though dweb preference is enabled.
+      expect(need(root, '.library-meta').textContent).toBe('You made this');
+
+      // Host active and running, but release hash is NOT announced -> still must NOT say Sharing.
+      leaseStatus = 'active';
+      infoReply = { ok: true, running: true, announcedHashes: [] };
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(need(root, '.library-meta').textContent).toBe('You made this');
+
+      // Host active, running, and locally announces this exact release hash -> shows Sharing.
+      infoReply = { ok: true, running: true, announcedHashes: [version_id] };
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(need(root, '.library-meta').textContent).toBe('You made this \u00b7 Sharing');
+
+      // Host stops -> suppresses Sharing again.
+      infoReply = { ok: true, running: false, announcedHashes: [] };
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(need(root, '.library-meta').textContent).toBe('You made this');
+    } finally { unmount(); }
+  });
+
+  it('B13: share dialogs explain save exclusion, other files warning, staying online, version placement and link opening', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'd'.repeat(64);
+    const base = { dwapp_id: 'e'.repeat(64), publisher, version_id };
+    const firstApp = { ...FIXTURE[0], id: 'app-first', name: 'Local app', source: 'local' };
+    const versionApp = { ...FIXTURE[0], id: 'app-ver', name: 'My version', source: 'local', dweb: { local: true, based_on: base } };
+    const linkApp = { ...FIXTURE[0], id: 'app-link', name: 'Peer app', source: 'dweb', shared: true, dweb: { ...base, uri: `peerd://${publisher}/${version_id}` } };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [firstApp, versionApp, linkApp] }),
+      'bootstrap/ready': () => ({ ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } }),
+      'dweb/distributed/info': () => ({ ok: true, running: true, announcedHashes: [version_id] }),
+    });
+    const { root, unmount } = await mountView(send, { dweb: true });
+    try {
+      // First share dialog.
+      await openManage(root, 'app-first');
+      clickText(root, '.pd-menu-row', 'Share');
+      await flush();
+      const firstText = need(root, '.library-share').textContent ?? '';
+      expect(firstText.includes('everything saved in this app')).toBe(false);
+      expect(firstText).toContain('ordinary saved data');
+      expect(firstText).toContain('Other files inside the app are shared');
+      expect(firstText).toContain('Keep Peerd open');
+      need(root, '.library-share [aria-label="Close"]').click();
+      await flush();
+
+      // Version share dialog.
+      await openManage(root, 'app-ver');
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
+      const verText = need(root, '.library-share').textContent ?? '';
+      expect(verText).toContain('If Discover lists the original app, it shows your version with it.');
+      expect(verText).toContain('ordinary saved data');
+      expect(verText).toContain('Keep Peerd open');
+      need(root, '.library-share [aria-label="Close"]').click();
+      await flush();
+
+      // Link dialog explains how to open the link in Discover.
+      await openManage(root, 'app-link');
+      clickText(root, '.pd-menu-row', 'Share link');
+      await flush();
+      const linkText = need(root, '.library-share').textContent ?? '';
+      expect(linkText).toContain('In Discover, select Open a shared link and paste the link.');
+    } finally { unmount(); }
+  });
+
+  it('B14 & O05: imported app shows Imported (never You made this) and unknown maker shows short key in Library and Manage', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32).fill(7));
+    const importedApp = { ...FIXTURE[0], id: 'app-imp', name: 'Imported tool', source: 'imported', lastOpenedAt: 5000 };
+    const peerApp = {
+      ...FIXTURE[1], id: 'app-peer', name: 'Peer tool', source: 'dweb',
+      dweb: { publisher, dwapp_id: 'f'.repeat(64), version_id: '1'.repeat(64), uri: `peerd://${publisher}/${'1'.repeat(64)}` },
+    };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [importedApp, peerApp] }),
+      'contacts/list': () => ({ ok: true, contacts: [] }),
+    });
+    const { root, unmount } = await mountView(send, { dweb: true });
+    try {
+      const recentCaption = need(root, '.library-recent .library-caption').textContent ?? '';
+      expect(recentCaption).toContain('Imported');
+      expect(recentCaption.includes('You made this')).toBe(false);
+
+      const impMeta = need(root, '[data-app-id="app-imp"] .library-meta').textContent ?? '';
+      expect(impMeta).toBe('Imported');
+      await openManage(root, 'app-imp');
+      const impManage = need(root, '.library-manage-id').textContent ?? '';
+      expect(impManage).toContain('Imported');
+      expect(impManage.includes('You made this')).toBe(false);
+      need(root, '.library-manage [aria-label="Close"]').click();
+      await flush();
+
+      const short = publisher.slice(-8);
+      expect(need(root, '[data-app-id="app-peer"] .library-meta').textContent).toBe(`By ${short}`);
+      await openManage(root, 'app-peer');
+      expect(need(root, '.library-manage-id').textContent).toContain(`By ${short}`);
+    } finally { unmount(); }
+  });
+
+  it('B15: Start and Find refresh when returning to the tab and show the latest successful list', async () => {
+    let currentApps = [
+      { ...FIXTURE[0], id: 'app-1', name: 'Old Name', updatedAt: 1000 },
+    ];
+    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(currentApps) }) });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, { view: () => m(StartSection, { send }) });
+      await flush();
+      expect([...root.querySelectorAll('.start-tile')].map((t) => t.textContent)).toEqual(['OOld Name']);
+
+      // Apps change in another tab (renamed + added).
+      currentApps = [
+        { ...FIXTURE[0], id: 'app-1', name: 'Renamed App', updatedAt: 2000 },
+        { ...FIXTURE[1], id: 'app-2', name: 'Fresh App', updatedAt: 3000 },
+      ];
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect([...root.querySelectorAll('.start-tile')].map((t) => t.textContent)).toEqual(['FFresh App', 'RRenamed App']);
+
+      // Remove Fresh App, open Find -> Find uses the latest list.
+      currentApps = [{ ...FIXTURE[0], id: 'app-1', name: 'Renamed App', updatedAt: 2000 }];
+      need(root, '.new-search').click();
+      await flush();
+      const dialogText = need(root, 'dialog.find-dialog').textContent ?? '';
+      expect(dialogText).toContain('Renamed App');
+      expect(dialogText.includes('Fresh App')).toBe(false);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: missing manageId consumes the request once after a good read and reports that the app is gone', async () => {
+    let shownCalls = 0;
+    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: structuredClone(FIXTURE) }) });
+    const { root, unmount } = await mountView(send, {
+      manageId: 'app-deleted',
+      onManageShown: () => { shownCalls += 1; },
+    });
+    try {
+      expect(shownCalls).toBe(1);
+      expect(root.querySelector('.library-manage')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('no longer in your Library');
+    } finally { unmount(); }
+  });
+
+  it('B12: Library reads current participation setting on refresh after turning dweb on elsewhere and requires an announcement for Chat rooms', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const version_id = 'c'.repeat(64);
+    const sharedApp = {
+      ...FIXTURE[0], id: 'app-shared', name: 'Shared app', shared: true,
+      dweb: { local: true, slug: 'calc', publisher, hash: version_id, version_id, uri: `peerd://${publisher}/${version_id}` },
+    };
+    const chatRooms = {
+      ...FIXTURE[1], id: 'app-commons', name: 'Chat rooms', source: 'dweb',
+      dweb: { uri: null, publisher: null, hash: null, seed: 'commons' },
+    };
+    let dweb = false;
+    let readyCalls = 0;
+    let infoCalls = 0;
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(sharedApp), structuredClone(chatRooms)] }),
+      'bootstrap/ready': () => { readyCalls += 1; return { ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } }; },
+      'dweb/distributed/info': () => { infoCalls += 1; return { ok: true, running: true, announcedHashes: [version_id] }; },
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, { view: () => m(LibrarySection, { send, dweb }) });
+      await flush();
+      expect(readyCalls).toBe(0);
+      expect(need(root, '[data-app-id="app-shared"] .library-meta').textContent).toBe('You made this');
+      expect(need(root, '[data-app-id="app-commons"] .library-meta').textContent).toBe('By Peerd');
+
+      // Participation is turned on elsewhere; returning to Library triggers focus refresh using the current setting.
+      dweb = true;
+      m.redraw.sync();
+      await flush();
+      const readyBeforeFocus = readyCalls;
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(readyCalls).toBeGreaterThan(readyBeforeFocus);
+      expect(infoCalls).toBeGreaterThan(0);
+      expect(need(root, '[data-app-id="app-shared"] .library-meta').textContent).toBe('You made this \u00b7 Sharing');
+      // Built-in Chat rooms has no release hash/announcement so it must NOT show Sharing.
+      expect(need(root, '[data-app-id="app-commons"] .library-meta').textContent).toBe('By Peerd');
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: switching from a missing manageId to a valid one before apps/list resolves opens the valid app without clearing it or reporting it missing', async () => {
+    /** @type {(value: any) => void} */
+    let resolveList = () => {};
+    let manageId = /** @type {string | null} */ ('app-missing');
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const send = makeSend({
+      'apps/list': () => new Promise((r) => { resolveList = r; }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send,
+          manageId,
+          onManageShown: (/** @type {string | undefined} */ shownId) => {
+            shownCalls.push(shownId);
+            if (!shownId || manageId === shownId) manageId = null;
+          },
+        }),
+      });
+      await flush();
+      // Switch to a valid app before apps/list arrives.
+      manageId = FIXTURE[0].id;
+      m.redraw.sync();
+      await flush();
+
+      resolveList({ ok: true, apps: structuredClone(FIXTURE) });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      expect(need(root, '.library-manage-id').textContent).toContain(FIXTURE[0].name);
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(shownCalls.length).toBe(1);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: a later peerd:app-installed event does not reopen a closed Manage dialog', async () => {
+    let manageId = /** @type {string | null} */ (FIXTURE[0].id);
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: structuredClone(FIXTURE) }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send,
+          manageId,
+          onManageShown: () => { manageId = null; m.redraw(); },
+        }),
+      });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+
+      // Close Manage dialog.
+      need(root, '.library-manage [aria-label="Close"]').click();
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+
+      // Later install event refreshes Library; Manage dialog must remain closed.
+      window.dispatchEvent(new CustomEvent('peerd:app-installed', { detail: { appId: 'app-new' } }));
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: a Manage request arriving during an in-flight focus refresh clears stale state when confirmation returns empty and keeps timer refreshes running', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const newApp = { ...FIXTURE[0], id: 'app-42', name: 'New App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+      expect(listCall).toBe(1);
+      expect(typeof listTick).toBe('function');
+
+      // Start a focus refresh before #library/manage/app-42 arrives.
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(pendingLists.length).toBe(1);
+
+      // Open #library/manage/app-42 before the focus refresh replies.
+      manageId = 'app-42';
+      m.redraw.sync();
+      await flush();
+
+      // Must not prematurely clear manageId or report the app missing.
+      expect(manageId).toBe('app-42');
+      expect(shownCalls.length).toBe(0);
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(pendingLists.length).toBe(2);
+
+      // Focus refresh resolves with app-42 -> Manage opens cleanly.
+      pendingLists[0]({ ok: true, apps: [structuredClone(newApp)] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      expect(need(root, '.library-manage-id').textContent).toContain('New App 42');
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+
+      // Newer confirmation read returns empty -> clear stale Manage state and report missing once.
+      pendingLists[1]({ ok: true, apps: [] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('That app is no longer in your Library.');
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+
+      // Automatic 15-second Library refreshes must keep sending apps/list.
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(4);
+      pendingLists[2]({ ok: true, apps: [] });
+      await flush();
+      expect(shownCalls).toEqual(['app-42']);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(5);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: stale focus reply followed by empty confirmation before the next render reports missing once and keeps timer refreshes running', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const newApp = { ...FIXTURE[0], id: 'app-42', name: 'New App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      manageId = 'app-42';
+      m.redraw.sync();
+      await flush();
+      expect(pendingLists.length).toBe(2);
+
+      // Both replies arrive before the next render.
+      pendingLists[0]({ ok: true, apps: [structuredClone(newApp)] });
+      pendingLists[1]({ ok: true, apps: [] });
+      await flush();
+
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('That app is no longer in your Library.');
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(4);
+      pendingLists[2]({ ok: true, apps: [] });
+      await flush();
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(5);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: a cached Manage match stays pending until a later read confirms it, reports missing once after the next render, and keeps timer refreshes running', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const cachedApp = { ...FIXTURE[0], id: 'app-42', name: 'Cached App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [structuredClone(cachedApp)] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+      expect(listCall).toBe(1);
+      expect(typeof listTick).toBe('function');
+
+      // Start an earlier focus refresh before #library/manage/app-42 arrives.
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(pendingLists.length).toBe(1);
+
+      // Open #library/manage/app-42 while app-42 is still in the cached list.
+      manageId = 'app-42';
+      m.redraw.sync();
+      await flush();
+
+      // Manage opens from cache and Home returns to #library, while a fresh read starts after the request.
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      expect(need(root, '.library-manage-id').textContent).toContain('Cached App 42');
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+      expect(pendingLists.length).toBe(2);
+
+      // The focus read started before the request must not confirm the cached match.
+      pendingLists[0]({ ok: true, apps: [structuredClone(cachedApp)] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+
+      // Fresh read started after the request returns empty -> close Manage and report missing once.
+      pendingLists[1]({ ok: true, apps: [] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('That app is no longer in your Library.');
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+
+      // Automatic 15-second Library refreshes must keep sending apps/list.
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(4);
+      pendingLists[2]({ ok: true, apps: [] });
+      await flush();
+      expect(shownCalls).toEqual(['app-42']);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(5);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: a cached Manage match whose fresh empty reply arrives before the next render reports missing once and keeps timer refreshes running', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const cachedApp = { ...FIXTURE[0], id: 'app-42', name: 'Cached App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [structuredClone(cachedApp)] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+      expect(listCall).toBe(1);
+
+      // Open #library/manage/app-42 while app-42 is in the cached list; reply arrives before the next render.
+      manageId = 'app-42';
+      m.redraw.sync();
+      expect(pendingLists.length).toBe(1);
+      pendingLists[0]({ ok: true, apps: [] });
+      await flush();
+
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('That app is no longer in your Library.');
+      expect(shownCalls).toEqual(['app-42']);
+      expect(manageId).toBe(null);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(3);
+      pendingLists[1]({ ok: true, apps: [] });
+      await flush();
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(4);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: explicit Manage dismissal on a cached match stays closed without an alert when the confirmation read returns empty', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const cachedApp = { ...FIXTURE[0], id: 'app-42', name: 'Cached App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [structuredClone(cachedApp)] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+
+      manageId = 'app-42';
+      m.redraw.sync();
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      expect(pendingLists.length).toBe(1);
+
+      need(root, '.library-manage [aria-label="Close"]').click();
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+
+      pendingLists[0]({ ok: true, apps: [] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(shownCalls).toEqual(['app-42']);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(3);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: explicit Manage dismissal stays closed when the confirmation read arrives', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const newApp = { ...FIXTURE[0], id: 'app-42', name: 'New App 42' };
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    let listTick = /** @type {(() => void) | null} */ (null);
+    const realSetInterval = window.setInterval;
+    window.setInterval = /** @type {typeof window.setInterval} */ ((/** @type {TimerHandler} */ handler, /** @type {number | undefined} */ timeout) => {
+      if (timeout === 15000) listTick = /** @type {() => void} */ (handler);
+      return realSetInterval(() => {}, timeout);
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      try {
+        m.mount(root, {
+          view: () => m(LibrarySection, {
+            send,
+            manageId,
+            onManageShown: (/** @type {string | undefined} */ shownId) => {
+              shownCalls.push(shownId);
+              if (!shownId || manageId === shownId) manageId = null;
+            },
+          }),
+        });
+      } finally { window.setInterval = realSetInterval; }
+      await flush();
+
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      manageId = 'app-42';
+      m.redraw.sync();
+      await flush();
+      expect(pendingLists.length).toBe(2);
+
+      // Focus reply opens Manage, then the user explicitly closes it.
+      pendingLists[0]({ ok: true, apps: [structuredClone(newApp)] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeTruthy();
+      need(root, '.library-manage [aria-label="Close"]').click();
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+
+      // Confirmation read arrives with app-42 -> Manage must remain closed and timer must keep ticking.
+      pendingLists[1]({ ok: true, apps: [structuredClone(newApp)] });
+      await flush();
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(shownCalls).toEqual(['app-42']);
+
+      listTick?.();
+      await flush();
+      expect(listCall).toBe(4);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B16: confirms a missing Manage target only with a list read started after the request', async () => {
+    let listCall = 0;
+    /** @type {Array<(value: any) => void>} */
+    const pendingLists = [];
+    let manageId = /** @type {string | null} */ (null);
+    /** @type {Array<string | undefined>} */
+    const shownCalls = [];
+    const send = makeSend({
+      'apps/list': () => {
+        listCall += 1;
+        if (listCall === 1) return { ok: true, apps: [] };
+        return new Promise((r) => { pendingLists.push(r); });
+      },
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send,
+          manageId,
+          onManageShown: (/** @type {string | undefined} */ shownId) => {
+            shownCalls.push(shownId);
+            if (!shownId || manageId === shownId) manageId = null;
+          },
+        }),
+      });
+      await flush();
+
+      // Start focus refresh (listCall 2) before manage request.
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(pendingLists.length).toBe(1);
+
+      // Navigate to missing target before focus refresh finishes.
+      manageId = 'app-missing-42';
+      m.redraw.sync();
+      await flush();
+
+      // Focus refresh resolves empty: it started BEFORE the request, so it cannot confirm missing.
+      pendingLists[0]({ ok: true, apps: [] });
+      await flush();
+      expect(shownCalls.length).toBe(0);
+      expect(manageId).toBe('app-missing-42');
+      expect(root.querySelector('[role="alert"]')).toBeFalsy();
+      expect(pendingLists.length).toBe(2);
+
+      // Confirmation read (started AFTER the request) resolves empty -> now report missing and consume request.
+      pendingLists[1]({ ok: true, apps: [] });
+      await flush();
+      expect(shownCalls).toEqual(['app-missing-42']);
+      expect(manageId).toBe(null);
+      expect(root.querySelector('dialog.library-manage[open]')).toBeFalsy();
+      expect(need(root, '[role="alert"]').textContent).toContain('That app is no longer in your Library.');
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B17: locked share preserves version name and note across unlock, restores without publishing, and clears on cancel', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const versionApp = {
+      ...FIXTURE[0], id: 'app-ver', name: 'Draft app', source: 'local',
+      dweb: { local: true, based_on: { dwapp_id: 'b'.repeat(64), publisher, version_id: 'a'.repeat(64) } },
+    };
+    let vaultLocked = true;
+    /** @type {string[]} */
+    const scopes = [];
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }),
+      'dweb/base/share-app': () => ({ ok: true, slug: 'draft', dwapp_id: 'd'.repeat(64), hash: 'h'.repeat(64), seq: 1, publisher, uri: `peerd://${publisher}/${'h'.repeat(64)}` }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send, dweb: true, vaultLocked,
+          onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); },
+        }),
+      });
+      await flush();
+      await openManage(root, 'app-ver');
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
+      const [nameInput, noteInput] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      nameInput.value = 'Custom timer';
+      nameInput.dispatchEvent(new Event('input'));
+      noteInput.value = 'Added pause button';
+      noteInput.dispatchEvent(new Event('input'));
+      await flush();
+
+      clickText(root, '.library-share button', 'Share my version');
+      await flush();
+      expect(scopes).toEqual(['share']);
+      expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
+
+      // Unlock and reopen Share: draft is restored without auto-publishing.
+      vaultLocked = false;
+      m.redraw.sync();
+      await flush();
+      expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
+      await openManage(root, 'app-ver');
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
+      const [restoredName, restoredNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      expect(restoredName.value).toBe('Custom timer');
+      expect(restoredNote.value).toBe('Added pause button');
+
+      // Explicit Cancel clears the saved draft.
+      clickText(root, '.library-share button', 'Cancel');
+      await flush();
+      await openManage(root, 'app-ver');
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
+      const [freshName, freshNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      expect(freshName.value).toBe('Draft app');
+      expect(freshNote.value).toBe('');
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B18: locked Git import keeps URL, ref and name, offers unlock, and requires a new Import action', async () => {
+    let vaultLocked = true;
+    /** @type {string[]} */
+    const scopes = [];
+    let importCalls = 0;
+    const send = makeSend({
+      'apps/import-git': () => {
+        importCalls += 1;
+        if (vaultLocked) return { ok: false, error: 'vault-locked' };
+        return { ok: true, record: { id: 'app-git-1', name: 'My Repo' } };
+      },
+      'apps/open': () => ({ ok: true }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send, vaultLocked,
+          onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); },
+        }),
+      });
+      await flush();
+      need(root, '.library-more').click();
+      await flush();
+      clickText(root, '.library-menu-item', 'Import from Git');
+      await flush();
+      const [urlInput, refInput, nameInput] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-git-import input')]);
+      urlInput.value = 'https://github.com/example/demo-app';
+      urlInput.dispatchEvent(new Event('input'));
+      refInput.value = 'main';
+      refInput.dispatchEvent(new Event('input'));
+      nameInput.value = 'My Repo';
+      nameInput.dispatchEvent(new Event('input'));
+      await flush();
+
+      clickText(root, '.library-git-import button', 'Import');
+      await flush();
+      expect(scopes).toEqual(['import']);
+      const formText = need(root, '.library-git-import').textContent ?? '';
+      expect(formText).toContain('locked');
+      expect(formText.includes('Try again')).toBe(false);
+      expect(byText(root, '.library-git-import button', 'Unlock')).toBeTruthy();
+      const [keptUrl, keptRef, keptName] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-git-import input')]);
+      expect([keptUrl.value, keptRef.value, keptName.value]).toEqual(['https://github.com/example/demo-app', 'main', 'My Repo']);
+
+      // After unlock, fields stay intact and nothing auto-imports.
+      vaultLocked = false;
+      m.redraw.sync();
+      await flush();
+      expect(importCalls).toBe(0);
+
+      // Explicit second Import succeeds.
+      clickText(root, '.library-git-import button', 'Import');
+      await flush();
+      expect(importCalls).toBe(1);
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B18: lock reply while Home still reports unlocked refreshes lock state and keeps warning until Peerd confirms unlock', async () => {
+    let vaultLocked = false;
+    /** @type {string[]} */
+    const scopes = [];
+    let reconcileCalls = 0;
+    /** @type {(value: any) => void} */
+    let resolveReconcile = () => {};
+    const send = makeSend({
+      'apps/import-git': () => ({ ok: false, error: 'vault-locked' }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(LibrarySection, {
+          send, vaultLocked,
+          refreshState: () => {
+            reconcileCalls += 1;
+            return new Promise((r) => { resolveReconcile = r; });
+          },
+          onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); },
+        }),
+      });
+      await flush();
+      need(root, '.library-more').click();
+      await flush();
+      clickText(root, '.library-menu-item', 'Import from Git');
+      await flush();
+      const [urlInput, refInput, nameInput] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-git-import input')]);
+      urlInput.value = 'https://github.com/example/demo-app';
+      urlInput.dispatchEvent(new Event('input'));
+      refInput.value = 'main';
+      refInput.dispatchEvent(new Event('input'));
+      nameInput.value = 'My Repo';
+      nameInput.dispatchEvent(new Event('input'));
+      await flush();
+
+      clickText(root, '.library-git-import button', 'Import');
+      await flush();
+
+      // Next render still reports vaultLocked: false -> lock warning and Unlock button must stay visible.
+      m.redraw.sync();
+      await flush();
+      expect(reconcileCalls).toBe(1);
+      expect(scopes).toEqual(['import']);
+      const formText = need(root, '.library-git-import').textContent ?? '';
+      expect(formText).toContain('Peerd is locked');
+      expect(byText(root, '.library-git-import button', 'Unlock')).toBeTruthy();
+
+      // Reconcile confirms locked -> warning remains until Peerd confirms unlock.
+      resolveReconcile({ ok: true, state: { vault: { initialized: true, locked: true } } });
+      vaultLocked = true;
+      m.redraw.sync();
+      await flush();
+      expect(need(root, '.library-git-import').textContent ?? '').toContain('Peerd is locked');
+
+      // Peerd confirms unlock -> warning clears while keeping inputs intact.
+      vaultLocked = false;
+      m.redraw.sync();
+      await flush();
+      expect((need(root, '.library-git-import').textContent ?? '').includes('Peerd is locked')).toBe(false);
+      const [keptUrl, keptRef, keptName] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-git-import input')]);
+      expect([keptUrl.value, keptRef.value, keptName.value]).toEqual(['https://github.com/example/demo-app', 'main', 'My Repo']);
+    } finally { m.mount(root, null); root.remove(); }
   });
 });

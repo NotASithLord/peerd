@@ -70,6 +70,8 @@ import {
  *   onHandoff?: () => void,
  *   onManage?: (appId: string) => void,
  *   onTitle?: (title: string|null) => void,
+ *   vaultLocked?: boolean,
+ *   onRequireUnlock?: (scope?: 'agent'|'share'|'remove'|'contact'|'import', opts?: { refreshed?: boolean }) => void,
  *   routeMemory?: Map<string, RouteMemory>,
  *   entryKey?: () => string|null,
  *   initialSeed?: number,
@@ -193,7 +195,7 @@ export const DiscoverSection = (initialVnode) => {
   // The maker page's menu, name form and block confirm. Opening a page closes them.
   // why not Back: a name that a running save stores then shows at once.
   let menuOpen = false;
-  /** @type {{did:string, value:string, busy:boolean, failed:boolean}|null} */ let renaming = null;
+  /** @type {{did:string, value:string, busy:boolean, failed:boolean, locked:boolean, sawLocked?:boolean}|null} */ let renaming = null;
   /** @type {{did:string, name:string}|null} */ let renameUnknown = null;
   /** @type {string|null} */ let blockFor = null;
   let blockBusy = false;
@@ -245,6 +247,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @type {LinkSummary|null} */ let linkPreview = null;
   /** @type {LinkTarget|null} */ let linkPending = null;
   /** @type {string|null} */ let linkAppId = null;
+  let linkCommittedRead = 0;
 
   // The tab title of the page on screen, and the one Home has.
   /** @type {string|null} */ let pageName = null;
@@ -252,6 +255,7 @@ export const DiscoverSection = (initialVnode) => {
   // The notifications list of the browser shell, and the app a click in it asked for.
   let notifsOpen = false;
   /** @type {string|null} */ let notifKey = null;
+  /** @type {'missing'|'offline'|null} */ let missingNotif = null;
   /** @type {(() => void)|null} */ let offNotifs = null;
   /** @type {((event: KeyboardEvent) => void)|null} */ let onSlash = null;
 
@@ -293,9 +297,35 @@ export const DiscoverSection = (initialVnode) => {
         void primeAppArt(attrs.send, rows, redraw);
         installedByUri = byUri;
         installedByDwappId = byId;
+        const currentIds = new Set(rows.map(a => a.id));
         // why only a read that started later: an older read can omit an
         // install or list the version an update replaced.
         for (const [id, commit] of committed) if (started > commit.read) committed.delete(id);
+        for (const [id, appId] of Object.entries(installedId)) {
+          if (appId && !currentIds.has(appId) && !committed.has(id)
+              && !unconfirmed.has(id) && !['installing', 'updating'].includes(busy[id])) {
+            delete installedId[id];
+            if (busy[id] === 'installed') delete busy[id];
+            delete notices[id];
+            fresh.delete(id);
+            updatedNow.delete(id);
+          }
+        }
+        for (const id of Object.keys(busy)) {
+          if (busy[id] === 'installed' && !byId.has(id) && !installedId[id]
+              && !committed.has(id) && !unconfirmed.has(id)) {
+            delete busy[id];
+            delete notices[id];
+            fresh.delete(id);
+            updatedNow.delete(id);
+          }
+        }
+        if (linkAppId && !currentIds.has(linkAppId) && started > linkCommittedRead
+            && !linkPending && linkBusy !== 'install') {
+          linkAppId = null;
+          linkFresh = false;
+          linkNotice = '';
+        }
         localReady = true;
         localFailed = false;
         for (const [id, target] of unconfirmed) {
@@ -408,7 +438,7 @@ export const DiscoverSection = (initialVnode) => {
         // click answers it, success or failure (see answerKey).
         const ask = keyAsk;
         if (!dead && attrs.enabled && ask && !ask.answered && epoch > ask.epoch) {
-          settleKey(ask, heardRead ? apps.find(app => app.dwapp_id === ask.key) : null);
+          settleKey(ask, heardRead ? apps.find(app => app.dwapp_id === ask.key) : null, heardRead);
         }
         redraw();
       }
@@ -583,6 +613,7 @@ export const DiscoverSection = (initialVnode) => {
     finally {
       retrying = false;
       await readStatus();
+      if (net?.kind !== 'offline') void refresh();
       // why after the read-back: Try again went off while it ran, so focus
       // fell to the body. Land on it if still offline, else on Refresh.
       pendingFocus = { selector: net?.kind === 'offline' ? '.disc-status button' : '.disc-refresh', fallback: 'h1', scroll: null, ifLost: true };
@@ -688,6 +719,7 @@ export const DiscoverSection = (initialVnode) => {
       });
       if (r?.ok) {
         busy[id] = 'installed';
+        installedId[id] = appId;
         updatedNow.add(id);
         conflicts.delete(id);
         // why: until a Library read that starts after this commit lands, the
@@ -785,6 +817,7 @@ export const DiscoverSection = (initialVnode) => {
   const inspectLink = async () => {
     if (!attrs.enabled || linkBusy) return;
     if (linkPending) { openPage({ page: 'link' }, 'paste'); return; }
+    if (net?.kind === 'offline') return;
     linkError = ''; linkPreview = null; linkAppId = null; linkFailure = ''; linkNotice = ''; linkFresh = false;
     let target;
     try { target = immutableAppRoot(linkInput); }
@@ -862,6 +895,7 @@ export const DiscoverSection = (initialVnode) => {
     }
     if (appId) {
       linkAppId = appId;
+      linkCommittedRead = effects.reads;
       linkFresh = true;
       linkNotice = notice ?? '';
       if (route.page === 'link') pendingFocus = { selector: '.disc-panel .disc-installed', scroll: null, ifLost: true };
@@ -873,7 +907,7 @@ export const DiscoverSection = (initialVnode) => {
     redraw();
   };
   const installLink = async () => {
-    if (!attrs.enabled || linkBusy || linkPending || !linkPreview || heardHolds(linkPreview.uri)) return;
+    if (!attrs.enabled || net?.kind === 'offline' || linkBusy || linkPending || !linkPreview || heardHolds(linkPreview.uri)) return;
     const target = immutableAppRoot(linkInput);
     if (target.address !== linkPreview.address) return;
     linkPending = target;
@@ -904,7 +938,7 @@ export const DiscoverSection = (initialVnode) => {
       // knows about this app, and the page must stay to offer Open. The
       // Library read shows it on its heard page too, as after an install.
       if (match && typeof match.id === 'string') {
-        linkPreview ??= { ...pending, name: null }; linkAppId = match.id; linkFresh = true; forgetPending(); void reloadLocal();
+        linkPreview ??= { ...pending, name: null }; linkAppId = match.id; linkCommittedRead = effects.reads; linkFresh = true; forgetPending(); void reloadLocal();
       } else linkNotice = 'Peerd still cannot tell if the install finished. It may still finish by itself. Install stays off until Peerd knows.';
     } catch { linkNotice = 'Peerd could not read your Library. Check again in a moment.'; }
     finally { linkBusy = ''; redraw(); }
@@ -1009,7 +1043,7 @@ export const DiscoverSection = (initialVnode) => {
   const closeMakerParts = (next) => {
     const same = next.page === 'maker' ? next.did : null;
     menuOpen = false;
-    if (!(renaming?.did === same && (renaming.busy || renaming.failed))) renaming = null;
+    if (!(renaming?.did === same && (renaming.busy || renaming.failed || renaming.locked))) renaming = null;
     if (renameUnknown?.did !== same) renameUnknown = null;
     if (!blockBusy) { blockFor = null; blockIssue = null; }
   };
@@ -1021,6 +1055,7 @@ export const DiscoverSection = (initialVnode) => {
     techOpen = false;
     copyState = null;
     alertLine = null;
+    missingNotif = null;
     shareFor = null;
     makerFrom = null;
     closeMakerParts(next);
@@ -1104,7 +1139,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {string} did */
   const startRename = (did) => {
     menuOpen = false;
-    renaming = { did, value: contactNames.get(did) ?? '', busy: false, failed: false };
+    renaming = { did, value: contactNames.get(did) ?? '', busy: false, failed: false, locked: false, sawLocked: false };
     renameUnknown = null;
     pendingFocus = { selector: '.disc-rename input', scroll: null };
   };
@@ -1115,18 +1150,39 @@ export const DiscoverSection = (initialVnode) => {
     const form = renaming;
     const name = form?.value.trim() ?? '';
     if (!form || form.did !== did || form.busy || !name) return;
-    form.busy = true; form.failed = false;
+    form.busy = true; form.failed = false; form.locked = false;
     redraw();
-    /** @type {'done'|'failed'|'unknown'} */ let outcome = 'unknown';
+    /** @type {'done'|'failed'|'unknown'|'locked'} */ let outcome = 'unknown';
     /** @type {string|null} */ let kept = null;
     try {
       const reply = await attrs.send({ type: 'contacts/set', did, name });
-      outcome = effectOutcome(reply);
-      kept = typeof reply?.contact?.name === 'string' ? reply.contact.name : null;
+      if (reply?.error === 'vault-locked' && reply?.outcomeKnown !== false) {
+        outcome = 'locked';
+      } else {
+        outcome = effectOutcome(reply);
+        kept = typeof reply?.contact?.name === 'string' ? reply.contact.name : null;
+      }
     } catch { /* unknown */ }
     if (dead || renaming !== form) return;
     form.busy = false;
-    if (outcome === 'failed') {
+    if (outcome === 'locked') {
+      form.locked = true;
+      form.sawLocked = attrs.vaultLocked === true;
+      const refreshed = attrs.reconcileState?.();
+      attrs.onRequireUnlock?.('contact', { refreshed: !!refreshed });
+      if (refreshed) {
+        void Promise.resolve(refreshed).then((reply) => {
+          if (dead || renaming !== form || !form.locked) return;
+          const state = /** @type {{ok?:boolean, state?:{vault?:{initialized?:boolean, locked?:boolean}}}} */ (reply);
+          if (state?.ok && state.state?.vault) {
+            const locked = !state.state.vault.initialized || state.state.vault.locked === true;
+            if (locked) form.sawLocked = true;
+            else form.locked = false;
+            redraw();
+          }
+        }).catch(() => {});
+      }
+    } else if (outcome === 'failed') {
       form.failed = true;
       // why Save: the line says to try again, as Block does in its confirm.
       pendingFocus = { selector: '.disc-rename button[type="submit"]', scroll: null, ifLost: true };
@@ -1211,10 +1267,16 @@ export const DiscoverSection = (initialVnode) => {
   // hears the app and the user is still where the click left them. A failed
   // read or any navigation drops the request, so a card heard later never
   // swaps a page under the user. Answered once, then cleared.
-  /** @param {{key:string, epoch:number, route:Route, answered:boolean}} ask @param {DwebApp|null|undefined} target */
-  const settleKey = (ask, target) => {
+  /** @param {{key:string, epoch:number, route:Route, answered:boolean}} ask @param {DwebApp|null|undefined} target @param {boolean} [checked] */
+  const settleKey = (ask, target, checked = false) => {
     ask.answered = true;
-    if (target && route === ask.route) openAppPage(target);
+    if (target && route === ask.route) {
+      missingNotif = null;
+      openAppPage(target);
+    } else if (route === ask.route) {
+      if (net?.kind === 'offline') missingNotif = 'offline';
+      else if (checked) missingNotif = 'missing';
+    }
     notifKey = null;
     attrs.onOpenKey?.();
   };
@@ -1222,13 +1284,13 @@ export const DiscoverSection = (initialVnode) => {
   const answerKey = (key) => {
     if (!attrs.enabled || !key) { keyAsk = null; return; }
     if (keyAsk?.key === key) {
-      if (!keyAsk.answered && route !== keyAsk.route) settleKey(keyAsk, null);
+      if (!keyAsk.answered && route !== keyAsk.route) settleKey(keyAsk, null, false);
       return;
     }
     const ask = { key, epoch: refreshEpoch, route, answered: false };
     keyAsk = ask;
     const heard = apps.find(app => app.dwapp_id === key);
-    if (heard) { settleKey(ask, heard); return; }
+    if (heard) { settleKey(ask, heard, true); return; }
     // why after the read in flight: it started before the request.
     void (refreshInFlight ?? Promise.resolve()).then(() => { if (!dead && attrs.enabled && keyAsk === ask) void refresh(); });
   };
@@ -1403,9 +1465,9 @@ export const DiscoverSection = (initialVnode) => {
   const linkForm = () => ({
     value: linkInput,
     inputDisabled: !!linkPending || linkBusy === 'receipt',
-    checkDisabled: !attrs.enabled || !!linkBusy || (!linkPending && !linkInput),
+    checkDisabled: !attrs.enabled || !!linkBusy || (!linkPending && (!linkInput || net?.kind === 'offline')),
     status: linkPending ? (linkBusy === 'install' ? KEEPS_GOING : RECEIPT_HELD) : linkBusy === 'inspect' ? CHECKING_LINK : null,
-    note: attrs.enabled ? null : NETWORK_OFF,
+    note: !attrs.enabled ? NETWORK_OFF : (!linkPending && net?.kind === 'offline' ? NEEDS_NETWORK : null),
     error: linkError,
     onCancel: linkPending || linkBusy === 'receipt' ? null : closeShare,
     oninput: (/** @type {string} */ value) => {
@@ -1456,6 +1518,24 @@ export const DiscoverSection = (initialVnode) => {
   };
   const heardError = () => heardFailed
     ? m('p.error', { role: 'alert', 'aria-live': 'assertive' }, 'Peerd could not check for new apps. Try again in a moment.')
+    : null;
+  /** @param {boolean} [offline] */
+  const missingNotifBanner = (offline = false) => missingNotif
+    ? m('.disc-missing-notif', { role: 'status', 'aria-live': 'polite' }, [
+        m('span', offline
+          ? 'That app cannot be opened while the peer network is offline.'
+          : missingNotif === 'offline'
+            ? 'That app could not be opened while offline.'
+            : 'That app is no longer listed in Discover.'),
+        m('button.secondary', {
+          type: 'button',
+          disabled: offline ? retrying : refreshing,
+          onclick: () => {
+            missingNotif = null;
+            void (offline ? retryConnection() : manualRefresh());
+          },
+        }, offline ? (retrying ? 'Connecting…' : 'Try again') : 'Refresh'),
+      ])
     : null;
   /** @param {string} [key] @param {boolean} [small] */
   const rootAlert = (key, small = false) => alertLine && (!key || alertLine.key === key)
@@ -1528,6 +1608,7 @@ export const DiscoverSection = (initialVnode) => {
       title: m('h1.type-page-title', 'Discover'),
       status: connected ? statusFor('connected') : null,
       heardError: heardError(),
+      missingNotif: missingNotifBanner(),
       share: shareList(),
       yours: yoursRow(),
       waiting: emptyState({
@@ -1562,6 +1643,7 @@ export const DiscoverSection = (initialVnode) => {
   const emptyView = () => rootFrame({
     title: m('h1.type-page-title', 'Discover'),
     status: statusFor('connected'),
+    missingNotif: missingNotifBanner(),
     alert: strayAlert(),
     share: shareList(),
     yours: yoursRow(),
@@ -1653,6 +1735,7 @@ export const DiscoverSection = (initialVnode) => {
       // why over the featured app: the offline line says why the list is short.
       status: statusFor(offline ? 'offline' : 'connected'),
       heardError: offline ? null : heardError(),
+      missingNotif: missingNotifBanner(offline),
       feature: featured ? featuredApp({
         app: featured, name: nameOf(featured), maker: makerOf(featured.publisher), art: artOf(featured),
         versions: featuredFamily?.others.length ?? 0,
@@ -1892,12 +1975,13 @@ export const DiscoverSection = (initialVnode) => {
     const showSafety = state !== 'cant-run' && state !== 'conflict' && offer !== 'update-cant-run';
     const share = address ? () => openShareDialog(f.id) : null;
     const size = kbLabel(app.size);
+    const variant = app.originUnknown ? undefined : !!base;
     pageName = pageTitle(name, titleMaker(maker));
     return detailsView({
       key: `app:${key}`, art, share, description: app.description, count, panel,
       stats: browser ? statsLine({ count, size }) : null,
       head: appHead({
-        name, art, maker, original, onOriginal, browser, variant: !!base,
+        name, art, maker, original, onOriginal, browser, variant,
         onMaker: () => { if (app.publisher) openMaker(app.publisher, name); },
         meta: browser ? null : f.localId ? 'In your Library' : size, modified: state === 'conflict' || changed === true,
         description: browser ? undefined : app.description, onShare: browser ? null : share,
@@ -1912,7 +1996,7 @@ export const DiscoverSection = (initialVnode) => {
         ]) : null,
       ],
       tech: techView(appFacts(app, failure?.runtime ?? null), typeof app.includes_wasm === 'boolean' ? WASM_HINT : null),
-      dialog: shareFor === f.id && address ? shareView(f.id, { name, art, address, maker, variant: !!base }) : null,
+      dialog: shareFor === f.id && address ? shareView(f.id, { name, art, address, maker, variant }) : null,
     });
   };
 
@@ -1936,7 +2020,8 @@ export const DiscoverSection = (initialVnode) => {
     });
     const failure = state === 'failed' && linkFailure ? (linkFailure === RECEIPT_FAILED
       ? { hint: 'Reload the page, then try again.', runtime: null } : failureHint(linkFailure)) : null;
-    const blocked = !attrs.enabled || !!linkBusy;
+    const offline = net?.kind === 'offline' || !attrs.enabled;
+    const blocked = !attrs.enabled || !!linkBusy || offline;
     // why no Try again for a blocked maker: only an unblock in Contacts helps, and the hint says so.
     /** @type {ButtonProps|null} */ const primary = state === 'review'
       ? { label: 'Add to Library', disabled: blocked || !linkPreview, onclick: () => { void installLink(); } }
@@ -1967,7 +2052,6 @@ export const DiscoverSection = (initialVnode) => {
     });
     // A heard card of this exact version adds what the link does not carry:
     // the description, the count and the other versions.
-    const offline = net?.kind === 'offline';
     const family = card ? groupVersions(apps).find(group => group.lead === card || group.others.includes(card)) : null;
     // why only a live card: see the app page.
     const count = card && family && !offline && !heardFailed ? knownSharingCount(card.peopleSharing) : null;
@@ -1996,7 +2080,8 @@ export const DiscoverSection = (initialVnode) => {
         message: state === 'installing' ? (held?.action === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING) : null,
         failure: failure ? { action: 'install', ...failure } : null,
         unknown: state === 'unknown' ? unknownLines(held?.action ?? 'install') : null,
-        notice: linkNotice || null,
+        notice: linkNotice || (offline && (state === 'review' || state === 'failed')
+          ? (attrs.enabled ? NEEDS_NETWORK : NETWORK_OFF) : null),
         error: rootAlert('link'),
         primary, steps: stepsShown({ browser, state: state === 'conflict' ? 'review' : state, mine }),
         sharing: state === 'review' ? sharingNote(browser ? undefined : linkPreview?.decodedBytes) : null,
@@ -2042,8 +2127,11 @@ export const DiscoverSection = (initialVnode) => {
         }),
       }),
       form ? renameForm({
-        value: form.value, busy: form.busy, failed: form.failed, canSave: !!form.value.trim() && form.value.trim() !== (name ?? ''),
+        value: form.value, busy: form.busy, failed: form.failed,
+        locked: form.locked,
+        canSave: !!form.value.trim() && form.value.trim() !== (name ?? ''),
         oninput: (value) => { form.value = value; }, onSave: () => { void saveName(did); }, onCancel: cancelRename,
+        onUnlock: attrs.onRequireUnlock ? () => attrs.onRequireUnlock?.('contact') : null,
       }) : null,
       // why only until a read shows the name: then peerd knows it was saved.
       renameUnknown?.did === did && contactNames.get(did) !== renameUnknown.name
@@ -2179,6 +2267,10 @@ export const DiscoverSection = (initialVnode) => {
     /** @param {{attrs: Attrs}} vnode */
     view(vnode) {
       attrs = vnode.attrs;
+      if (renaming?.locked) {
+        if (attrs.vaultLocked === true) renaming.sawLocked = true;
+        else if (attrs.vaultLocked === false && renaming.sawLocked) renaming.locked = false;
+      }
       pageName = null;
       // why an app or a maker page stays with a route: it shows what this computer holds.
       if (viewEnabled && !attrs.enabled) {

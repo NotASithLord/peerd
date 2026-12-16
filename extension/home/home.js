@@ -184,11 +184,18 @@ let titleDetail = null;
 // What the New tab hands to Discover (a search, a link). Discover clears it.
 /** @type {unknown} */
 let discoverHandoff = null;
-/** @type {'agent' | 'share' | 'remove' | null} */
+/** @type {'agent' | 'share' | 'remove' | 'contact' | 'import' | null} */
 let homeUnlockPromptScope = null;
-/** @param {'agent' | 'share' | 'remove'} [scope] */
-const openHomeUnlockPrompt = (scope = 'share') => {
+/** @param {'agent' | 'share' | 'remove' | 'contact' | 'import'} [scope] @param {{ refreshed?: boolean }} [opts] */
+const openHomeUnlockPrompt = (scope = 'share', opts = undefined) => {
   homeUnlockPromptScope = scope;
+  const currentlyLocked = !currentState.vault?.initialized || currentState.vault.locked === true;
+  if (!currentlyLocked) {
+    pageVault.onVaultSignal(true);
+    currentState = clearPrivateStateOnLock(currentState);
+    refreshPresence();
+    if (!opts?.refreshed) void reconcileState().catch(() => {});
+  }
   m.redraw();
 };
 syncHash();                   // deep-link consumed at boot (kept in the browser shell); see routeFromLocation
@@ -1045,13 +1052,13 @@ const content = (showDweb, holdNudges) => {
       }, wordmark({ clipId: 'peerd-wm-home-start', class: 'home-wordmark home-wordmark--start' }));
     }
     if (activeView === 'library' && LibrarySection) return m(LibrarySection, {
-      send, dweb: showDweb, onDiscover,
+      send, dweb: showDweb, onDiscover, refreshState: reconcileState,
       vaultLocked: !currentState.vault?.initialized || currentState.vault.locked === true,
-      onRequireUnlock: (/** @type {'agent' | 'share' | 'remove'} */ scope = 'share') => openHomeUnlockPrompt(scope),
+      onRequireUnlock: (/** @type {'agent' | 'share' | 'remove' | 'contact' | 'import'} */ scope = 'share', /** @type {{ refreshed?: boolean }} */ opts) => openHomeUnlockPrompt(scope, opts),
       // why a history entry: Back returns from the app page to the Library.
       onDetails: (/** @type {string} */ dwappId) => navigateHome('discover', `app/${encodeURIComponent(dwappId)}`),
       manageId,
-      onManageShown: () => { if (manageId) setView('library'); },
+      onManageShown: (/** @type {string} */ shownId) => { if (manageId && (!shownId || manageId === shownId)) setView('library'); },
     });
     if (appsFailed) return m('button.secondary', { onclick: loadApps }, 'Try again');
     void loadApps();
@@ -1086,6 +1093,8 @@ const content = (showDweb, holdNudges) => {
       : m('p.home-status', { role: 'status' }, 'Loading Discover…');
     return m(DiscoverSection, {
       send, enabled: !!showDweb, reconcileState, openKey: discoverOpenKey,
+      vaultLocked: !currentState.vault?.initialized || currentState.vault.locked === true,
+      onRequireUnlock: (/** @type {'agent' | 'share' | 'remove' | 'contact' | 'import'} */ scope = 'contact', /** @type {{ refreshed?: boolean }} */ opts) => openHomeUnlockPrompt(scope, opts),
       onOpenKey: () => { discoverOpenKey = null; }, onLibrary: () => navigateHome('library'),
       route: routeTail, onRoute,
       handoff: discoverHandoff, onHandoff: () => { discoverHandoff = null; },
@@ -1246,7 +1255,11 @@ const HomeApp = {
           ? (currentState.vault?.initialized ? 'Unlock to share' : 'Set up your vault')
           : homeUnlockPromptScope === 'remove'
             ? (currentState.vault?.initialized ? 'Unlock to remove' : 'Set up your vault')
-            : (currentState.vault?.initialized ? 'Unlock your agent' : 'Set up your agent'),
+            : homeUnlockPromptScope === 'contact'
+              ? (currentState.vault?.initialized ? 'Unlock to save' : 'Set up your vault')
+              : homeUnlockPromptScope === 'import'
+                ? (currentState.vault?.initialized ? 'Unlock to import' : 'Set up your vault')
+                : (currentState.vault?.initialized ? 'Unlock your agent' : 'Set up your agent'),
       }, m('.vault-prompt-card', [
         m(VaultGate, {
           state: currentState,

@@ -36,9 +36,10 @@ test('one maker wording for built-in, added, made and changed apps', () => {
   const contacts = new Map([[based_on.publisher, 'Sam']]);
   expect(attribution(app, [], contacts, []).line).toBe('You made this');
   expect(attribution(original, [], contacts, []).line).toBe('By Sam');
-  expect(attribution(original, [], new Map(), []).line).toBe('');
+  expect(attribution(original, [], new Map(), []).line).toBe('By 12345678');
   expect(attribution({ ...app, starterKey: 'csv-lab' }, [], contacts, []).line).toBe('By Peerd');
   expect(attribution({ ...app, dweb: { seed: 'commons' } }, [], contacts, []).line).toBe('By Peerd');
+  expect(attribution({ ...app, source: 'imported' }, [], contacts, []).line).toBe('Imported');
   expect(attribution({ ...app, source: 'git' }, [], contacts, []).line).toBe('');
   expect(attribution(version, [original], contacts, [])).toEqual({
     line: 'Your version of Notes!', basedOn: 'Based on Notes! by Sam',
@@ -55,8 +56,21 @@ test('the sharing state shows only for a shared app while the peer network is on
   expect(attribution(original, [], contacts, [], false).line).toBe('By Sam');
   expect(attribution(app, [], contacts, [], true).line).toBe('You made this');
   expect(attribution({ ...app, dweb: { seed: 'commons' } }, [], contacts, [], true).line).toBe('By Peerd \u00b7 Sharing');
-  // An unknown maker has no line, so there is no state to add to.
-  expect(attribution(original, [], new Map(), [], true).line).toBe('');
+  // O05: unknown contact maker shows the short maker key (as Discover does).
+  expect(attribution(original, [], new Map(), [], true).line).toBe('By 12345678 \u00b7 Sharing');
+  // B12: live serving object suppresses Sharing when host is stopped or release is not locally announced.
+  const hash = 'f'.repeat(64);
+  const released = { ...app, shared: true, dweb: { local: true, hash, version_id: hash } };
+  expect(attribution(released, [], contacts, [], { running: false, announcedHashes: new Set([hash]) }).line).toBe('You made this');
+  expect(attribution(released, [], contacts, [], { running: true, announcedHashes: new Set() }).line).toBe('You made this');
+  expect(attribution(released, [], contacts, [], { running: true, announcedHashes: new Set([hash]) }).line).toBe('You made this \u00b7 Sharing');
+  // B12: built-in Chat rooms seed app without a release hash or announcement must NOT show Sharing.
+  const chatRooms = { ...app, name: 'Chat rooms', source: 'dweb', dweb: { uri: null, publisher: null, hash: null, seed: 'commons' } };
+  expect(attribution(chatRooms, [], contacts, [], { running: true, announcedHashes: new Set() }).line).toBe('By Peerd');
+  expect(attribution(chatRooms, [], contacts, [], { running: true, announcedHashes: new Set([hash]) }).line).toBe('By Peerd');
+  const announcedChatRooms = { ...chatRooms, dweb: { ...chatRooms.dweb, hash, version_id: hash } };
+  expect(attribution(announcedChatRooms, [], contacts, [], { running: true, announcedHashes: new Set() }).line).toBe('By Peerd');
+  expect(attribution(announcedChatRooms, [], contacts, [], { running: true, announcedHashes: new Set([hash]) }).line).toBe('By Peerd \u00b7 Sharing');
 });
 
 test('the Manage summary adds the size only when the record has one', () => {

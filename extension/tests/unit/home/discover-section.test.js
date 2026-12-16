@@ -1244,7 +1244,10 @@ describe('home.discover tiles and filters', () => {
     });
     const host = fakeHost({ heard: [signed, forged] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary: { ...target, name: 'Signed app', decodedBytes: 3, fileCount: 1, entryFile: 'index.html', containsWasm: false } }),
-      'dweb/base/install-address': () => ({ ok: true, app: { id: 'app-link' } }),
+      'dweb/base/install-address': () => {
+        host.state.libraryFails = true;
+        return { ok: true, app: { id: 'app-link' } };
+      },
       'apps/open': () => ({ ok: true }),
     });
     const view = mount({ send: host.send });
@@ -1261,6 +1264,7 @@ describe('home.discover tiles and filters', () => {
       // So does the Library record at this uri, once the receipt is gone.
       await click(view.root, 'Open a shared link');
       enterLink(view.root, '');
+      host.state.libraryFails = false;
       host.state.library = [{ id: 'app-link', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
       await focusPoll();
       expect(tileAction(view.root, 'signed')).toBe('Open');
@@ -1301,7 +1305,10 @@ describe('home.discover app page', () => {
   it('install success: the installed panel, Open sends apps/open, Show in Library leaves, peerd:app-installed fires once', async () => {
     const app = card('a', 'Expense splitter', ANA, { description: 'Split shared costs.', size: 48213 });
     const host = fakeHost({ heard: [app] }, {
-      'dweb/base/install': () => ({ ok: true, app: { id: 'local-a' } }),
+      'dweb/base/install': () => {
+        host.state.library = [local('local-a', app)];
+        return { ok: true, app: { id: 'local-a' } };
+      },
       'apps/open': () => ({ ok: true }),
     });
     /** @type {unknown[]} */ const events = [];
@@ -1378,8 +1385,16 @@ describe('home.discover app page', () => {
   it('a settled install moves focus to its status line only from the removed button, never from a control the user moved to', async () => {
     const first = deferred();
     const second = deferred();
-    const host = fakeHost({ heard: [card('a', 'App A', ANA), card('b', 'App B', BOB)] }, {
-      'dweb/base/install': (message) => message.dwappId === 'a' ? first.promise : second.promise,
+    const appA = card('a', 'App A', ANA);
+    const appB = card('b', 'App B', BOB);
+    const host = fakeHost({ heard: [appA, appB] }, {
+      'dweb/base/install': async (message) => {
+        const res = await (message.dwappId === 'a' ? first.promise : second.promise);
+        if (/** @type {any} */ (res)?.ok) {
+          host.state.library = [...host.state.library, local(/** @type {any} */ (res).app.id, message.dwappId === 'a' ? appA : appB)];
+        }
+        return res;
+      },
       'apps/open': () => ({ ok: true }),
     });
     const view = mount({ send: host.send });
@@ -1789,9 +1804,12 @@ describe('home.discover app page', () => {
     const fresh = card('fresh', 'Fresh app', BOB);
     const announced = card('upd', 'Updater', BOB, { version_id: 'upd-v2', seq: 2 });
     const host = fakeHost({ heard: [fresh, announced], library: [local('local-upd', announced, { version_id: 'upd-v1', seq: 1 })] }, {
-      'dweb/base/install': () => ({ ok: true, appId: 'local-fresh', warning: 'audit-write-failed' }),
+      'dweb/base/install': () => {
+        host.state.library = [...host.state.library, local('local-fresh', fresh)];
+        return { ok: true, appId: 'local-fresh', warning: 'audit-write-failed' };
+      },
       'dweb/base/update-app': () => {
-        host.state.library = [local('local-upd', announced)];
+        host.state.library = [local('local-fresh', fresh), local('local-upd', announced)];
         return { ok: true, warning: 'audit-write-failed', warnings: ['audit-write-failed', 'previous-version-cleanup-pending'] };
       },
     });
@@ -3089,7 +3107,11 @@ describe('home.discover share link', () => {
     /** @type {unknown[]} */ const replies = [{ ok: false, error: 'raw host install text' }, { ok: true, app: { id: 'app-link' } }];
     const host = fakeHost({ heard: [peerApp] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary }),
-      'dweb/base/install-address': () => replies.shift(),
+      'dweb/base/install-address': () => {
+        const res = /** @type {any} */ (replies.shift());
+        if (res?.ok) host.state.library = [{ id: res.app.id, dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
+        return res;
+      },
     });
     const view = mount({ send: host.send });
     try {
@@ -3113,7 +3135,10 @@ describe('home.discover share link', () => {
   it('a share-link install moves focus to the installed line, never to Open, and offers Show in Library', async () => {
     const host = fakeHost({ heard: [peerApp] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary }),
-      'dweb/base/install-address': () => ({ ok: true, app: { id: 'app-link' } }),
+      'dweb/base/install-address': () => {
+        host.state.library = [{ id: 'app-link', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
+        return { ok: true, app: { id: 'app-link' } };
+      },
     });
     let library = 0;
     const view = mount({ send: host.send, onLibrary: () => { library++; } });
@@ -3182,7 +3207,10 @@ describe('home.discover share link', () => {
     /** @type {unknown[]} */ const opens = [{ ok: false, outcomeKnown: true }, { ok: false, outcomeKnown: false }];
     const host = fakeHost({ heard: [peerApp] }, {
       'dweb/base/inspect-address': () => ({ ok: true, summary }),
-      'dweb/base/install-address': () => ({ ok: true, app: { id: 'app-link' } }),
+      'dweb/base/install-address': () => {
+        host.state.library = [{ id: 'app-link', dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
+        return { ok: true, app: { id: 'app-link' } };
+      },
       'apps/open': () => { if (opens.length) return opens.shift(); throw new Error('renderer deadline'); },
     });
     const view = mount({ send: host.send });
@@ -3211,7 +3239,13 @@ describe('home.discover share link', () => {
       const install = deferred();
       const host = fakeHost({ heard: [peerApp] }, {
         'dweb/base/inspect-address': () => ({ ok: true, summary }),
-        'dweb/base/install-address': () => install.promise,
+        'dweb/base/install-address': async () => {
+          const res = await install.promise;
+          if (/** @type {any} */ (res)?.ok) {
+            host.state.library = [{ id: /** @type {any} */ (res).app.id, dweb: { uri: target.uri, hash: target.hash, publisher: target.publisher } }];
+          }
+          return res;
+        },
         'apps/open': () => ({ ok: true }),
       });
       const effects = createEffects();
@@ -5495,7 +5529,14 @@ describe('home.discover app page in the browser shell', () => {
   it('the steps show while an install runs, then the installed app has Open and Manage', () => inBrowserShell(async () => {
     const app = card('a', 'Expense splitter', ANA, { size: 48213, peopleSharing: 2 });
     /** @type {ReturnType<typeof deferred<unknown>>} */ const install = deferred();
-    const host = fakeHost({ heard: [app] }, { 'dweb/base/install': () => install.promise, 'apps/open': () => ({ ok: true }) });
+    const host = fakeHost({ heard: [app] }, {
+      'dweb/base/install': async () => {
+        const res = await install.promise;
+        if (/** @type {any} */ (res)?.ok) host.state.library = [local(/** @type {any} */ (res).app.id, app)];
+        return res;
+      },
+      'apps/open': () => ({ ok: true }),
+    });
     /** @type {string[]} */ const managed = [];
     let library = 0;
     const view = mount({ send: host.send, onManage: (id) => { managed.push(id); }, onLibrary: () => { library++; } });

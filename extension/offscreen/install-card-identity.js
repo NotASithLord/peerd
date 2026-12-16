@@ -82,7 +82,7 @@ export const discoveredAppFromRow = (row) => hasConsistentVersionAddress(row) ? 
 /**
  * @param {any[]} rows
  * @param {unknown} uri
- * @returns {{ dwappId: string, slug: string, seq: number, publisher: string | null, runtime?: import('/shared/app-runtime-contract.js').AppRuntime, art?: import('/shared/app-art.js').CardArt } | null}
+ * @returns {{ dwappId: string, slug: string, seq: number, publisher: string | null, runtime?: import('/shared/app-runtime-contract.js').AppRuntime, art?: import('/shared/app-art.js').CardArt, basedOn?: { publisher: string, dwapp_id: string, version_id?: string }, changes?: string } | null}
  */
 export const identityForDiscoveredUri = (rows, uri) => {
   if (typeof uri !== 'string') return null;
@@ -93,14 +93,26 @@ export const identityForDiscoveredUri = (rows, uri) => {
     && typeof row.dwapp_id === 'string'
     && typeof row.slug === 'string'
     && Number.isInteger(row.seq)
-  )).map((row) => ({
-    dwappId: row.dwapp_id,
-    slug: row.slug,
-    seq: row.seq,
-    publisher: typeof row.publisher === 'string' ? row.publisher : null,
-    ...(row.head.runtime !== undefined ? { runtime: normalizeAppRuntime(row.head.runtime) } : {}),
-    ...(heardCardArt(row.art) ? { art: /** @type {import('/shared/app-art.js').CardArt} */ (heardCardArt(row.art)) } : {}),
-  }));
+  )).map((row) => {
+    const basedOn = row.based_on && typeof row.based_on.publisher === 'string' && typeof row.based_on.dwapp_id === 'string'
+      ? {
+          publisher: row.based_on.publisher,
+          dwapp_id: row.based_on.dwapp_id,
+          ...(typeof row.based_on.version_id === 'string' ? { version_id: row.based_on.version_id } : {}),
+        }
+      : null;
+    const changes = typeof row.changes === 'string' && row.changes ? row.changes : null;
+    return {
+      dwappId: row.dwapp_id,
+      slug: row.slug,
+      seq: row.seq,
+      publisher: typeof row.publisher === 'string' ? row.publisher : null,
+      ...(row.head.runtime !== undefined ? { runtime: normalizeAppRuntime(row.head.runtime) } : {}),
+      ...(heardCardArt(row.art) ? { art: /** @type {import('/shared/app-art.js').CardArt} */ (heardCardArt(row.art)) } : {}),
+      ...(basedOn ? { basedOn } : {}),
+      ...(changes ? { changes } : {}),
+    };
+  });
   if (!matches.length) return null;
   const first = matches[0];
   return matches.every((candidate) => (
@@ -110,6 +122,8 @@ export const identityForDiscoveredUri = (rows, uri) => {
     && candidate.publisher === first.publisher
     && JSON.stringify(candidate.runtime) === JSON.stringify(first.runtime)
     && JSON.stringify(candidate.art) === JSON.stringify(first.art)
+    && JSON.stringify(candidate.basedOn) === JSON.stringify(first.basedOn)
+    && candidate.changes === first.changes
   )) ? first : null;
 };
 

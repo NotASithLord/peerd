@@ -1304,6 +1304,17 @@ describe('import/apply', () => {
     const r = makeEngineRoutes(baseDeps());
     expect(await r['import/apply']({ envelope: {} })).toEqual({ ok: true, kind: 'app', id: 'imported' });
   });
+  test('B14: app import sets source to imported rather than claiming local authorship', async () => {
+    const { routes, registry } = starterWorld({ DWEB_ENABLED: true });
+    const envelope = await buildAppExport({
+      record: { name: 'Friend timer', entryFile: 'index.html' },
+      files: { 'index.html': '<h1>Timer</h1>' },
+    });
+    const result = await routes['import/apply']({ envelope });
+    expect(result.ok).toBe(true);
+    const app = await registry.get(result.id);
+    expect(app?.source).toBe('imported');
+  });
   test('import stores a local room identity only for a declared and enabled dweb capability', async () => {
     for (const [enabled, dwapp] of [[true, true], [true, false], [false, true]]) {
       const { routes, registry } = starterWorld({ DWEB_ENABLED: enabled });

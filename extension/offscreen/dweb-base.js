@@ -181,9 +181,17 @@ const publishLocalApp = async (h, msg, ownerId) => {
 };
 
 // why: the worker checks the stored files against the card the host heard.
-/** @param {any} handoff @param {{art?: unknown} | null} identity */
+/** @param {any} handoff @param {{art?: unknown, basedOn?: {publisher:string, dwapp_id:string, version_id?:string}, changes?: string} | null} identity */
 const withHeardArt = (handoff, identity) => ({
-  ...handoff, dweb: { ...handoff.dweb, art: identity?.art ?? null },
+  ...handoff,
+  dweb: {
+    ...handoff.dweb,
+    art: identity?.art ?? null,
+    ...(identity ? {
+      based_on: identity.basedOn ?? null,
+      changes: typeof identity.changes === 'string' ? identity.changes : '',
+    } : {}),
+  },
 });
 
 /** @param {any} h @param {{appId?:string,release?:any,created?:number,expectedHash?:string}} identity @param {string} ownerId @param {any} snapshot */
@@ -689,7 +697,7 @@ const status = () => (handle
 // (reading status must not join a network — maybeStartBaseNetwork on unlock
 // does that). Tolerates a cold node: every field has a running:false default.
 const info = () => {
-  if (!handle) return { running: false, did: null, rendezvous: 'none', bootstrapUrl: null, lobby: null, peers: [], peerCount: 0, linkedCount: 0, presentCount: 0, dhtSize: 0 };
+  if (!handle) return { running: false, did: null, rendezvous: 'none', bootstrapUrl: null, lobby: null, peers: [], peerCount: 0, linkedCount: 0, presentCount: 0, dhtSize: 0, announcedHashes: [] };
   const snap = handle.base.snapshot();
   return { running: true, did: handle.base.did, rendezvous: handle.room?.rendezvous?.() ?? 'none', bootstrapUrl: handle.url ?? null, ...snap };
 };
@@ -1154,7 +1162,12 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
             ? manualInstalls.run(installAttemptKey('address', target.address), msg.existing, execute) : execute()));
           return;
         }
-        case 'dweb/base-host/start': { await start(); sendResponse({ ok: true, ...status() }); return; }
+        case 'dweb/base-host/start': {
+          const h = await start();
+          if (h?.room?.rendezvous?.() === 'down') h.room.reconnectNow?.();
+          sendResponse({ ok: true, ...status() });
+          return;
+        }
         case 'dweb/base-host/vault-unlocked': {
           const accepted = vaultSeqFence.acceptUnlock(msg);
           if (!accepted.accepted) {

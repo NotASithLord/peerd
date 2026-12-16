@@ -44,8 +44,8 @@ const richUiEntries = {
 // Public-route setup gate, Discover network-choice-only mount, visible Finish setup,
 // and rail deep-link activeView persistence in home.js. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 63, graphBytes: 672_683 },
-  home: { modules: 68, graphBytes: 782_723 },
+  sidepanel: { modules: 63, graphBytes: 672_900 },
+  home: { modules: 68, graphBytes: 783_882 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';

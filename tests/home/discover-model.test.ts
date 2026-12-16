@@ -404,15 +404,15 @@ describe('filters and contacts', () => {
       { id: 'local-only', name: 'Made here' },
       { name: 'No id', dweb: { uri: 'peerd://x/3' } },
     ];
-    const heard = new Map([['a', { dwapp_id: 'a', version_id: '1', description: 'Split costs.', size: 48213, name: 'Card name' }]]);
+    const heard = new Map([['a', { dwapp_id: 'a', publisher: ana, version_id: '1', description: 'Split costs.', size: 48213, name: 'Card name' }]]);
     expect(libraryPeerApps(records, heard)).toEqual([
-      { dwapp_id: 'a', uri: 'peerd://a/1', name: 'Expense splitter', publisher: ana, version_id: '1', description: 'Split costs.', size: 48213 },
-      { dwapp_id: 'peerd://l/2', uri: 'peerd://l/2', name: 'Linked app', publisher: bob, version_id: undefined, description: undefined, size: undefined },
+      { dwapp_id: 'a', uri: 'peerd://a/1', name: 'Expense splitter', publisher: ana, version_id: '1', description: 'Split costs.', size: 48213, basedOn: null },
+      { dwapp_id: 'peerd://l/2', uri: 'peerd://l/2', name: 'Linked app', publisher: bob, version_id: undefined, description: undefined, size: undefined, originUnknown: true },
     ]);
     // A newer card describes a version the Library does not hold: nothing is borrowed from it.
-    const newer = new Map([['a', { dwapp_id: 'a', version_id: '2', description: 'Adds cloud sync.', size: 900000 }]]);
+    const newer = new Map([['a', { dwapp_id: 'a', publisher: ana, version_id: '2', description: 'Adds cloud sync.', size: 900000 }]]);
     expect(libraryPeerApps(records.slice(0, 1), newer)).toEqual([
-      { dwapp_id: 'a', uri: 'peerd://a/1', name: 'Expense splitter', publisher: ana, version_id: '1', description: undefined, size: undefined },
+      { dwapp_id: 'a', uri: 'peerd://a/1', name: 'Expense splitter', publisher: ana, version_id: '1', description: undefined, size: undefined, originUnknown: true },
     ]);
   });
 
@@ -598,5 +598,61 @@ describe('the tab title of an app page', () => {
     expect(pageTitle('Expense splitter', null)).toBe('Expense splitter');
     expect(pageTitle('Expense splitter')).toBe('Expense splitter');
     expect(pageTitle('Expense splitter', '')).toBe('Expense splitter');
+  });
+});
+
+describe('B07 & B11: offline version origin and sustained outage state', () => {
+  test('B07: libraryPeerApps keeps stored origin and change note, requires exact maker/app/hash match, and marks unknown origin', () => {
+    const hash = 'a'.repeat(64);
+    const base = { publisher: 'did:key:zOrig', dwapp_id: 'b'.repeat(64), version_id: 'c'.repeat(64) };
+    const storedVersion = {
+      id: 'app-v', name: 'Forked notes',
+      dweb: {
+        uri: `peerd://did:key:zFork/${hash}`, dwapp_id: 'dw-fork', publisher: 'did:key:zFork',
+        version_id: hash, based_on: base, changes: 'Dark palette',
+      },
+    };
+    const [projected] = libraryPeerApps([storedVersion], new Map());
+    expect(projected?.basedOn).toEqual({ publisher: base.publisher, dwappId: base.dwapp_id, versionId: base.version_id });
+    expect(projected?.changes).toBe('Dark palette');
+    expect(projected?.originUnknown).toBeFalsy();
+
+    // Legacy or share-link record with no stored based_on and a mismatched publisher in heard cache must NOT reuse the card.
+    const unknownOrigin = {
+      id: 'app-u', name: 'Link app',
+      dweb: {
+        uri: `peerd://did:key:zReal/${hash}`, dwapp_id: 'dw-u', publisher: 'did:key:zReal', version_id: hash,
+      },
+    };
+    const mismatchedHeard = new Map<string, DwebApp>([['dw-u', {
+      dwapp_id: 'dw-u', publisher: 'did:key:zOther', version_id: hash,
+      basedOn: null, changes: 'Spoofed', description: 'Wrong maker',
+    }]]);
+    const [uProj] = libraryPeerApps([unknownOrigin], mismatchedHeard);
+    expect(uProj?.originUnknown).toBe(true);
+    expect(uProj?.changes).toBeUndefined();
+    expect(uProj?.description).toBeUndefined();
+
+    // Exact (dwapp_id, publisher, version_id) match reuses heard origin and change note.
+    const exactHeard = new Map<string, DwebApp>([['dw-u', {
+      dwapp_id: 'dw-u', publisher: 'did:key:zReal', version_id: hash,
+      basedOn: { publisher: base.publisher, dwappId: base.dwapp_id, versionId: null },
+      changes: 'Exact match note', description: 'Exact desc',
+    }]]);
+    const [exactProj] = libraryPeerApps([unknownOrigin], exactHeard);
+    expect(exactProj?.originUnknown).toBeFalsy();
+    expect(exactProj?.basedOn).toEqual({ publisher: base.publisher, dwappId: base.dwapp_id, versionId: null });
+    expect(exactProj?.changes).toBe('Exact match note');
+  });
+
+  test('B11: networkState distinguishes sustained rendezvous outage with zero links from initial connect and direct links', () => {
+    expect(networkState(ready('active'), { ok: true, running: true, linkedCount: 0, rendezvous: 'down' }))
+      .toEqual({ kind: 'offline', linked: 0 });
+    expect(networkState(ready('active'), { ok: true, running: true, linkedCount: 1, rendezvous: 'down' }))
+      .toEqual({ kind: 'connected', linked: 1 });
+    expect(networkState(ready('active'), { ok: true, running: true, linkedCount: 0, rendezvous: 'connecting' }))
+      .toEqual({ kind: 'looking', linked: 0 });
+    expect(networkState(ready('active'), { ok: true, running: true, linkedCount: 0, rendezvous: 'up' }))
+      .toEqual({ kind: 'looking', linked: 0 });
   });
 });

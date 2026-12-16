@@ -87,7 +87,10 @@ test('offscreen update carries exact conflict and publication receipts and trust
     type: 'dweb/app-update', appId: 'a', strategy: 'replace',
     conflictToken: 7, publicationGeneration: 11,
   });
-  expect(calls[0].dweb).toEqual({ ...app.dweb, art: heardArt });
+  expect(calls[0].dweb).toEqual({ ...app.dweb, art: heardArt, based_on: null, changes: '' });
+  const versionOrigin = { publisher: 'did:key:zAuthor', dwapp_id: 'd'.repeat(64) };
+  expect(withHeardArt({ dweb: { hash: 'h' } }, { art: null, basedOn: versionOrigin, changes: 'Faster timer' }).dweb)
+    .toEqual({ hash: 'h', art: null, based_on: versionOrigin, changes: 'Faster timer' });
   expect(calls[0].files).toBeUndefined();
   expect(calls[0].seedBundle.manifest).toEqual(manifest);
   expect(fromBase64(calls[0].seedBundle.payload)).toEqual(payload);

@@ -242,11 +242,15 @@ const SECTIONS = ['providers', 'behavior', 'voice', 'skills', 'hooks',
   'learned-sites', 'paced-sites', 'activity'];
 const Root = {
   view: () => {
-    const section = (m.route.get().replace(/^\//, '').split(/[/?]/)[0]) || 'providers';
+    const rawRoute = m.route.get().replace(/^\//, '');
+    const [pathPart, queryPart = ''] = rawRoute.split('?');
+    const section = pathPart.split('/')[0] || 'providers';
+    const target = queryPart ? new URLSearchParams(queryPart).get('target') : null;
     return m(OptionsApp, {
       state: currentState,
       send,
       section,
+      target,
       stateLoadFailed,
       retryState: fetchState,
       getVaultSnapshot,

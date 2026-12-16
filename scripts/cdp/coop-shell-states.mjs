@@ -761,7 +761,7 @@ const APP_STATES = [
           JSON.stringify(list.recent) === JSON.stringify(['Open Picture app', 'Open Tables and charts']), JSON.stringify(list.recent));
         rec.check('Recent loads the preview and all images decode', decoded && list.pictures >= 1, JSON.stringify(list));
         rec.check('each row says who made the app', list.lines.includes('Tables and charts: By Peerd')
-          && list.lines.includes('Picture app: You made this'), JSON.stringify(list.lines));
+          && list.lines.includes('Picture app: Imported'), JSON.stringify(list.lines));
         await rec.visualPage('home-browser-library-list', page, { beforeShot: quiet });
 
         const kebab = `.library-card[data-app-id="${pictureId}"] .library-kebab`;
@@ -821,6 +821,75 @@ const APP_STATES = [
         rec.check('Remove deletes the app from the Library and the catalog', removed && ids.length === 3 && !ids.includes(pictureId), JSON.stringify(ids));
       } finally {
         closePage(page);
+      }
+    },
+  },
+  {
+    name: 'library-import-manage-sync', kind: 'functional', visual: true, phase: 'post-unlock', responder: null, isolatedWebSecurity: true,
+    async run(ctx, rec) {
+      await setNetwork(ctx, false);
+      const startPage = await openShell(ctx, 'start');
+      let libPage = null;
+      let transferPage = null;
+      try {
+        await until(startPage, `!!document.querySelector('.start-page')`);
+        // B19: file-import target focuses the artifact file chooser in unlocked Transfer settings.
+        transferPage = await openWidePage(ctx, 'options/options.html#!/transfer?target=file-import', {
+          metrics: SHELL_METRICS, ready: '.transfer-section',
+        });
+        const focusedFile = await until(transferPage, `document.activeElement?.id === 'peerd-artifact-file'`, 8_000);
+        rec.check('Unlocked Transfer settings with file-import target focuses the artifact chooser', !!focusedFile,
+          await evalIn(transferPage, `document.activeElement?.id ?? document.activeElement?.tagName`));
+
+        // B14: import a real .peerd file via import/apply (from options) and confirm it shows "Imported", not "You made this".
+        const importedId = await addApp(ctx, { name: 'Imported helper' });
+        const exported = await rpc(startPage, { type: 'export/artifact', kind: 'app', id: importedId });
+        if (!exported?.ok || !exported.envelope) throw new Error(`export failed: ${JSON.stringify(exported)}`);
+        const applied = await rpc(transferPage, { type: 'import/apply', envelope: exported.envelope });
+        if (!applied?.ok || !applied.id) throw new Error(`import/apply failed: ${JSON.stringify(applied)}`);
+        await rpc(startPage, { type: 'apps/delete', appId: importedId });
+        const fileAppId = applied.id;
+
+        // B15: returning to an already-mounted Start tab refreshes both Start tiles and Find dialog.
+        await startPage.send('Page.bringToFront');
+        await evalIn(startPage, `window.dispatchEvent(new Event('focus'))`);
+        const startSynced = await until(startPage,
+          `[...document.querySelectorAll('.start-tile')].some(t => t.textContent.includes('Imported helper'))`, 8_000);
+        rec.check('Start refreshes on return to the tab and shows the imported app', !!startSynced);
+        await press(startPage, '.new-search');
+        const findSynced = await until(startPage,
+          `document.querySelector('dialog.find-dialog')?.textContent.includes('Imported helper')`, 8_000);
+        rec.check('Find uses the refreshed app list', !!findSynced);
+        await key(startPage, 'Escape');
+
+        // B14: Library row and Manage dialog show "Imported" rather than "You made this".
+        libPage = await openShell(ctx, 'library');
+        const importedMeta = await until(libPage,
+          `document.querySelector('[data-app-id="${fileAppId}"] .library-meta')?.textContent`);
+        rec.check('Imported .peerd app shows Imported in Library, never You made this',
+          importedMeta === 'Imported', String(importedMeta));
+        await press(libPage, `[data-app-id="${fileAppId}"] .library-kebab`);
+        const manageLine = await until(libPage,
+          `document.querySelector('dialog.library-manage[open] .library-manage-id')?.textContent`);
+        rec.check('Manage dialog shows Imported for the imported app',
+          manageLine?.includes('Imported') && !manageLine?.includes('You made this'), String(manageLine));
+        await rec.visualPage('library-import-manage-sync', libPage, { beforeShot: quiet });
+        await key(libPage, 'Escape');
+
+        // B16: remove the app, then open its stale #library/manage/<id> link and verify notice + route consumption.
+        await rpc(libPage, { type: 'apps/delete', appId: fileAppId });
+        closePage(libPage);
+        libPage = await openShell(ctx, `library/manage/${encodeURIComponent(fileAppId)}`);
+        const goneNotice = await until(libPage,
+          `document.querySelector('.library-page [role="alert"]')?.textContent`, 8_000);
+        const hashAfter = await evalIn(libPage, `location.hash`);
+        rec.check('Stale Manage link reports that the app is gone and clears the route tail',
+          goneNotice?.includes('no longer in your Library') && !hashAfter.includes('/manage/'),
+          JSON.stringify({ goneNotice, hashAfter }));
+      } finally {
+        if (transferPage) closePage(transferPage);
+        if (libPage) closePage(libPage);
+        closePage(startPage);
       }
     },
   },

@@ -36,20 +36,29 @@ import {
  *   heard:import('./discover-model.js').DwebApp[],
  *   error:string|null, warning:string|null, notice:string|null, unconfirmedApps:Set<string>,
  *   shareEditId:string|null, draft:{name:string, changes:string, changed:boolean, copied:boolean, error:string},
- *   manageShownId:string|null, refreshing:boolean, renamingId:string|null, renameValue:string,
+ *   shareDrafts:Map<string, {name:string, changes:string}>,
+ *   serving:{running:boolean, announcedHashes:Set<string>},
+ *   manageShownId:string|null, listReadSeq:number, confirmedListRead:number,
+ *   manageRequest:{id:string, afterRead:number, refreshed:boolean, shown:boolean}|null,
+ *   refreshing:boolean, renamingId:string|null, renameValue:string,
  *   splitTabId:number|null, updates:Record<string,{changelog?:string}>, repositoryOpenId:string|null,
  *   updateConflictId:string|null, gitImportOpen:boolean, gitImportUrl:string, gitImportName:string,
- *   gitImportRef:string, gitImportBusy:boolean, gitImportOutcomeUnknown:boolean
+ *   gitImportRef:string, gitImportBusy:boolean, gitImportOutcomeUnknown:boolean, gitImportLocked:boolean,
+ *   gitImportSawLocked:boolean, attrs?:LibraryAttrs, _lastDweb?:boolean, _dead?:boolean
  * }, attrs:LibraryAttrs}} LibraryNode
  */
 /**
- * @typedef {{send:Send, dweb?:boolean, vaultLocked?:boolean, onRequireUnlock?:(scope?:'agent'|'share'|'remove')=>void,
+ * @typedef {{send:Send, dweb?:boolean, vaultLocked?:boolean, refreshState?:()=>Promise<unknown>,
+ *   onRequireUnlock?:(scope?:'agent'|'share'|'remove'|'contact'|'import', opts?:{refreshed?:boolean})=>void,
  *   onDiscover?:()=>void, onDetails?:(dwappId:string)=>void,
- *   manageId?:string|null, onManageShown?:()=>void}} LibraryAttrs
+ *   manageId?:string|null, onManageShown?:(id?:string)=>void}} LibraryAttrs
  */
 
+/** @param {{ state: any, attrs: any }} vnode */
+const liveNode = (vnode) => ({ state: vnode.state, attrs: vnode.state.attrs ?? vnode.attrs });
+
 // why: Only Settings can verify and import a .peerd file.
-const addFromFile = () => openOptions('transfer');
+const addFromFile = () => openOptions('transfer?target=file-import');
 
 /** @param {string} selector */
 const focusSoon = (selector) => requestAnimationFrame(() => {
@@ -182,8 +191,11 @@ const focusLibraryAction = (appId, action) => {
 };
 
 export const LibrarySection = {
-  /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
+  /** @param {{ state: any, attrs: LibraryAttrs }} vnode */
   oninit(vnode) {
+    vnode.state.attrs = vnode.attrs;
+    vnode.state._lastDweb = !!vnode.attrs.dweb;
+    vnode.state._dead = false;
     vnode.state.apps = null;        // null = loading
     vnode.state.error = null;
     vnode.state.warning = null;
@@ -196,6 +208,9 @@ export const LibrarySection = {
     vnode.state.headerMenuOpen = false;
     vnode.state.busyId = null;
     vnode.state.shareEditId = null;    // the app whose share dialog is open
+    vnode.state.shareDrafts = new Map();
+    vnode.state.serving = { running: false, announcedHashes: new Set() };
+    vnode.state.servingSeq = 0;
     vnode.state.contacts = new Map();
     vnode.state.heard = [];
     vnode.state.splitTabId = null;
@@ -228,13 +243,21 @@ export const LibrarySection = {
     vnode.state.gitImportRef = '';
     vnode.state.gitImportBusy = false;
     vnode.state.gitImportOutcomeUnknown = false;
+    vnode.state.gitImportLocked = false;
+    vnode.state.gitImportSawLocked = false;
     vnode.state.notice = null;
     vnode.state.unconfirmedApps = new Set(); // App effects awaiting catalog reconciliation
+    vnode.state.listReadSeq = 0;
+    vnode.state.confirmedListRead = 0;
+    vnode.state.manageRequest = vnode.attrs.manageId
+      ? { id: vnode.attrs.manageId, afterRead: 0, refreshed: true, shown: false }
+      : null;
     LibrarySection.refresh(vnode);
   },
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   oncreate(vnode) {
+    vnode.state.attrs = vnode.attrs;
     // ONE section-level outside-click closer for the header menu.
     // .closest keeps clicks inside the menu or on its trigger from closing it.
     vnode.state._onDocDown = (/** @type {MouseEvent} */ e) => {
@@ -258,14 +281,14 @@ export const LibrarySection = {
     // A dweb install (Discover section) creates a new app in the catalog; re-fetch
     // so it appears here at once. Decoupled page-level bus — the sections share no
     // store.
-    vnode.state._onInstalled = () => LibrarySection.refresh(vnode);
+    vnode.state._onInstalled = () => LibrarySection.refresh(liveNode(vnode));
     window.addEventListener('peerd:app-installed', vnode.state._onInstalled);
     // Poll for newer versions of installed dweb apps while the Library is open, so a
     // peer's reshare surfaces an "update" badge without a manual refresh. Light: one
     // cross-reference call, dweb-only, paused when the tab is hidden.
-    if (vnode.attrs.dweb) {
-      vnode.state._updTimer = setInterval(() => { if (!document.hidden) LibrarySection.refreshUpdates(vnode); }, 8000);
-    }
+    vnode.state._updTimer = setInterval(() => {
+      if (!document.hidden) LibrarySection.refreshUpdates(liveNode(vnode));
+    }, 8000);
     // Auto-refresh the catalog itself: it changes out from under the page —
     // the agent builds an app, a headless job finishes, another tab renames
     // one. Poll quietly so the grid stays live without a manual ↻. Paused when
@@ -275,19 +298,31 @@ export const LibrarySection = {
       const s = vnode.state;
       if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
           || s.busyId || s.gitImportOpen || s.gitImportBusy) return;
-      LibrarySection.quietRefresh(vnode);
+      LibrarySection.quietRefresh(liveNode(vnode));
     }, 15000);
     // Returning to the tab should feel current at once, not after the next tick.
-    vnode.state._onVisible = () => { if (!document.hidden) LibrarySection.quietRefresh(vnode); };
+    vnode.state._onVisible = () => { if (!document.hidden) LibrarySection.quietRefresh(liveNode(vnode)); };
     document.addEventListener('visibilitychange', vnode.state._onVisible);
     window.addEventListener('focus', vnode.state._onVisible);
   },
   /** @param {LibraryNode} vnode */
+  onbeforeupdate(vnode) {
+    vnode.state.attrs = vnode.attrs;
+  },
+  /** @param {LibraryNode} vnode */
   onupdate(vnode) {
+    vnode.state.attrs = vnode.attrs;
     LibrarySection.showManageTarget(vnode);
+    const nextDweb = !!vnode.attrs.dweb;
+    if (vnode.state._lastDweb !== nextDweb) {
+      vnode.state._lastDweb = nextDweb;
+      LibrarySection.refreshServing(vnode);
+      if (nextDweb) LibrarySection.refreshUpdates(vnode);
+    }
   },
   /** @param {{ state: any }} vnode */
   onremove(vnode) {
+    vnode.state._dead = true;
     document.removeEventListener('mousedown', vnode.state._onDocDown);
     document.removeEventListener('keydown', vnode.state._onSlash);
     window.removeEventListener('peerd:app-installed', vnode.state._onInstalled);
@@ -299,18 +334,111 @@ export const LibrarySection = {
   },
 
   // why: Another page can name one app to manage (the app page, the toolbar).
-  // The dialog opens when that app is in the list, and the owner clears the name.
+  // Open Manage as soon as the app is in the list, and keep tracking the
+  // request until a Library read started after the request confirms it.
   /** @param {LibraryNode} vnode */
   showManageTarget(vnode) {
     const id = vnode.attrs.manageId;
-    if (!id) { vnode.state.manageShownId = null; return; }
-    // why: One request opens the dialog one time, also when the owner keeps the name.
-    if (id === vnode.state.manageShownId
-      || !vnode.state.apps?.some((/** @type {App} */ app) => app.id === id)) return;
-    vnode.state.manageShownId = id;
-    vnode.state.manageOpenId = id;
-    vnode.attrs.onManageShown?.();
-    m.redraw();
+    if (!id) {
+      vnode.state.manageShownId = null;
+      if (vnode.state.manageRequest && !vnode.state.manageRequest.shown) {
+        vnode.state.manageRequest = null;
+      }
+    } else if (id !== vnode.state.manageShownId
+      && (vnode.state.manageRequest?.id !== id || vnode.state.manageRequest.shown)) {
+      vnode.state.manageRequest = { id, afterRead: vnode.state.listReadSeq, refreshed: false, shown: false };
+    }
+    const req = vnode.state.manageRequest;
+    if (!req || !Array.isArray(vnode.state.apps)) return;
+    const confirmed = vnode.state.confirmedListRead > req.afterRead;
+    if (vnode.state.apps.some((/** @type {App} */ app) => app.id === req.id)) {
+      if (!req.shown) {
+        req.shown = true;
+        vnode.state.manageShownId = req.id;
+        vnode.state.manageOpenId = req.id;
+        vnode.state.error = null;
+        vnode.attrs.onManageShown?.(req.id);
+        m.redraw();
+      } else if (!vnode.state.manageOpenId) {
+        vnode.state.manageOpenId = req.id;
+        m.redraw();
+      }
+      if (vnode.state.manageRequest === req) {
+        if (confirmed) {
+          vnode.state.manageRequest = null;
+        } else if (!req.refreshed) {
+          req.refreshed = true;
+          LibrarySection.confirmManageTarget(vnode);
+        }
+      }
+      return;
+    }
+    if (confirmed) {
+      const wasShown = req.shown;
+      vnode.state.manageShownId = id === req.id ? req.id : null;
+      vnode.state.manageRequest = null;
+      if (vnode.state.manageOpenId === req.id) vnode.state.manageOpenId = null;
+      vnode.state.error = 'That app is no longer in your Library.';
+      if (!wasShown) vnode.attrs.onManageShown?.(req.id);
+      m.redraw();
+      return;
+    }
+    if (!req.refreshed) {
+      req.refreshed = true;
+      LibrarySection.confirmManageTarget(vnode);
+    }
+  },
+
+  /** @param {LibraryNode} vnode */
+  confirmManageTarget(vnode) {
+    const current = liveNode(vnode);
+    const readSeq = ++vnode.state.listReadSeq;
+    current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
+      if (vnode.state._dead) return;
+      if (r?.ok && Array.isArray(r.apps)) {
+        if (readSeq >= vnode.state.confirmedListRead) {
+          vnode.state.confirmedListRead = readSeq;
+          vnode.state.apps = r.apps;
+          if (vnode.state.manageOpenId && !r.apps.some((/** @type {App} */ app) => app.id === vnode.state.manageOpenId)) {
+            vnode.state.manageOpenId = null;
+          }
+          void primeAppArt(current.attrs.send, r.apps);
+        }
+        LibrarySection.showManageTarget(liveNode(vnode));
+        m.redraw();
+      }
+    }).catch(() => { /* failed confirmation read must not clear the request */ });
+  },
+
+  // Read only: check the dweb lease first so a stopped host is never started.
+  /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
+  refreshServing(vnode) {
+    const seq = ++vnode.state.servingSeq;
+    if (!vnode.attrs.dweb) {
+      vnode.state.serving = { running: false, announcedHashes: new Set() };
+      return;
+    }
+    vnode.attrs.send({ type: 'bootstrap/ready' }).then(async (/** @type {any} */ ready) => {
+      if (vnode.state._dead || seq !== vnode.state.servingSeq) return;
+      const lease = ready?.ok ? ready.featureLeases?.leases?.dweb?.status : null;
+      if (lease !== 'active') {
+        vnode.state.serving = { running: false, announcedHashes: new Set() };
+        m.redraw();
+        return;
+      }
+      const info = await vnode.attrs.send({ type: 'dweb/distributed/info' });
+      if (vnode.state._dead || seq !== vnode.state.servingSeq) return;
+      if (info?.ok !== false && info?.running === true && Array.isArray(info.announcedHashes)) {
+        vnode.state.serving = { running: true, announcedHashes: new Set(info.announcedHashes) };
+      } else {
+        vnode.state.serving = { running: false, announcedHashes: new Set() };
+      }
+      m.redraw();
+    }).catch(() => {
+      if (vnode.state._dead || seq !== vnode.state.servingSeq) return;
+      vnode.state.serving = { running: false, announcedHashes: new Set() };
+      m.redraw();
+    });
   },
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
@@ -322,23 +450,34 @@ export const LibrarySection = {
     vnode.state.refreshing = true;
     if (vnode.attrs.dweb) {
       vnode.attrs.send({ type: 'contacts/list' }).then(reply => {
-        if (reply?.ok) { vnode.state.contacts = savedContactNames(reply.contacts); m.redraw(); }
+        if (!vnode.state._dead && reply?.ok) { vnode.state.contacts = savedContactNames(reply.contacts); m.redraw(); }
       }).catch(() => {});
     }
+    const readSeq = ++vnode.state.listReadSeq;
     vnode.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
+      if (vnode.state._dead) return;
       if (r?.ok) {
-        vnode.state.apps = r.apps ?? [];
-        void primeAppArt(vnode.attrs.send, vnode.state.apps);
-        if (vnode.attrs.dweb && vnode.state.apps.some((/** @type {App} */ app) => app.dweb?.based_on)) {
-          vnode.attrs.send({ type: 'dweb/base/heard' }).then(reply => {
-            if (reply?.ok && Array.isArray(reply.apps)) { vnode.state.heard = reply.apps; m.redraw(); }
+        const current = liveNode(vnode);
+        if (readSeq >= vnode.state.confirmedListRead) {
+          vnode.state.confirmedListRead = readSeq;
+          vnode.state.apps = r.apps ?? [];
+          if (vnode.state.manageOpenId && !vnode.state.apps.some((/** @type {App} */ app) => app.id === vnode.state.manageOpenId)) {
+            vnode.state.manageOpenId = null;
+          }
+        }
+        LibrarySection.showManageTarget(current);
+        void primeAppArt(current.attrs.send, vnode.state.apps);
+        if (current.attrs.dweb && vnode.state.apps.some((/** @type {App} */ app) => app.dweb?.based_on)) {
+          current.attrs.send({ type: 'dweb/base/heard' }).then((/** @type {any} */ reply) => {
+            if (!vnode.state._dead && reply?.ok && Array.isArray(reply.apps)) { vnode.state.heard = reply.apps; m.redraw(); }
           }).catch(() => {});
         }
       }
       else vnode.state.error = 'Could not load your apps.';
-    }).catch(() => { vnode.state.error = 'Could not load your apps.'; })
-      .finally(() => { vnode.state.refreshing = false; m.redraw(); });
+    }).catch(() => { if (!vnode.state._dead) vnode.state.error = 'Could not load your apps.'; })
+      .finally(() => { if (!vnode.state._dead) { vnode.state.refreshing = false; m.redraw(); } });
     LibrarySection.refreshUpdates(vnode);
+    LibrarySection.refreshServing(vnode);
   },
 
   // The background poll's refetch: unlike refresh(), it never blanks the grid
@@ -348,14 +487,24 @@ export const LibrarySection = {
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   quietRefresh(vnode) {
     if (vnode.state.refreshing || vnode.state.shareEditId || vnode.state.busyId) return;
-    vnode.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
-      if (r?.ok && Array.isArray(r.apps)) {
-        vnode.state.apps = r.apps;
-        void primeAppArt(vnode.attrs.send, r.apps);
+    const current = liveNode(vnode);
+    const readSeq = ++vnode.state.listReadSeq;
+    current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
+      if (!vnode.state._dead && r?.ok && Array.isArray(r.apps)) {
+        if (readSeq >= vnode.state.confirmedListRead) {
+          vnode.state.confirmedListRead = readSeq;
+          vnode.state.apps = r.apps;
+          if (vnode.state.manageOpenId && !r.apps.some((/** @type {App} */ app) => app.id === vnode.state.manageOpenId)) {
+            vnode.state.manageOpenId = null;
+          }
+          void primeAppArt(current.attrs.send, r.apps);
+        }
+        LibrarySection.showManageTarget(liveNode(vnode));
         m.redraw();
       }
     }).catch(() => { /* quiet — best-effort background sync */ });
-    LibrarySection.refreshUpdates(vnode);
+    LibrarySection.refreshUpdates(current);
+    LibrarySection.refreshServing(current);
   },
 
   // Which installed dweb apps have a newer version announced? dweb preview only —
@@ -466,6 +615,7 @@ export const LibrarySection = {
       deleted = r?.ok === true;
       if (deleted) {
         vnode.state.apps = (vnode.state.apps ?? []).filter((/** @type {App} */ a) => a.id !== app.id);
+        vnode.state.shareDrafts.delete(app.id);
         showToast(`Removed ${app.name}`);
       } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
         vnode.attrs.onRequireUnlock?.('remove');
@@ -501,13 +651,23 @@ export const LibrarySection = {
   },
 
   /** Clone a conforming App or dwapp repository through browser-native Git.
-   * @param {{ state: any, attrs: { send: Send } }} vnode */
+   * @param {{ state: any, attrs: LibraryAttrs }} vnode */
   async importGitApp(vnode) {
     const ui = vnode.state;
     const url = ui.gitImportUrl.trim();
     if (!url || ui.gitImportBusy) return;
+    if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
+      ui.gitImportLocked = true;
+      ui.gitImportSawLocked = true;
+      ui.error = null;
+      vnode.attrs.onRequireUnlock('import');
+      m.redraw();
+      return;
+    }
     ui.error = null;
     ui.notice = null;
+    ui.gitImportLocked = false;
+    ui.gitImportSawLocked = false;
     ui.gitImportBusy = true;
     m.redraw();
     try {
@@ -518,6 +678,25 @@ export const LibrarySection = {
         ...(ui.gitImportRef.trim() ? { ref: ui.gitImportRef.trim() } : {}),
       });
       if (!reply?.ok) {
+        if (reply?.error === 'vault-locked' && !outcomeUnknown(reply)) {
+          const current = liveNode(vnode);
+          ui.gitImportLocked = true;
+          ui.gitImportSawLocked = current.attrs.vaultLocked === true;
+          const refreshed = current.attrs.refreshState?.();
+          current.attrs.onRequireUnlock?.('import', { refreshed: !!refreshed });
+          if (refreshed) {
+            void Promise.resolve(refreshed).then((/** @type {any} */ stateReply) => {
+              if (ui._dead || !ui.gitImportLocked) return;
+              if (stateReply?.ok && stateReply.state?.vault) {
+                const locked = !stateReply.state.vault.initialized || stateReply.state.vault.locked === true;
+                if (locked) ui.gitImportSawLocked = true;
+                else ui.gitImportLocked = false;
+                m.redraw();
+              }
+            }).catch(() => {});
+          }
+          return;
+        }
         const unknown = outcomeUnknown(reply);
         ui.gitImportOutcomeUnknown = unknown;
         ui.error = mutationFailureCopy(unknown ? { outcomeKnown: false } : reply, 'import this Git App');
@@ -528,6 +707,8 @@ export const LibrarySection = {
       ui.gitImportUrl = '';
       ui.gitImportName = '';
       ui.gitImportRef = '';
+      ui.gitImportLocked = false;
+      ui.gitImportSawLocked = false;
       ui.notice = opened?.ok
         ? `Imported ${reply.record?.name ?? 'the app'} from Git and opened it.`
         : `Imported ${reply.record?.name ?? 'the app'} from Git. Open it from your Library.`;
@@ -767,7 +948,14 @@ export const LibrarySection = {
     const ui = vnode.state;
     ui.error = null;
     ui.shareEditId = app.id;
-    const draft = { name: app.name, changes: '', changed: shareMode(app) === 'update', copied: false, error: '' };
+    const saved = ui.shareDrafts.get(app.id);
+    const draft = {
+      name: saved ? saved.name : app.name,
+      changes: saved ? saved.changes : '',
+      changed: shareMode(app) === 'update',
+      copied: false,
+      error: '',
+    };
     ui.draft = draft;
     // why: A rename or favorite also changes updatedAt. Compare the files.
     if (shareMode(app) === 'update') {
@@ -786,6 +974,7 @@ export const LibrarySection = {
     const request = shareRequest(app, name, changes, changed);
     if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
     if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
+      ui.shareDrafts.set(app.id, { name, changes });
       ui.shareEditId = null;
       vnode.attrs.onRequireUnlock('share');
       return;
@@ -806,14 +995,17 @@ export const LibrarySection = {
       action = 'share this app';
       const r = await vnode.attrs.send(request);
       if (r?.ok) {
+        ui.shareDrafts.delete(app.id);
         ui.notice = `Shared ${app.name}.`;
         app.shared = true;
         app.dweb = { ...app.dweb, local: true, slug: r.slug, dwapp_id: r.dwapp_id,
           hash: r.hash, version_id: r.hash, seq: r.seq, publisher: r.publisher, uri: r.uri };
+        if (typeof r.hash === 'string') LibrarySection.refreshServing(vnode);
         if (r.warning === 'previous-version-cleanup-pending') {
           ui.warning = 'The update was shared. Peerd will remove the old files the next time you share or remove this app.';
         }
       } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
+        ui.shareDrafts.set(app.id, { name, changes });
         openedUnlock = true;
         vnode.attrs.onRequireUnlock?.('share');
       } else if (r?.error === 'dweb-disabled' && !outcomeUnknown(r)) {
@@ -883,6 +1075,11 @@ export const LibrarySection = {
   /** @param {LibraryNode} vnode */
   view(vnode) {
     const ui = vnode.state;
+    ui.attrs = vnode.attrs;
+    if (ui.gitImportLocked) {
+      if (vnode.attrs.vaultLocked === true) ui.gitImportSawLocked = true;
+      else if (vnode.attrs.vaultLocked === false && ui.gitImportSawLocked) ui.gitImportLocked = false;
+    }
     const inBrowser = document.documentElement.dataset.shell === 'browser';
 
     const count = ui.apps?.length;
@@ -922,6 +1119,8 @@ export const LibrarySection = {
     ];
     const closeGitImport = () => {
       ui.gitImportOpen = false;
+      ui.gitImportLocked = false;
+      ui.gitImportSawLocked = false;
       focusSoon('.library-more');
     };
     const gitImport = ui.gitImportOpen ? m('form.library-git-import', {
@@ -963,6 +1162,15 @@ export const LibrarySection = {
         m('button.secondary.library-btn', { type: 'button', disabled: ui.gitImportBusy, onclick: closeGitImport }, 'Cancel'),
       ]),
       m('p.muted.library-repository-help', 'Private repositories use the token for their Git host from Settings. The app never gets the token.'),
+      ui.gitImportLocked ? m('.library-repository-warning', {
+        role: 'alert', 'aria-live': 'assertive',
+      }, [
+        m('p', 'Peerd is locked. Unlock to import this app from Git.'),
+        typeof vnode.attrs.onRequireUnlock === 'function' ? m('button.secondary.library-btn', {
+          type: 'button',
+          onclick: () => vnode.attrs.onRequireUnlock?.('import'),
+        }, 'Unlock') : null,
+      ]) : null,
       ui.gitImportOutcomeUnknown ? m('.library-repository-warning', {
         role: 'alert', 'aria-live': 'assertive',
       }, [
@@ -1125,7 +1333,7 @@ export const LibrarySection = {
     const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
     const renaming = ui.renamingId === app.id;
 
-    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!vnode.attrs.dweb);
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, vnode.attrs.dweb ? ui.serving : false);
     const update = vnode.attrs.dweb ? ui.updates[app.id] : undefined;
     const expanded = ui.repositoryOpenId === app.id || ui.updateConflictId === app.id;
     const onDetails = vnode.attrs.onDetails;
@@ -1222,10 +1430,13 @@ export const LibrarySection = {
     const ui = vnode.state;
     const { dweb, onDetails } = vnode.attrs;
     const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
-    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!dweb);
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, dweb ? ui.serving : false);
     const summary = manageSummary(info.line, app.size);
     const details = onDetails ? detailsId(app) : null;
-    const close = () => { ui.manageOpenId = null; };
+    const close = () => {
+      ui.manageOpenId = null;
+      if (ui.manageRequest?.id === app.id) ui.manageRequest = null;
+    };
     /**
      * @param {string} label @param {() => void} action
      * @param {{next?:boolean, enabled?:boolean, danger?:boolean, name?:string}} [options]
@@ -1290,13 +1501,14 @@ export const LibrarySection = {
     const mode = shareMode(app);
     const version = mode === 'version';
     const link = mode === 'link' || mode === 'update';
-    const info = attribution(app, ui.apps, ui.contacts, ui.heard, !!vnode.attrs.dweb);
+    const info = attribution(app, ui.apps, ui.contacts, ui.heard, vnode.attrs.dweb ? ui.serving : false);
     const address = discoveryAddress(app.dweb ?? {});
     const busy = ui.busyId === app.id;
     const publishes = !link || draft.changed;
     const formId = `library-share-form-${app.id}`;
     const cancel = () => {
       if (busy) return;
+      ui.shareDrafts.delete(app.id);
       ui.shareEditId = null;
       m.redraw();
       focusLibraryAction(app.id, 'more');
@@ -1336,7 +1548,7 @@ export const LibrarySection = {
           m('input', { type: 'text', readonly: true, value: address, 'aria-label': 'Share link',
             onfocus: (/** @type {{target:HTMLInputElement}} */ e) => e.target.select() }),
           publishes ? copyButton : null,
-          m('p', 'The link points to this exact version.'),
+          m('p', 'The link points to this exact version. In Discover, select Open a shared link and paste the link.'),
           draft.error ? m('p.error', { role: 'alert' }, draft.error) : null,
         ] : m('p', 'No share link is available for this app.'),
         mode === 'link' ? m('p', 'To share changes, choose Make your own version first.') : null,
@@ -1351,9 +1563,13 @@ export const LibrarySection = {
         })]) : null,
       ],
       publishes ? m('ul.library-facts', [
-        !link ? m('li', 'People can find it in Discover and add it.') : null,
-        !link ? m('li', 'They get it from your computer and from other people who have it.') : null,
-        m('li', 'People get everything saved in this app. Remove private things first.'),
+        !link ? m('li', version
+          ? 'If Discover lists the original app, it shows your version with it.'
+          : 'People can find it in Discover and add it, or open the link you share in Discover.') : null,
+        m('li', link
+          ? 'Keep Peerd open until someone else adds this new version from your computer.'
+          : 'Keep Peerd open until someone else adds a copy from your computer.'),
+        m('li', 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
       ]) : null,
     ]));
   },

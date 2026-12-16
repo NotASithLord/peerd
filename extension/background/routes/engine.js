@@ -141,6 +141,7 @@ export const makeEngineRoutes = (deps) => {
           fileKinds,
           tags: Array.isArray(meta.tags) ? meta.tags : [],
           entryFile: entry,
+          source: 'imported',
           allowDweb: DWEB_ENABLED,
           ...(starterKey ? { starterKey } : {}),
         });

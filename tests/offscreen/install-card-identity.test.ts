@@ -100,3 +100,29 @@ test('Discover uses the manifest time and never uses the sequence or observation
     });
   }
 });
+
+test('B07: identityForDiscoveredUri preserves verified based_on and changes and rejects conflicts', () => {
+  const hash = 'c'.repeat(64);
+  const uri = `peerd://did:key:zForker/${hash}`;
+  const based_on = { publisher: 'did:key:zAuthor', dwapp_id: 'd'.repeat(64), version_id: 'e'.repeat(64) };
+  expect(identityForDiscoveredUri([{
+    dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+    based_on, changes: 'Added dark mode',
+    head: { version_id: hash, content_addr: uri },
+  }], uri)).toEqual({
+    dwappId: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+    basedOn: based_on, changes: 'Added dark mode',
+  });
+  expect(identityForDiscoveredUri([
+    {
+      dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+      based_on, changes: 'Added dark mode',
+      head: { version_id: hash, content_addr: uri },
+    },
+    {
+      dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+      changes: 'Different note',
+      head: { version_id: hash, content_addr: uri },
+    },
+  ], uri)).toBe(null);
+});

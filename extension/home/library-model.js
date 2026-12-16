@@ -44,15 +44,38 @@ export const installed = app => app.dweb?.local !== true && (!!app.dweb?.publish
 export const isSeeded = app => !!(app?.shared || app?.dweb?.version_id || app?.dweb?.seed);
 
 /**
+ * @typedef {{ running: boolean, announcedHashes?: ReadonlySet<string> | readonly string[] | null }} ServingState
+ */
+
+/**
+ * True when this computer is actively sharing this app's current release.
+ * When `serving` is a live host snapshot, require both a running host and a
+ * local announcement for the app's release hash.
+ * @param {App} app
+ * @param {boolean | ServingState | null | undefined} serving
+ */
+export const isActivelySharing = (app, serving) => {
+  if (!isSeeded(app) || !serving) return false;
+  if (serving === true) return true;
+  if (!serving.running) return false;
+  const hash = app.dweb?.hash || app.dweb?.version_id || null;
+  if (!hash) return false;
+  const announced = serving.announcedHashes;
+  if (announced instanceof Set) return announced.has(hash);
+  if (Array.isArray(announced)) return announced.includes(hash);
+  return false;
+};
+
+/**
  * The one maker wording for Recent cards, rows and the Manage dialog.
  * @param {App} app @param {App[]} apps @param {Map<string,string>} contacts
  * @param {import('./discover-model.js').DwebApp[]} heard
- * @param {boolean} [networkOn] true when the peer network is on
+ * @param {boolean | ServingState} [serving] live host serving state (or boolean)
  */
-export const attribution = (app, apps, contacts, heard, networkOn = false) => {
+export const attribution = (app, apps, contacts, heard, serving = false) => {
   const meta = app.dweb;
   const base = meta?.based_on;
-  const sharing = networkOn && isSeeded(app);
+  const sharing = isActivelySharing(app, serving);
   /** @param {string} line */
   const withState = line => (line && sharing ? `${line} · Sharing` : line);
   if (base && !installed(app)) {
@@ -66,9 +89,11 @@ export const attribution = (app, apps, contacts, heard, networkOn = false) => {
       basedOn: name ? `Based on ${name} by ${maker}` : `Based on an app by ${maker}`,
     };
   }
-  const maker = meta?.publisher && contacts.get(meta.publisher);
-  const line = builtIn(app) ? 'By Peerd' : installed(app) ? (maker ? `By ${maker}` : '')
-    : app.source === 'local' ? 'You made this' : '';
+  const maker = meta?.publisher ? (contacts.get(meta.publisher) || shortKey(meta.publisher)) : '';
+  const line = builtIn(app) ? 'By Peerd'
+    : installed(app) ? (maker ? `By ${maker}` : '')
+      : app.source === 'imported' ? 'Imported'
+        : app.source === 'local' ? 'You made this' : '';
   return { line: withState(line), basedOn: '' };
 };
 

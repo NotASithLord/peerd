@@ -165,6 +165,135 @@ describe('options.transfer: artifact import', () => {
       expect(applies).toEqual([{ id: 'B' }]);
     } finally { unmount(); }
   });
+
+  it('B19: file-import target focuses the artifact file chooser in both unlocked and locked states', async () => {
+    for (const locked of [false, true]) {
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      const send = async (/** @type {any} */ message) => (
+        message.type === 'session/list' ? { ok: true, sessions: [] } : { ok: true }
+      );
+      try {
+        m.mount(root, {
+          view: () => m(TransferSection, {
+            send,
+            target: 'file-import',
+            state: { vault: { initialized: true, locked } },
+          }),
+        });
+        await flush();
+        expect(document.activeElement?.id).toBe('peerd-artifact-file');
+      } finally {
+        m.mount(root, null);
+        root.remove();
+      }
+    }
+  });
+
+  it('B20: clears the file input value immediately after reading so cancelling allows selecting the same file again', async () => {
+    let inspects = 0;
+    const send = async (/** @type {any} */ message) => {
+      if (message.type === 'session/list') return { ok: true, sessions: [] };
+      if (message.type === 'import/inspect') {
+        inspects += 1;
+        return { ok: true, summary: { kind: 'app', name: 'Repeat app', size: 12, fileCount: 1 } };
+      }
+      return { ok: true };
+    };
+    const { root, unmount } = await mountWhole(send);
+    try {
+      const input = /** @type {HTMLInputElement} */ (root.querySelector('#peerd-artifact-file'));
+      let simulatedValue = 'C:\\fakepath\\repeat.peerd';
+      Object.defineProperty(input, 'value', {
+        configurable: true,
+        get: () => simulatedValue,
+        set: (v) => { simulatedValue = String(v); },
+      });
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [{ size: 12, text: async () => '{"ok":1}' }],
+      });
+      input.dispatchEvent(new Event('change'));
+      await flushUntil(() => root.textContent?.includes('Name: Repeat app') === true, 'first inspect rendered');
+      // Value must be cleared right after taking the File so re-selecting the same path fires change again.
+      expect(simulatedValue).toBe('');
+      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Cancel')).click();
+      await flush();
+      expect(root.textContent?.includes('Name: Repeat app')).toBe(false);
+      // Select same file again.
+      simulatedValue = 'C:\\fakepath\\repeat.peerd';
+      input.dispatchEvent(new Event('change'));
+      await flushUntil(() => inspects === 2 && root.textContent?.includes('Name: Repeat app') === true, 'second inspect rendered');
+      expect(simulatedValue).toBe('');
+    } finally { unmount(); }
+  });
+});
+
+describe('B21: options.transfer - identity-in-use conflict guidance', () => {
+  it('explains the conflict without naming Unshare and offers Keep current identity when other sections exist', async () => {
+    const summaryWithSettings = { ...SUMMARY, settingsKeys: ['theme'] };
+    const { root, calls, unmount } = await mount((msg) => msg.skipDwebIdentity
+      ? { ok: true, imported: { settings: 1, secrets: 0, memoryWritten: 0, hooks: 0, dwebIdentity: 0 }, identityOutcome: 'kept-local', notices: [] }
+      : {
+          ok: false, error: 'dweb-identity-in-use',
+          conflict: { existingDid: 'did:key:zPublisher', incomingDid: RECORD.did },
+        }, undefined, {
+      importPayload: { settings: { theme: 'dark' }, dweb: { identityRecord: RECORD } },
+      importSummary: summaryWithSettings,
+    });
+    try {
+      const passphrase = /** @type {HTMLInputElement} */ (root.querySelector('#imppass'));
+      passphrase.value = 'backup-passphrase';
+      passphrase.dispatchEvent(new Event('input'));
+      await flush();
+      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Apply import')).click();
+      await flush();
+      const text = root.textContent ?? '';
+      const conflictText = root.querySelector('#identity-conflict')?.textContent ?? '';
+      expect(text).toContain('Identity conflict');
+      expect(conflictText).toContain('Your current identity is');
+      expect(conflictText).toContain('You used this identity to share apps. Keep it to import the rest of the backup, or cancel.');
+      expect(/this install/i.test(conflictText)).toBe(false);
+      expect(text.includes('Unshare')).toBe(false);
+      expect(text.includes('Review identity replacement')).toBe(false);
+      const keepBtn = /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Keep current identity & import rest'));
+      expect(keepBtn).toBeTruthy();
+      keepBtn.click();
+      await flush();
+      const imports = calls.filter((c) => c.type === 'transfer/import');
+      expect(imports.at(-1).skipDwebIdentity).toBe(true);
+      expect(root.querySelector('[role=status]')?.textContent).toContain('local peer identity was kept');
+    } finally { unmount(); }
+  });
+
+  it('omits Keep current identity & import rest when an identity-only backup hits identity-in-use', async () => {
+    const { root, unmount } = await mount(() => ({
+      ok: false, error: 'dweb-identity-in-use',
+      conflict: { existingDid: 'did:key:zPublisher', incomingDid: RECORD.did },
+    }));
+    try {
+      const passphrase = /** @type {HTMLInputElement} */ (root.querySelector('#imppass'));
+      passphrase.value = 'backup-passphrase';
+      passphrase.dispatchEvent(new Event('input'));
+      await flush();
+      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Apply import')).click();
+      await flush();
+      const text = root.textContent ?? '';
+      const conflictText = root.querySelector('#identity-conflict')?.textContent ?? '';
+      expect(text).toContain('Identity conflict');
+      expect(conflictText).toContain('Your current identity is');
+      expect(conflictText).toContain('You used this identity to share apps');
+      expect(/this install/i.test(conflictText)).toBe(false);
+      expect(text.includes('Unshare')).toBe(false);
+      expect(text.includes('Keep current identity & import rest')).toBe(false);
+      expect(text.includes('Review identity replacement')).toBe(false);
+      expect([...root.querySelectorAll('button')].some((b) => b.textContent === 'Cancel')).toBe(true);
+    } finally { unmount(); }
+  });
 });
 
 describe('options.transfer — portable identity restore', () => {

@@ -5,7 +5,7 @@
 // holds (heard cards, the Library catalog, saved contacts, network status) to
 // the words and states the 2a design draws. Bun tests pin each rule.
 
-/** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null, peopleSharing?: number|null, basedOn?: {publisher:string, dwappId:string, versionId:string|null}|null, changes?: string, sharedAt?: number|null }} DwebApp */
+/** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null, peopleSharing?: number|null, basedOn?: {publisher:string, dwappId:string, versionId:string|null}|null, originUnknown?: boolean, changes?: string, sharedAt?: number|null }} DwebApp */
 /** @typedef {{action:'install'|'update', versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
 /** What an app's own peerd.json asks of peerd (see verifiedDeclared). @typedef {{dweb:boolean, instructions:boolean, observeAct:boolean}} Declared */
 /** @typedef {{appId?:string, notice?:string, failure?:string}} LinkOutcome */
@@ -34,8 +34,8 @@
 /** @typedef {'all'|'updates'|'contacts'} Pill */
 /** @typedef {{kind:'connected'|'looking'|'offline', linked:number}} NetworkState */
 /** @typedef {{ok?:boolean, featureLeases?:{leases?:{dweb?:{status?:string}}}}} ReadyReply */
-/** @typedef {{ok?:boolean, running?:unknown, linkedCount?:unknown}} InfoReply */
-/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, thumbnail?:unknown, art?:unknown, starterKey?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown}}} CatalogRecord */
+/** @typedef {{ok?:boolean, running?:unknown, linkedCount?:unknown, rendezvous?:unknown}} InfoReply */
+/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, thumbnail?:unknown, art?:unknown, starterKey?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown, based_on?:{publisher?:unknown, dwapp_id?:unknown, version_id?:unknown}|null, changes?:unknown}}} CatalogRecord */
 /** @typedef {{id:string, name:string}} LibraryApp */
 /** @typedef {'start'|'looking'|'empty'|'grid'|'offline'} RootView */
 /** @typedef {'review'|'installing'|'installed'|'failed'|'unknown'} InstallState */
@@ -145,7 +145,9 @@ export const networkState = (ready, info) => {
   if (!info.running) return { kind: 'offline', linked: 0 };
   const linked = info.linkedCount;
   if (typeof linked !== 'number' || !Number.isSafeInteger(linked) || linked < 0) return null;
-  return linked > 0 ? { kind: 'connected', linked } : { kind: 'looking', linked: 0 };
+  if (linked > 0) return { kind: 'connected', linked };
+  if (info.rendezvous === 'down') return { kind: 'offline', linked: 0 };
+  return { kind: 'looking', linked: 0 };
 };
 
 /**
@@ -458,8 +460,9 @@ export const builtIn = app => !!(app.starterKey || app.dweb?.seed);
 /**
  * Library records that came from peers, for the offline grid. The catalog
  * carries no description or size, so a card heard earlier this visit fills
- * them, but only a card for the version the Library holds. Without that
- * card both stay undefined: not known (see descriptionLine).
+ * them, but only on an exact maker, app and hash match. Stored verified origin
+ * and change note survive offline; when neither the record nor an exact card
+ * confirms origin, originUnknown stays true so the UI uses neutral credit.
  * @param {ReadonlyArray<CatalogRecord>} records the 'apps/list' apps
  * @param {ReadonlyMap<string, DwebApp>} heard last heard card per dwapp_id
  * @returns {DwebApp[]}
@@ -468,7 +471,23 @@ export const libraryPeerApps = (records, heard) => records.flatMap(record => {
   const dweb = record?.dweb;
   if (typeof record?.id !== 'string' || builtIn(record) || typeof dweb?.uri !== 'string') return [];
   const latest = typeof dweb.dwapp_id === 'string' ? heard.get(dweb.dwapp_id) : undefined;
-  const card = typeof dweb.version_id === 'string' && latest?.version_id === dweb.version_id ? latest : undefined;
+  const card = typeof dweb.dwapp_id === 'string'
+    && typeof dweb.publisher === 'string'
+    && typeof dweb.version_id === 'string'
+    && latest?.dwapp_id === dweb.dwapp_id
+    && latest?.publisher === dweb.publisher
+    && latest?.version_id === dweb.version_id ? latest : undefined;
+  const storedBase = dweb.based_on && typeof dweb.based_on.publisher === 'string'
+    && typeof dweb.based_on.dwapp_id === 'string'
+    ? {
+        publisher: dweb.based_on.publisher,
+        dwappId: dweb.based_on.dwapp_id,
+        versionId: typeof dweb.based_on.version_id === 'string' ? dweb.based_on.version_id : null,
+      }
+    : dweb.based_on === null ? null : undefined;
+  const basedOn = storedBase !== undefined ? storedBase : card ? (card.basedOn ?? null) : undefined;
+  const changes = typeof dweb.changes === 'string' && dweb.changes ? dweb.changes
+    : typeof card?.changes === 'string' && card.changes ? card.changes : undefined;
   return [{
     dwapp_id: typeof dweb.dwapp_id === 'string' ? dweb.dwapp_id : dweb.uri,
     uri: dweb.uri,
@@ -477,6 +496,8 @@ export const libraryPeerApps = (records, heard) => records.flatMap(record => {
     version_id: typeof dweb.version_id === 'string' ? dweb.version_id : undefined,
     description: card?.description,
     size: card?.size,
+    ...(basedOn !== undefined ? { basedOn } : { originUnknown: true }),
+    ...(changes !== undefined ? { changes } : {}),
   }];
 });
 

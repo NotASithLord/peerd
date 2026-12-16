@@ -260,9 +260,9 @@ const OptionsApp = {
     ]);
   },
 
-  /** @param {{ attrs: { state: any, send: Send, section: string, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} vnode */
+  /** @param {{ attrs: { state: any, send: Send, section: string, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} vnode */
   section(vnode) {
-    const { state, send, section, getVaultSnapshot } = vnode.attrs;
+    const { state, send, section, target, getVaultSnapshot } = vnode.attrs;
     switch (section) {
       case 'providers': return m(ProvidersSection, { state, send });
       case 'behavior':  return m(BehaviorSection, { state, send });
@@ -278,7 +278,7 @@ const OptionsApp = {
         onSuggestionsChanged: () => OptionsApp.refreshSuggestions(vnode),
       });
       case 'costs':     return m(CostsSection, { state, send });
-      case 'transfer':  return m(TransferSection, { state, send, getVaultSnapshot });
+      case 'transfer':  return m(TransferSection, { state, send, target, getVaultSnapshot });
       case 'contributor-metrics': return CONTRIBUTOR_METRICS_ENABLED
         ? m(ContributorMetricsSection, { send }) : null;
       case 'vault':     return m(VaultSection, { state, send });

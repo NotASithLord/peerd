@@ -26,16 +26,33 @@ export const StartSection = ({ attrs }) => {
   let error = '';
   let opening = false;
   let finding = false;
-  const load = async () => {
-    error = '';
+  let dead = false;
+  let readSeq = 0;
+  let appliedSeq = 0;
+  /** @param {boolean} [quiet] */
+  const fetchApps = async (quiet = false) => {
+    const seq = ++readSeq;
+    if (!quiet) error = '';
+    let next = null;
     try {
       const result = await attrs.send({ type: 'apps/list' });
-      if (result?.ok && Array.isArray(result.apps)) apps = result.apps.filter((/** @type {App} */ app) => !builtIn(app));
-    } catch { /* Keep the retry action available. */ }
-    if (apps) void primeAppArt(attrs.send, apps);
-    else error = 'Could not load your apps.';
+      if (result?.ok && Array.isArray(result.apps)) next = result.apps.filter((/** @type {App} */ app) => !builtIn(app));
+    } catch { /* Keep the retry action available or retain the last good list. */ }
+    if (dead || seq < appliedSeq) return;
+    if (next) {
+      appliedSeq = seq;
+      apps = next;
+      error = '';
+      void primeAppArt(attrs.send, apps);
+    } else if (!quiet && !apps) {
+      error = 'Could not load your apps.';
+    }
     m.redraw();
   };
+  const load = () => fetchApps(false);
+  const refresh = () => fetchApps(true);
+  const onVisible = () => { if (!document.hidden) void refresh(); };
+  const onInstalled = () => { void refresh(); };
   /** @param {App} app */
   const open = async app => {
     if (opening) return;
@@ -57,12 +74,23 @@ export const StartSection = ({ attrs }) => {
   };
   return {
     oninit: load,
+    oncreate() {
+      document.addEventListener('visibilitychange', onVisible);
+      window.addEventListener('focus', onVisible);
+      window.addEventListener('peerd:app-installed', onInstalled);
+    },
+    onremove() {
+      dead = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('peerd:app-installed', onInstalled);
+    },
     /** @param {{attrs:StartAttrs, children:unknown}} node */
     view: ({ attrs: now, children }) => {
       const scope = { dwebBuild: now.dwebBuild === true, networkOn: now.networkOn === true };
       return m('section.start-page', { 'aria-label': 'New tab' }, m('.start-group', [
         inBrowser ? wordmark({ clipId: 'peerd-wm-start-section', class: 'start-wordmark' }) : children,
-        m('button.new-search', { type: 'button', onclick: () => { finding = true; } },
+        m('button.new-search', { type: 'button', onclick: () => { finding = true; void refresh(); } },
           [icon('search', 21), m('span', searchLabel(scope))]),
         error ? m('p.error', { role: 'alert' }, error) : null,
         !apps && error ? m('button.secondary', { type: 'button', onclick: load }, 'Try again') : null,

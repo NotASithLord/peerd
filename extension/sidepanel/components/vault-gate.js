@@ -128,7 +128,7 @@ const authorityUncertainMessage = (cause) => {
  * @property {CapabilityProbe|null} probe
  */
 
-/** @typedef {{ state: VaultGateState, attrs: { state: ChatState, send: Send, promptScope?: 'agent' | 'share' | 'remove' | 'join', onUnlocked?: () => void, onRetryCleanup?: () => Promise<void> | void } }} VaultGateVnode */
+/** @typedef {{ state: VaultGateState, attrs: { state: ChatState, send: Send, promptScope?: 'agent' | 'share' | 'remove' | 'join' | 'contact' | 'import', onUnlocked?: () => void, onRetryCleanup?: () => Promise<void> | void } }} VaultGateVnode */
 
 export const VaultGate = {
   // Component-local UI state. The "real" vault state lives in the SW.
@@ -162,7 +162,7 @@ export const VaultGate = {
   view: ({ attrs: { state, send, promptScope, onUnlocked, onRetryCleanup }, state: ui }) => {
     const setupHeading = promptScope === 'agent'
       ? 'Set up your agent'
-      : (promptScope === 'share' || promptScope === 'remove' || promptScope === 'join')
+      : (promptScope === 'share' || promptScope === 'remove' || promptScope === 'join' || promptScope === 'contact' || promptScope === 'import')
         ? 'Set up your vault'
         : 'Set up Peerd';
     const unlockHeading = promptScope === 'agent'
@@ -173,7 +173,11 @@ export const VaultGate = {
           ? 'Unlock to remove'
           : promptScope === 'join'
             ? 'Unlock to join'
-            : 'Peerd is locked';
+            : promptScope === 'contact'
+              ? 'Unlock to save'
+              : promptScope === 'import'
+                ? 'Unlock to import'
+                : 'Peerd is locked';
     // The gate is one centered column on every surface (Home, Settings and
     // the side panel): the wordmark, a heading and the action, with no box.
     /** @param {any} kids */

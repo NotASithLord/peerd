@@ -341,7 +341,7 @@ export const featuredApp = ({ app, name, art, maker, versions, onView, onVersion
       m('h2', { dir: 'auto' }, name),
       descriptionView(app.description, 'p'),
       m('.disc-feature-meta', [
-        maker ? m('span', credit(maker, !!app.basedOn)) : null,
+        maker ? m('span', byline(maker, app.originUnknown ? undefined : !!app.basedOn)) : null,
         versions ? m('button.disc-feature-versions', { type: 'button', onclick: onVersions }, versionCount(versions, true)) : null,
       ]),
       m('.disc-feature-actions', keyedParts({
@@ -421,7 +421,10 @@ export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('
       key: app.dwapp_id, ...(selected ? { 'aria-current': 'true' } : { type: 'button', onclick: () => onView(app) }),
     }, [
       m('span', [
-        m('strong', credit(makerOf(app.publisher), !!app.basedOn) ?? m('bdi', app.name)),
+        m('strong', (() => {
+          const maker = makerOf(app.publisher);
+          return (maker ? byline(maker, app.originUnknown ? undefined : !!app.basedOn) : null) ?? m('bdi', app.name);
+        })()),
         descriptionView(app.changes || app.description, 'span.disc-version-desc'),
       ]),
       m('span.disc-muted', sharingCount(app.peopleSharing)),
@@ -765,11 +768,12 @@ export const makerMenuView = ({ maker, open, rename, block, onToggle, onClose, o
 const RENAME_ID = 'disc-rename-name';
 /**
  * Name a maker on this device, as Contacts does. `failed`: the last save
- * failed, so the form says so and stays.
- * @param {{value:string, busy:boolean, failed:boolean, canSave:boolean,
- *   oninput:(value:string)=>void, onSave:()=>void, onCancel:()=>void}} props
+ * failed, so the form says so and stays. `locked`: the vault is locked, so
+ * the form keeps the typed name and offers unlock in place.
+ * @param {{value:string, busy:boolean, failed:boolean, locked?:boolean, canSave:boolean,
+ *   oninput:(value:string)=>void, onSave:()=>void, onCancel:()=>void, onUnlock?:(()=>void)|null}} props
  */
-export const renameForm = ({ value, busy, failed, canSave, oninput, onSave, onCancel }) => m('form.disc-rename', {
+export const renameForm = ({ value, busy, failed, locked = false, canSave, oninput, onSave, onCancel, onUnlock = null }) => m('form.disc-rename', {
   onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); if (canSave && !busy) onSave(); },
 }, [
   m('label.type-label-strong', { for: RENAME_ID }, 'Name'),
@@ -782,7 +786,10 @@ export const renameForm = ({ value, busy, failed, canSave, oninput, onSave, onCa
     m('button.primary.disc-primary', { type: 'submit', disabled: busy || !canSave }, busy ? 'Saving…' : 'Save'),
     m('button.secondary.disc-btn', { type: 'button', disabled: busy, onclick: onCancel }, 'Cancel'),
   ]),
-  failed ? m('p.error', { role: 'alert' }, 'Peerd could not save the name. Try again.') : null,
+  locked ? m('.disc-rename-locked', { role: 'alert' }, [
+    m('p.error', 'Peerd is locked. Unlock to save this name.'),
+    onUnlock ? m('button.secondary.disc-btn', { type: 'button', onclick: onUnlock }, 'Unlock') : null,
+  ]) : failed ? m('p.error', { role: 'alert' }, 'Peerd could not save the name. Try again.') : null,
 ]);
 
 /** A blocked maker's page says so in place of their apps. Focus lands here after a block. @param {{maker:Maker}} props */
