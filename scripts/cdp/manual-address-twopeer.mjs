@@ -27,7 +27,7 @@ const sockets = new Set(), servers = [], checks = [];
 let ctx, publisher, signaling, stage = 'starting', failed = false, tunnels = 0;
 const evidence = { randomDiscovery, appRuntime: wasmExecution ? 'wasm' : 'javascript', scope: wasmExecution
   ? 'Actual packaged Preview discovery, signed binary transfer, installation and WASM execution in the opaque App runner over native loopback WebRTC. Public WAN and standalone WASI remain separate gates.'
-  : randomDiscovery ? 'Actual packaged Preview catalog, Surprise me, signed JS transfer, installation and JavaScript execution in the opaque App runner over native loopback WebRTC. Public WAN remains separate.'
+  : randomDiscovery ? 'Actual packaged Preview catalog, direct tile selection, signed JS transfer, installation and JavaScript execution in the opaque App runner over native loopback WebRTC. Public WAN remains separate.'
   : 'Actual packaged Preview Home, custody routes, storage and native loopback WebRTC. Open acceptance proves navigation to the installed App tab; iframe execution and public WAN are separate gates.' };
 const report = () => writeFileSync(join(output, 'result.json'), JSON.stringify({ ok: !failed && stage === 'complete', stage, checks, evidence }, null, 2));
 const check = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); report(); if (!ok) throw new Error(name); };
@@ -342,8 +342,8 @@ try {
       const heard = await call({ type: 'dweb/base/heard' });
       return heard?.apps?.some(app => app.dwapp_id === published.dwappId && app.version_id === published.hash && app.includes_wasm === wasmExecution);
     });
-    await until('catalog tile and Surprise me ready', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-tile-open')].some(b => b.textContent.trim() === 'Manual address acceptance') && [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Surprise me' && !b.disabled)`));
-    await click('Surprise me');
+    await until('catalog tile ready', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-tile-open')].some(b => b.textContent.trim() === 'Manual address acceptance' && !b.disabled)`));
+    await click('Manual address acceptance');
   } else {
     await enterLink(published.address);
     await click('Check link', '.disc-start-form');
@@ -354,7 +354,7 @@ try {
   const inspection = await evaluate(ctx.page, `document.querySelector('.disc-page').textContent`);
   if (randomDiscovery) check('catalog review binds the received signer and version', inspection.includes(published.publisher) && inspection.includes(published.hash), inspection);
   else check('inspection binds exact signer hash and decoded size', inspection.includes(published.publisher) && inspection.includes(published.hash) && inspection.includes(`${published.decodedBytes} bytes`), inspection);
-  if (randomDiscovery) check(`Surprise me opens the received ${wasmExecution ? 'WASM' : 'JavaScript'} App`, inspection.includes('Manual address acceptance') && inspection.includes(wasmExecution ? 'WebAssembly' : 'JavaScript'), inspection);
+  if (randomDiscovery) check(`direct catalog selection opens the received ${wasmExecution ? 'WASM' : 'JavaScript'} App`, inspection.includes('Manual address acceptance') && inspection.includes(wasmExecution ? 'WebAssembly' : 'JavaScript'), inspection);
   check('inspection does not install a user or peer catalog record', JSON.stringify(userApps((await call({ type: 'apps/list' })).apps)) === JSON.stringify(baselineIds));
   // The bundle has no peerd.json, so an install gets the dwapp default: the peer network, nothing more.
   const says = await evaluate(ctx.page, `(() => { const says = document.querySelector('.disc-page .disc-says');

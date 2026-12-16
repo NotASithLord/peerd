@@ -192,6 +192,7 @@ const openHomeUnlockPrompt = (scope = 'share') => {
   m.redraw();
 };
 syncHash();                   // deep-link consumed at boot (kept in the browser shell); see routeFromLocation
+if (!inBrowser && explicitRoute) try { localStorage.setItem(VIEW_KEY, activeView); } catch { /* ignore */ }
 /**
  * @param {string} v @param {string} [tail]
  * @param {{ push?: boolean, explicit?: boolean }} [how]
@@ -211,7 +212,7 @@ const setView = (v, tail = '', { push = false, explicit = true } = {}) => {
   stashedChatView = null;
   // A notification's app page is a request for this visit to Discover only.
   if (v !== 'discover') discoverOpenKey = null;
-  try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ }
+  if (!inBrowser) try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ }
 };
 // SPA navigation keeps the rail mounted, so explicitly land keyboard and AT
 // users in the new content instead of leaving focus on a now-stale trigger.

@@ -22,7 +22,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createSocket } from 'node:dgram';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -53,6 +53,30 @@ import { PEER_NETWORK_STATUS_STATES } from './peer-network-status-states.mjs';
 import { armVaultLockStages } from './vault-lock-stages.mjs';
 import { observeCatalogWorkerIdentity } from './catalog-worker-identity.mjs';
 import { createConsentDiagnostics, observeHosts } from './network-consent-cold.mjs';
+
+// Helpers for merge-base visual comparison: probe the target extension tree
+// only during PEERD_VISUAL_BASE_RENDER=1. On head renders baseHas() is always
+// true and absentOnBase() is always false so no head check is ever relaxed.
+const baseExtensionDir = () => {
+  if (process.env.PEERD_VISUAL_BASE_RENDER !== '1') return null;
+  const dir = process.argv.find((arg) => arg.startsWith('--extension='))?.slice('--extension='.length);
+  if (!dir) throw new Error('base visual render requires an explicit extension tree');
+  return dir;
+};
+const baseHas = (path, marker = null) => {
+  const dir = baseExtensionDir();
+  if (!dir) return true;
+  const file = join(dir, path);
+  return existsSync(file) && (!marker || readFileSync(file, 'utf8').includes(marker));
+};
+const absentOnBase = (path, marker, rec, reason = 'surface introduced on this branch') => {
+  if (baseHas(path, marker)) return false;
+  rec.observe('merge-base surface', { present: false, reason });
+  return true;
+};
+// Pre-unlock Home mounts .home-shell on HEAD (allowLocked: true); only older
+// bases without allowLocked mount .gate-card on bare home/home.html.
+const preUnlockHomeReady = () => (baseHas('home/boot.js', 'allowLocked: true') ? '.home-shell' : '.home-shell, .gate-card');
 
 // A compact transcript probe shared by the functional states.
 const probe = (ctx) => evalIn(ctx.page, `(() => {
@@ -578,13 +602,21 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       `!!document.querySelector(${JSON.stringify(cardSelector)})`),
     { budgetMs: 20_000, pollMs: 80 });
     rec.check('visual fixture App appears in the Library', !!appReady);
-    await checkAccessibleNames(page, rec, 'Library glyph controls expose their actions and App name', [
-      // why no star: favorites are a row of the Manage dialog and of the More actions menu.
-      ['.library-more', 'More actions'], ['.library-refresh', 'Refresh'],
-      [`${cardSelector} .library-open`, 'Open Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
-    ]);
+    await checkAccessibleNames(page, rec, 'Library glyph controls expose their actions and App name',
+      baseHas('home/library-section.js', 'library-more')
+        ? [
+          // why no star: favorites are a row of the Manage dialog and of the More actions menu.
+          ['.library-more', 'More actions'], ['.library-refresh', 'Refresh'],
+          [`${cardSelector} .library-open`, 'Open Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
+        ]
+        : [
+          ['.library-star:not(.library-card .library-star)', 'Show favorites only'], ['.library-refresh', 'Refresh'],
+          [`${cardSelector} .library-star`, 'Favorite Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
+        ]);
     // why not inside the card: the Manage dialog holds the rows the row menu had.
-    const manageRow = 'dialog.library-manage[open] .pd-menu-row';
+    const manageRow = baseHas('home/library-section.js', 'library-more')
+      ? 'dialog.library-manage[open] .pd-menu-row'
+      : `${cardSelector} .library-menu-item`;
     await evalIn(page, `document.querySelector(${JSON.stringify(cardSelector)})?.querySelector('.library-kebab')?.click()`);
     if (rename) {
       await waitFor(() => evalIn(page, `!!document.querySelector(${JSON.stringify(manageRow)})`),
@@ -821,7 +853,7 @@ export const STATES = [
     name: 'home-first-run-gate', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.home-shell' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -871,7 +903,7 @@ export const STATES = [
           boxes.every((box) => box && Math.abs(box.top - boxes[0].top) <= 1), boxes);
         checkGateLayout(rec, 'on a short tab the passphrase form with an error fits',
           !!mismatch && mismatch.top + mismatch.height <= mismatch.vh, mismatch);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -884,7 +916,7 @@ export const STATES = [
     name: 'home-onboarding-question', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.home-shell' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -921,7 +953,7 @@ export const STATES = [
         checkGateLayout(rec, 'the question step keeps the full gate column width',
           !!step && step.width === Math.min(420, step.vw - 32), step);
         await rec.visualPage('home-onboarding-question', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -933,7 +965,7 @@ export const STATES = [
     name: 'home-locked-gate', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.home-shell' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -947,7 +979,7 @@ export const STATES = [
         checkGateLayout(rec, 'the locked gate is one centered column in the upper third of the tab',
           inGateColumn(box), box);
         await rec.visualPage('home-locked-gate', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -960,7 +992,7 @@ export const STATES = [
     name: 'home-gate-error', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.home-shell' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -983,7 +1015,7 @@ export const STATES = [
         rec.check('the Home gate shows its error line', /restarted before it could confirm/.test(String(message)),
           String(message));
         await rec.visualPage('home-gate-error', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -992,6 +1024,7 @@ export const STATES = [
     name: 'locked-vault-new-tab', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
       let starterId = null;
       let userAppId = null;
       let page = null;
@@ -1026,6 +1059,7 @@ export const STATES = [
     name: 'locked-vault-library', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
       let appId = null;
       let page = null;
       let appTab = null;
@@ -1146,6 +1180,7 @@ export const STATES = [
     name: 'locked-vault-discover', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
       let page = null;
       try {
         const setReply = await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true, dwebChoiceMade: true } });
@@ -1173,6 +1208,7 @@ export const STATES = [
     name: 'locked-vault-assistant-prompt', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault assistant prompt introduced on this branch')) return;
       try {
         await ctx.page.send('Page.bringToFront');
         const initial = await waitFor(() => evalIn(ctx.page, `(() => {
@@ -8207,6 +8243,7 @@ export const STATES = [
     name: 'home-browser-start', kind: 'functional', visual: true, phase: 'post-unlock',
     responder: null,
     async run(ctx, rec) {
+      if (absentOnBase('home/start-section.js', null, rec, 'browser shell introduced on this branch')) return;
       await captureHomeLibraryGit(ctx, rec, { browser: true });
     },
   },
@@ -11178,7 +11215,9 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         const target = await waitFor(async () => {
           const targets = await fetch(`http://127.0.0.1:${ctx.port}/json/list`).then((reply) => reply.json());
           return targets.find((candidate) => candidate.type === 'page'
-            && candidate.title === 'Editor recovery' && !priorTargets.has(candidate.id)) ?? null;
+            && (candidate.title === 'Editor recovery'
+              || (process.env.PEERD_VISUAL_BASE_RENDER === '1' && candidate.title === 'peerd · Editor recovery'))
+            && !priorTargets.has(candidate.id)) ?? null;
         }, { budgetMs: 30_000, pollMs: 100 });
         if (!target) throw new Error('The created App did not render');
         page = await attach(target.webSocketDebuggerUrl);
@@ -11381,6 +11420,38 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await selectFile('index.html');
         const originalHtml = await savedText('index.html');
         const lockedDraft = `${originalHtml}\n<!-- Saved while vault is locked. -->`;
+        if (!baseHas('home/boot.js', 'allowLocked: true')) {
+          const locked = await rpc(ctx.page, { type: 'vault/lock' });
+          if (locked?.ok !== true) throw new Error(`Vault lock failed: ${JSON.stringify(locked)}`);
+          vaultLocked = true;
+          await replaceDraft(lockedDraft);
+          const lockNotice = await waitFor(() => evalIn(page, `document.getElementById('app-save-status').hidden
+            ? null : document.getElementById('app-save-status').textContent`), { budgetMs: 10_000, pollMs: 100 });
+          const lockedReply = await evalIn(page, `globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply`);
+          rec.check('the real locked save refuses before a disk change and keeps Retry',
+            lockedReply?.error === 'vault-locked' && await savedText('index.html') === originalHtml
+            && await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Retry'`), JSON.stringify({ lockNotice, lockedReply }));
+          rec.observe('merge-base locked save guidance', lockNotice);
+          const beforeLockedChat = ctx.modelCallCount();
+          const lockedChat = await chat('Keep this prompt while the vault is locked.');
+          rec.check('a locked drawer send makes no model call', ctx.modelCallCount() === beforeLockedChat, JSON.stringify(lockedChat));
+          rec.observe('merge-base locked actor guidance', lockedChat);
+          await rec.visualPage('app-actor-chat-locked-refusal', page);
+          const unlocked = await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
+          if (unlocked?.ok !== true) throw new Error(`Vault unlock failed: ${JSON.stringify(unlocked)}`);
+          vaultLocked = false;
+          await evalIn(page, `document.getElementById('app-save-retry').click()`);
+          const retried = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
+            && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
+          rec.check('unlock and the existing Retry save the exact draft', !!retried);
+          if (!retried) throw new Error('The real save retry did not finish');
+          ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-RECOVERED') }));
+          const recoveredChat = await chat('Reply with APP-DRAWER-RECOVERED.');
+          rec.check('the drawer works after unlock without a page reload',
+            recoveredChat.role === 'actor' && recoveredChat.text === 'APP-DRAWER-RECOVERED' && recoveredChat.reply?.ok === true,
+            JSON.stringify(recoveredChat));
+          await evalIn(page, `document.getElementById('actor-chat-close').click()`);
+        } else {
         // Type a pre-lock draft before locking so we verify hiding at lock and restoring on unlock.
         await evalIn(page, `(() => {
           if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
@@ -11502,6 +11573,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         if (reunlock?.ok !== true) throw new Error(`Re-unlock failed: ${JSON.stringify(reunlock)}`);
         vaultLocked = false;
         await evalIn(page, `document.getElementById('actor-chat-close').click()`);
+        }
         await selectFile('notes.txt');
         ctx.setModelResponder(() => ({ sse: sseText('EDITOR-RECOVERY-READY') }));
         const draft = 'These edits exist only in the open draft.\nKeep every character: café ✓';
@@ -13652,8 +13724,9 @@ Promise.resolve().then(async () => {
           });
           axNames.push(tree.nodes?.[0]?.name?.value ?? '');
         }
+        const basePlanAct = process.env.PEERD_VISUAL_BASE_RENDER === '1';
         rec.check('authority controls retain explicit accessibility-tree names',
-          axNames[0] === 'PLAN' && axNames[1] === 'ACT'
+          (basePlanAct ? /^Plan$/i.test(axNames[0]) && /^Act$/i.test(axNames[1]) : axNames[0] === 'Plan' && axNames[1] === 'Act')
             && /^Confirm: (on|off)$/.test(axNames[2])
             && axNames[3] === 'Reasoning effort' && /^Goal/.test(axNames[4]),
           JSON.stringify(axNames));

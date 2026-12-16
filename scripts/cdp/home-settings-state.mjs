@@ -1,6 +1,16 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   evalIn, rpc, waitFor, sseText, sseToolCalls, openWidePage, attach, PASSPHRASE, PANEL_METRICS,
 } from './e2e-harness.mjs';
+
+const baseHasAllowLocked = () => {
+  if (process.env.PEERD_VISUAL_BASE_RENDER !== '1') return true;
+  const dir = process.argv.find((arg) => arg.startsWith('--extension='))?.slice('--extension='.length);
+  if (!dir) throw new Error('base visual render requires an explicit extension tree');
+  const file = join(dir, 'home/boot.js');
+  return existsSync(file) && readFileSync(file, 'utf8').includes('allowLocked: true');
+};
 
 // why: observe actual requests and receipts without changing their result.
 const observeRequests = (page) => evalIn(page, `(async () => {
@@ -300,6 +310,50 @@ export const HOME_SETTINGS_STATES = [
         })()`);
         await page.send('Input.insertText', { text: draft });
         await rec.visualPage('settings-memory-private-draft', page);
+        const supportsAllowLocked = baseHasAllowLocked();
+        if (!supportsAllowLocked) {
+          const lock = await rpc(ctx.page, { type: 'vault/lock' });
+          if (lock?.ok !== true) throw new Error('Vault lock failed');
+          locked = true;
+          await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
+          const refusal = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg:not(:empty)') && globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'memory/write' && entry.reply)`), { budgetMs: 10_000 });
+          const view = await evalIn(page, `({
+            draft: globalThis.__memoryProofEditor?.value,
+            sameEditor: globalThis.__memoryProofEditor === document.querySelector('textarea.memory-editor'),
+            text: globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.err')?.textContent,
+            retryEnabled: !globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').disabled,
+            timeOrigin: performance.timeOrigin })`);
+          const stored = await evalIn(page, `(async () => (await (await import('/peerd-egress/storage/idb.js')).get('agents_memory', 'user'))?.body)()`, true);
+          rec.check('the real locked save keeps the same draft and leaves durable memory unchanged',
+            refusal?.reply?.ok === false && refusal.reply.error === 'vault-locked' && refusal.body === draft
+            && view.draft === draft && view.sameEditor && view.retryEnabled && stored === baseline, JSON.stringify({ refusal, view, stored }));
+          rec.observe('merge-base locked Memory guidance', view.text);
+          await rec.visualPage('settings-memory-locked-save', page);
+          await ctx.page.send('Page.bringToFront');
+          const unlockReady = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('#pass:not(:disabled)')`), { budgetMs: 15_000 });
+          if (!unlockReady) throw new Error('The real panel unlock control did not mount');
+          await evalIn(ctx.page, `document.getElementById('pass').focus()`);
+          await ctx.page.send('Input.insertText', { text: PASSPHRASE });
+          await evalIn(ctx.page, `document.getElementById('pass').closest('form').requestSubmit()`);
+          const unlocked = await waitFor(() => evalIn(ctx.page, `globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'vault/unlock' && entry.reply?.ok === true)`), { budgetMs: 120_000 });
+          if (!unlocked) throw new Error('The user Unlock control did not succeed');
+          locked = false;
+          await page.send('Page.bringToFront');
+          const kept = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor?.isConnected && globalThis.__memoryProofEditor.value === ${JSON.stringify(draft)}`), { budgetMs: 15_000 });
+          rec.check('user Unlock and return keep the original Settings draft', !!kept);
+          if (!kept) throw new Error('The draft was lost after unlock');
+          await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
+          const saved = await waitFor(async () => {
+            const memory = await rpc(page, { type: 'memory/export' });
+            return memory?.ok === true && memory.payload?.docs?.find((doc) => doc.kind === 'user')?.body === draft
+              && await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.ok')?.textContent === 'Saved.'`);
+          }, { budgetMs: 15_000, pollMs: 100 });
+          const writes = await evalIn(page, `globalThis.__homeSettingsProof.messages.filter((entry) => entry.type === 'memory/write')`);
+          rec.check('an explicit retry saves the exact draft once after unlock', !!saved && writes.length === 2
+            && writes[0].reply?.error === 'vault-locked' && writes[1].reply?.ok === true && writes.every((entry) => entry.body === draft), JSON.stringify(writes));
+          await rec.visualPage('settings-memory-unlocked-saved', page);
+          return;
+        }
         // Start a delayed unlocked state/get BEFORE lock, fail the follow-up refresh,
         // then release the stale unlocked reply after lock and verify Memory never remounts!
         await evalIn(page, `(async () => {

@@ -399,7 +399,7 @@ jobs:
           name: wasm-install-cancellation-twopeer
           path: artifacts/wasm-install-cancellation-twopeer/
           if-no-files-found: warn
-      - name: Cancel and retry a WASM app selected by Surprise me
+      - name: Cancel and retry a WASM app selected directly from catalog
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           P2P_INSTALL_CANCELLATION: '1'
@@ -424,7 +424,7 @@ jobs:
           name: discovered-wasm-twopeer
           path: artifacts/discovered-wasm-twopeer/
           if-no-files-found: warn
-      - name: Fresh catalog Surprise me installs and runs a peer WASM app
+      - name: Direct catalog selection installs and runs a peer WASM app
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           P2P_WASM_EXECUTION: '1'
@@ -437,7 +437,7 @@ jobs:
           name: random-wasm-twopeer
           path: artifacts/random-wasm-twopeer/
           if-no-files-found: warn
-      - name: Fresh catalog Surprise me installs and runs a peer JavaScript app
+      - name: Direct catalog selection installs and runs a peer JavaScript app
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           P2P_RANDOM_DISCOVERY: '1'
@@ -595,9 +595,10 @@ jobs:
     # PINNED, not ubuntu-latest: `latest` migrates between images, and a
     # freetype/fontconfig bump would re-rasterize every glyph in every baseline.
     runs-on: ubuntu-24.04
-    # Both themes and the merge-base comparison now cover the combined area suites.
-    # This bounds total work; individual state deadlines and performance gates stay unchanged.
-    timeout-minutes: 30
+    # Both themes and the merge-base comparison now cover the combined area suites
+    # plus browser-shell and locked-vault states. This bounds total work; individual
+    # state deadlines and performance gates stay unchanged.
+    timeout-minutes: 45
     permissions:
       contents: write        # push before/after montages to the visual-diffs branch
       pull-requests: write   # inline-image diff comment; same-repo PRs only

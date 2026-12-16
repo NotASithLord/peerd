@@ -577,8 +577,10 @@ const installControlState = (mode, narrow) => ({
 
 export const STARTER_VISUAL_STATES = [
   ...['progress', 'committing', 'cancelled'].flatMap(mode => [installControlState(mode, false), installControlState(mode, true)]),
-  // why no suggestion state on the Co-op 06 tree: Surprise me is gone.
-  ...[false, true].flatMap(narrow => ['home', 'review', 'empty', 'no-results', 'publisher', ...COOP ? [] : ['suggestion']].map(mode => keptState(mode, narrow))),
+  // why no suggestion state on the Co-op 06 tree: Surprise me is gone. Keep the
+  // exported state list constant across head and base renders so visualSourceIdentity
+  // hashes the exact same selected state names on both sides.
+  ...[false, true].flatMap(narrow => ['home', 'review', 'empty', 'no-results', 'publisher'].map(mode => keptState(mode, narrow))),
   ...FLOW_FRAMES.flatMap(row => [frameState(row), ...row[4]?.narrow ? [frameState(row, true)] : []]),
   ...CONTACT_FRAMES.flatMap(row => [contactsState(row), ...row[4]?.narrow ? [contactsState(row, true)] : []]),
   starterBookmark, starterAdded,

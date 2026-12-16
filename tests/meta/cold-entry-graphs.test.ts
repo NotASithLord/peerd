@@ -41,10 +41,11 @@ const richUiEntries = {
 // The current-window Home tab pick in open-home.js: 322 bytes in both. Exact.
 // Restored original five-colour outlined wordmark (unique clipIds per placement)
 // and five-stripe icon paths in shared/peerd-logo.js and home/first-tab.js. Exact.
-// Public-route setup gate, Discover network-choice-only mount, and visible Finish setup in home.js. Exact.
+// Public-route setup gate, Discover network-choice-only mount, visible Finish setup,
+// and rail deep-link activeView persistence in home.js. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
   sidepanel: { modules: 63, graphBytes: 672_683 },
-  home: { modules: 68, graphBytes: 782_599 },
+  home: { modules: 68, graphBytes: 782_723 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';

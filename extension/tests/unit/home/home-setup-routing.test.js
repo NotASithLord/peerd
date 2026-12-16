@@ -309,4 +309,42 @@ describe('home.js: setup routing keeps public pages and Manage through setup', (
       expect(h.root.querySelector('dialog.library-manage[open]')?.textContent).toContain('Pre-vault note');
     } finally { h.cleanup(); }
   });
+
+  it('persists deep-linked rail views across reload and isolates browser-shell view storage', async () => {
+    const origView = localStorage.getItem('peerd.home.activeView');
+    localStorage.setItem('peerd.home.activeView', 'discover');
+    try {
+      const rail = await mountRealHome({
+        query: '',
+        hash: '#chat',
+        state: makeKernelState({
+          settingsPatch: { dwebChoiceMade: true, dwebEnabled: true },
+          onboardingComplete: true,
+        }),
+      });
+      try {
+        expect(location.hash).toBe('');
+        expect(localStorage.getItem('peerd.home.activeView')).toBe('chat');
+      } finally { rail.cleanup(); }
+
+      localStorage.setItem('peerd.home.activeView', 'chat');
+      const shell = await mountRealHome({
+        query: '?shell=browser',
+        hash: '#library',
+        state: makeKernelState({
+          settingsPatch: { dwebChoiceMade: true, dwebEnabled: true },
+          onboardingComplete: true,
+        }),
+      });
+      try {
+        history.replaceState(null, '', `${location.pathname}?shell=browser#discover`);
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+        await waitUntil(() => location.hash === '#discover');
+        expect(localStorage.getItem('peerd.home.activeView')).toBe('chat');
+      } finally { shell.cleanup(); }
+    } finally {
+      if (origView === null) localStorage.removeItem('peerd.home.activeView');
+      else localStorage.setItem('peerd.home.activeView', origView);
+    }
+  });
 });

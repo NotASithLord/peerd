@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   evalIn, openWidePage, rpc, sleep, sseText, waitFor, PANEL_METRICS, WIDE_METRICS,
 } from './e2e-harness.mjs';
+import { PRODUCT } from './starter-visuals.mjs';
 
 const HINT_KEY = 'peerd.home.firstTabHintSeen';
 const VIEW_KEY = 'peerd.home.activeView';
@@ -370,9 +371,9 @@ export const FIRST_TAB_STATES = [
           } : null;
         })()`), { budgetMs: 10_000, pollMs: 80 });
         rec.check('after the last setup step, Home offers the first tab in plain words',
-          offer?.name === 'Keep Peerd as the first tab?'
+          offer?.name === `Keep ${PRODUCT} as the first tab?`
             && JSON.stringify(offer.text) === JSON.stringify([
-              'It stays at the start of your tabs in every window, so Peerd is one click away.',
+              `It stays at the start of your tabs in every window, so ${PRODUCT} is one click away.`,
               'You can turn this on later in Settings.',
             ])
             && JSON.stringify(offer.buttons) === JSON.stringify(['Keep it', 'Not now']), JSON.stringify(offer));
@@ -451,7 +452,7 @@ export const FIRST_TAB_STATES = [
           return host.querySelector('p.error')?.textContent ?? null;
         })()`, true);
         rec.check('a refused "Keep it" says what failed, then what to do',
-          shown === 'Peerd could not turn this on. Try again, or turn it on in Settings.', String(shown));
+          shown === `${PRODUCT} could not turn this on. Try again, or turn it on in Settings.`, String(shown));
         await rec.visualPage('home-first-tab-offer-error', page);
       } finally { try { page.close(); } catch { /* */ } }
     },
@@ -495,7 +496,7 @@ export const FIRST_TAB_STATES = [
         await page.send('Page.bringToFront');
         const shown = await waitFor(() => hint(page), { budgetMs: 15_000, pollMs: 80 });
         rec.check('pinned while open, the tab shows the hint once it is back in view, in plain words',
-          shown?.name === 'Peerd lives here.' && shown.text === 'Click P anytime to ask Peerd or open your apps.'
+          shown?.name === `${PRODUCT} lives here.` && shown.text === `Click P anytime to ask ${PRODUCT} or open your apps.`
             && shown.button === 'Got it', JSON.stringify(shown));
         await sleep(800);
         const placed = await inView(page, '.first-tab-hint');
@@ -661,7 +662,7 @@ export const FIRST_TAB_STATES = [
           return { line: host.querySelector('.first-tab-kept')?.textContent ?? null, sent };
         })()`, true);
         rec.check('after "Keep it" the panel says what changed in one line',
-          kept?.line === 'Peerd is now the first tab in every window.'
+          kept?.line === `${PRODUCT} is now the first tab in every window.`
             && kept.sent?.[0]?.patch?.firstTabEnabled === true, JSON.stringify(kept));
         await rec.visual('sidepanel-first-tab-kept');
         const voice = await evalIn(ctx.page, `(() => {
