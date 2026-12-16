@@ -28,9 +28,8 @@ export const createProviderStore = ({
   const byKey = new Map(); // key -> Map<providerDid, { ts, addedAt, seq, entry }>
   let nextSeq = 0;
 
-  /** @param {ProviderBucket} bucket */
-  const live = (bucket) => {
-    const t = now();
+  /** @param {ProviderBucket} bucket @param {number} [t] */
+  const live = (bucket, t = now()) => {
     for (const [did, v] of bucket) {
       if (t - v.addedAt >= ttl) bucket.delete(did);
     }
@@ -67,7 +66,8 @@ export const createProviderStore = ({
       if (typeof ageMs !== 'number' || !Number.isFinite(ageMs) || typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs)) {
         return { ok: false, reason: 'expired' };
       }
-      const verifyElapsed = Math.max(0, now() - receivedAt);
+      const verifiedAt = now();
+      const verifyElapsed = Math.max(0, verifiedAt - receivedAt);
       const age = Math.max(0, ageMs) + Math.max(0, elapsedMs) + verifyElapsed;
       if (age >= ttl) return { ok: false, reason: 'expired' };
       let bucket = byKey.get(claim.key);
@@ -76,7 +76,7 @@ export const createProviderStore = ({
         bucket = new Map();
         byKey.set(claim.key, bucket);
       }
-      live(bucket);
+      live(bucket, verifiedAt);
       const existing = bucket.get(claim.provider);
       // why: forwarding an already-held claim from GET_PROVIDERS must never
       // extend its TTL past the original lease.
@@ -90,7 +90,7 @@ export const createProviderStore = ({
         for (const [did, v] of bucket) if (!oldest || v.addedAt < oldest[1].addedAt) oldest = [did, v];
         if (oldest) bucket.delete(oldest[0]);
       }
-      bucket.set(claim.provider, { ts: claim.ts, addedAt: now() - age, seq: ++nextSeq, entry: claim });
+      bucket.set(claim.provider, { ts: claim.ts, addedAt: verifiedAt - age, seq: ++nextSeq, entry: claim });
       return { ok: true };
     },
 

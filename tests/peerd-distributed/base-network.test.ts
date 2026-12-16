@@ -965,17 +965,35 @@ test('B01 race 2: slow third release in a batch re-checks earlier results before
       const origGetManifest = maker.base.node.content.getManifest;
       let seen1 = false;
       let seen2 = false;
+      let app1SettledOnReader!: () => void;
+      let app2SettledOnReader!: () => void;
+      const app1SettledPromise = new Promise<void>((resolve) => { app1SettledOnReader = resolve; });
+      const app2SettledPromise = new Promise<void>((resolve) => { app2SettledOnReader = resolve; });
       maker.base.node.content.getManifest = (hash: string) => {
         const res = origGetManifest(hash);
         if (!seen1 && hash === app1.hash) { seen1 = true; app1Checked(); }
         if (!seen2 && hash === app2.hash) { seen2 = true; app2Checked(); }
         return res;
       };
+      const origReaderCachedProviders = reader.base.node.dht.cachedProviders;
+      let readerSettled1 = false;
+      let readerSettled2 = false;
+      reader.base.node.dht.cachedProviders = (k: string) => {
+        const res = origReaderCachedProviders(k);
+        if (seen1 && !readerSettled1 && k === key1) {
+          readerSettled1 = true;
+          queueMicrotask(app1SettledOnReader);
+        }
+        if (seen2 && !readerSettled2 && k === key2) {
+          readerSettled2 = true;
+          queueMicrotask(app2SettledOnReader);
+        }
+        return res;
+      };
 
       const batchPromise = reader.base.knownSeederCounts([app1, app2, app3]);
-      await Promise.all([key3PausedPromise, app1CheckedPromise, app2CheckedPromise]);
-      // Let app1 and app2 settle their inner promises while app3 remains paused.
-      await tick(30);
+      await Promise.all([key3PausedPromise, app1CheckedPromise, app2CheckedPromise, app1SettledPromise, app2SettledPromise]);
+      reader.base.node.dht.cachedProviders = origReaderCachedProviders;
 
       // Advance across app2 expiry (+2 ms -> 1 ms past expiry) and re-share app1.
       clock += 2;
@@ -1022,6 +1040,106 @@ test('B01 race 2: slow third release in a batch re-checks earlier results before
     } finally {
       for (const peer of [maker, reader]) peer.base.close();
     }
+  }
+});
+
+test('B01 review: batch re-checks all zero results including the last one when a second check is held', async () => {
+  let clock = 1000;
+  let interceptApp1Hash = '';
+  let app1ManifestReqs = 0;
+  let secondCheckHeld!: () => void;
+  let releaseSecondCheck!: () => void;
+  const secondCheckHeldPromise = new Promise<void>((resolve) => { secondCheckHeld = resolve; });
+  const secondCheckGate = new Promise<void>((resolve) => { releaseSecondCheck = resolve; });
+
+  const maker = await spawn('b01-last-zero-maker', { now: () => clock });
+  const readerIdentity = await generateIdentity();
+  const readerMesh = createRoomMesh({ roomId: 'base', identity: readerIdentity });
+  const wrappedReaderMesh = {
+    ...readerMesh,
+    contentChannel: (peerDid: string) => {
+      const ch = readerMesh.contentChannel(peerDid);
+      if (!ch) return ch;
+      const origSend = ch.send.bind(ch);
+      return {
+        ...ch,
+        send: async (msg: any, opts?: any) => {
+          if (interceptApp1Hash && msg?.t === 'MANIFEST_REQ' && msg.hash === interceptApp1Hash) {
+            app1ManifestReqs += 1;
+            if (app1ManifestReqs === 2) {
+              secondCheckHeld();
+              await secondCheckGate;
+            }
+          }
+          return origSend(msg, opts);
+        },
+      };
+    },
+  };
+  const reader = {
+    identity: readerIdentity,
+    mesh: readerMesh,
+    base: await createBaseNetwork({
+      identity: readerIdentity,
+      mesh: wrappedReaderMesh,
+      meta: () => ({ name: 'b01-last-zero-reader' }),
+      now: () => clock,
+    }),
+    label: 'b01-last-zero-reader',
+  };
+  try {
+    await link(maker, reader);
+    const app1Opts = { name: 'Withdrawn first', entry: 'index.html', files: { 'index.html': 'withdrawn-1' } };
+    const app2Opts = { name: 'Withdrawn second', entry: 'index.html', files: { 'index.html': 'withdrawn-2' } };
+    const app1 = await maker.base.publishApp(app1Opts);
+    const app2 = await maker.base.publishApp(app2Opts);
+    const original2 = await maker.base.fetchApp(app2.uri);
+    await maker.base.announceProvider(app1.uri);
+    await maker.base.announceProvider(app2.uri);
+    expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, 1]);
+
+    // Withdraw both releases and confirm [0, 0].
+    await maker.base.unshareApp({ publisher: maker.identity.did, hash: app1.hash });
+    await maker.base.unshareApp({ publisher: maker.identity.did, hash: app2.hash });
+    expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([0, 0]);
+
+    // Hold the second manifest request for app1 during the next batch.
+    interceptApp1Hash = app1.hash;
+
+    const batchPromise = reader.base.knownSeederCounts([app1, app2]);
+    await secondCheckHeldPromise;
+
+    // While app1's second check is held, share app2 again and delay its announcement.
+    const origAnnounce = maker.base.node.dht.announceProvider;
+    let releaseAnnounce!: () => void;
+    const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
+    maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
+      await announceGate;
+      return origAnnounce(key, entry, opts);
+    };
+
+    const reshared2 = await maker.base.publishApp({ ...app2Opts, created: app2.created, expectedHash: app2.hash });
+    expect(reshared2.uri).toBe(app2.uri);
+
+    const beforeDl = await reader.base.fetchApp(app2.uri, { timeoutMs: 500 });
+    expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
+    expect(beforeDl.payload).toEqual(original2.payload);
+
+    // Release the held second check for app1: batch must return [0, null], never [0, 0].
+    interceptApp1Hash = '';
+    releaseSecondCheck();
+    expect(await batchPromise).toEqual([0, null]);
+
+    const afterDl = await reader.base.fetchApp(app2.uri, { timeoutMs: 500 });
+    expect(afterDl.manifest.publisher).toBe(maker.identity.did);
+    expect(afterDl.payload).toEqual(original2.payload);
+
+    releaseAnnounce();
+    maker.base.node.dht.announceProvider = origAnnounce;
+    await maker.base.announceProvider(reshared2.uri);
+    expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([0, 1]);
+  } finally {
+    for (const peer of [maker, reader]) peer.base.close();
   }
 });
 

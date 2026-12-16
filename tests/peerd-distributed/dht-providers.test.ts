@@ -284,3 +284,34 @@ test('B01: GET_PROVIDERS subtracts elapsed request time from a claim remaining l
     expect(readerStore.lookup(KEY)).toBeNull();
   }
 });
+
+test('B01 review: provider-store uses one time reference for expiry check and stored start time across a clock step', async () => {
+  const maker = await generateIdentity();
+  const claim = await signProvider({ key: KEY, ts: 1000 }, maker);
+
+  // Claim has 10 ms left at responder (ageMs = 990) and spent 4 ms in transit (elapsedMs = 4).
+  // The clock reads 1994 at entry and after verification, then advances to 1995 if read again
+  // before storage finishes. Using one time reference keeps addedAt = 1000 and expires at 2000.
+  let reads = 0;
+  let fixedClock: number | null = null;
+  const readerStore = createProviderStore({
+    ttl: 1000,
+    now: () => {
+      if (fixedClock !== null) return fixedClock;
+      reads += 1;
+      return reads <= 2 ? 1994 : 1995;
+    },
+  });
+
+  const added = await readerStore.add(claim, { ageMs: 990, elapsedMs: 4 });
+  expect(added).toEqual({ ok: true });
+
+  fixedClock = 1995;
+  expect(readerStore.entries(KEY)).toEqual([{ entry: claim, ageMs: 995 }]);
+
+  fixedClock = 1999; // 1 ms left
+  expect(readerStore.lookup(KEY)).toEqual([maker.did]);
+
+  fixedClock = 2000; // exact expiry: must NOT be extended to 2001
+  expect(readerStore.lookup(KEY)).toBeNull();
+});

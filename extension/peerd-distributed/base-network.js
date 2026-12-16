@@ -861,10 +861,8 @@ export const createBaseNetwork = async ({
         providerChecks.set(reqKey, pending);
         return pending;
       };
-      let finishedCount = 0;
       const settled = await Promise.allSettled(apps.map(async ({ uri, publisher }) => {
-        try {
-          if (closed) return null;
+        if (closed) return null;
         const { hash, did } = parsePeerdUri(uri);
         const maker = did ?? publisher ?? undefined;
         const key = await contentKey(formatPeerdUri({ did: maker, hash }));
@@ -1046,7 +1044,6 @@ export const createBaseNetwork = async ({
         const settledClaims = (node.dht.cachedProviders(key) ?? [])
           .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
         if (settledOnline.size > 0 && peerSetEpoch === epochAtServiceCheck && samePeerSet(finalOnline, settledOnline) && settledClaims.length === 0) {
-          const settledOrder = finishedCount + 1;
           const recheckZero = () => {
             if (closed || isLocalServing()) return null;
             const nowOnline = readOnline();
@@ -1059,7 +1056,6 @@ export const createBaseNetwork = async ({
           };
           return {
             kind: /** @type {'zero'} */ ('zero'),
-            settledOrder,
             recheck: recheckZero,
             reprobe: async () => {
               if (recheckZero() !== 0) return false;
@@ -1070,18 +1066,42 @@ export const createBaseNetwork = async ({
           };
         }
         return null;
-        } finally {
-          finishedCount += 1;
-        }
       }));
       /** @type {Set<number>} */
       const cleared = new Set();
       if (apps.length > 1) {
-        await Promise.all(settled.map(async (result, index) => {
-          if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
-          if (result.value.settledOrder >= finishedCount) return;
-          if (!(await result.value.reprobe())) cleared.add(index);
-        }));
+        /** @type {number[]} */
+        const zeroIndices = [];
+        for (let i = 0; i < settled.length; i += 1) {
+          const r = settled[i];
+          if (r.status === 'fulfilled' && r.value?.kind === 'zero') zeroIndices.push(i);
+        }
+        if (zeroIndices.length > 0) {
+          let pass2Done = 0;
+          /** @type {Array<{ index: number, order: number }>} */
+          const survivedPass2 = [];
+          await Promise.all(zeroIndices.map(async (index) => {
+            const result = settled[index];
+            if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
+            const stillZero = await result.value.reprobe();
+            pass2Done += 1;
+            if (!stillZero) cleared.add(index);
+            else survivedPass2.push({ index, order: pass2Done });
+          }));
+          // Re-check any zero that finished pass 2 while a sibling pass-2 check
+          // was still in flight, so a maker that started serving in that window
+          // returns null instead of zero.
+          const earlierZeros = survivedPass2
+            .filter(({ order }) => order < pass2Done)
+            .map(({ index }) => index);
+          if (earlierZeros.length > 0) {
+            await Promise.all(earlierZeros.map(async (index) => {
+              const result = settled[index];
+              if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
+              if (!(await result.value.reprobe())) cleared.add(index);
+            }));
+          }
+        }
       }
       // why: One unreadable address must not hide the other counts; re-check
       // every settled result's claims when the batch returns so a slow release
