@@ -207,7 +207,7 @@ let vaultPromptScope = 'agent';
 
 /**
  * @typedef {'checking' | 'unlocked' | 'locked' | 'failed'} ChatVaultMode
- * @typedef {'vault' | 'storage' | null} ChatFailureKind
+ * @typedef {'vault' | 'storage-send' | 'storage-ack-replied' | 'storage-ack-failed' | 'storage-check' | null} ChatFailureKind
  * @typedef {{ role: 'user' | 'actor' | 'status', text: string }} ChatEntry
  * @typedef {{ epoch: number, operationId: string, prompt: string, row: ChatEntry, settled: null | { kind: 'reply' | 'error', value: any }, stale: boolean }} PendingChatSend
  */
@@ -221,7 +221,7 @@ const chat = {
   pendingSend: /** @type {PendingChatSend | null} */ (null),
   pendingAcks: 0,
   deliveryUnconfirmed: false,
-  unconfirmedOp: /** @type {{ operationId: string, prompt: string } | null} */ (null),
+  unconfirmedOp: /** @type {{ operationId: string, prompt: string, row?: ChatEntry | null } | null} */ (null),
   pendingRecovered: false,
   checkingDelivery: false,
   deliveryCheckSeq: 0,
@@ -232,12 +232,18 @@ const chat = {
   checkSeq: 0,
 };
 
+/** @param {ChatFailureKind} kind */
+const isStorageFailure = (kind) => (
+  kind === 'storage-send' || kind === 'storage-ack-replied'
+  || kind === 'storage-ack-failed' || kind === 'storage-check'
+);
+
 /** @param {unknown} value @returns {value is number} */
 const isKnownEpoch = (value) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
-/** @param {string} operationId */
-const acknowledgePendingOperation = async (operationId) => {
+/** @param {string} operationId @param {'replied' | 'failed'} [outcome] */
+const acknowledgePendingOperation = async (operationId, outcome = 'failed') => {
   if (!operationId) return;
   chat.pendingAcks += 1;
   renderChat();
@@ -252,7 +258,7 @@ const acknowledgePendingOperation = async (operationId) => {
     if (ackReply?.error === 'app_actor_chat_storage_unavailable') {
       chat.pendingRecovered = false;
       if (chat.mode !== 'locked') {
-        chat.failureKind = 'storage';
+        chat.failureKind = outcome === 'replied' ? 'storage-ack-replied' : 'storage-ack-failed';
         chat.mode = 'failed';
       }
     }
@@ -276,28 +282,33 @@ const applyStaleSettledSend = (item) => {
   const failure = /** @type {{outcomeKnown?:boolean,error?:string,pendingOperationId?:string}} */ (settled.value);
   if (failure?.error === 'app_actor_chat_storage_unavailable') {
     chat.pendingRecovered = false;
-    chat.failureKind = 'storage';
+    chat.failureKind = 'storage-send';
     chat.mode = 'failed';
     return null;
   }
   if (failure?.error === 'app_actor_chat_pending_exists'
       && typeof failure.pendingOperationId === 'string' && failure.pendingOperationId.length > 0) {
     chat.deliveryUnconfirmed = true;
-    chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '' };
+    chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '', row: null };
     return null;
   }
   if (failure?.outcomeKnown === false) {
     chat.deliveryUnconfirmed = true;
-    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
+    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt, row: null };
     return null;
   }
-  if (settled.kind === 'reply') return acknowledgePendingOperation(item.operationId);
+  if (settled.kind === 'reply') {
+    const outcome = settled.value?.ok === true && typeof settled.value?.content === 'string'
+      ? 'replied' : 'failed';
+    return acknowledgePendingOperation(item.operationId, outcome);
+  }
   return null;
 };
 
 const discardTranscript = () => {
   chat.transcriptEpoch = null;
   chat.entries = [];
+  if (chat.unconfirmedOp) chat.unconfirmedOp = { ...chat.unconfirmedOp, row: null };
   if (chat.pendingSend) {
     if (chat.pendingSend.settled) {
       const ready = chat.pendingSend;
@@ -355,9 +366,17 @@ const renderChat = () => {
   actorChatLocked.hidden = !locked;
   if (typeof actorChatCheck !== 'undefined' && actorChatCheck) actorChatCheck.hidden = !failed;
   if (typeof actorChatCheckMsg !== 'undefined' && actorChatCheckMsg) {
-    actorChatCheckMsg.textContent = chat.failureKind === 'storage'
-      ? 'Peerd could not save this send and will retry. Select Retry to try again.'
-      : 'Could not check whether your agent is unlocked.';
+    actorChatCheckMsg.textContent = chat.failureKind === 'storage-send'
+      ? (chat.draft
+        ? 'Peerd could not save this message, so it was not sent. Select Retry to check storage again and return to your draft.'
+        : 'Peerd could not save this message, so it was not sent. Select Retry to check storage again.')
+      : chat.failureKind === 'storage-ack-replied'
+        ? 'The app already replied, but Peerd could not save that status yet. Select Retry to check storage again. Your message will not be sent again.'
+        : chat.failureKind === 'storage-ack-failed'
+          ? 'Your message did not go through, and Peerd could not save that status yet. Select Retry to check storage again.'
+          : chat.failureKind === 'storage-check'
+            ? 'Peerd could not save or check chat status right now. Select Retry to check storage again.'
+            : 'Could not check whether your agent is unlocked.';
   }
   if (typeof actorChatRetry !== 'undefined' && actorChatRetry) actorChatRetry.disabled = !failed;
   const disabled = !unlocked || chat.pendingSend !== null || chat.deliveryUnconfirmed || chat.pendingAcks > 0;
@@ -416,7 +435,7 @@ const applySettledSend = (item) => {
   const cause = settled.value;
   if (settled.kind === 'reply' && cause?.ok === true && typeof cause.content === 'string') {
     chat.entries.push({ role: 'actor', text: cause.content });
-    return acknowledgePendingOperation(item.operationId);
+    return acknowledgePendingOperation(item.operationId, 'replied');
   }
   const failure = /** @type {{outcomeKnown?:boolean,error?:string,pendingOperationId?:string}} */ (cause);
   if (failure?.error === 'app_actor_chat_storage_unavailable') {
@@ -424,7 +443,7 @@ const applySettledSend = (item) => {
     if (idx >= 0) chat.entries.splice(idx, 1);
     if (!chat.draft) chat.draft = item.prompt;
     chat.pendingRecovered = false;
-    chat.failureKind = 'storage';
+    chat.failureKind = 'storage-send';
     chat.mode = 'failed';
     return null;
   }
@@ -434,7 +453,7 @@ const applySettledSend = (item) => {
     if (!chat.draft) chat.draft = item.prompt;
     if (typeof failure.pendingOperationId === 'string' && failure.pendingOperationId.length > 0) {
       chat.deliveryUnconfirmed = true;
-      chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '' };
+      chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '', row: null };
       chat.entries.push({
         role: 'status',
         text: 'An earlier message is still waiting for confirmation. Check status before sending another.',
@@ -444,7 +463,7 @@ const applySettledSend = (item) => {
   }
   if (failure?.outcomeKnown === false) {
     chat.deliveryUnconfirmed = true;
-    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
+    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt, row: item.row };
   }
   if (!chat.deliveryUnconfirmed && !chat.draft) chat.draft = item.prompt;
   const mapped = mapError(failure?.error);
@@ -461,7 +480,7 @@ const applySettledSend = (item) => {
           ? 'The chat connection was interrupted. Try again.' : 'No reply came back. Try again.',
   });
   if (settled.kind === 'reply' && !chat.deliveryUnconfirmed) {
-    return acknowledgePendingOperation(item.operationId);
+    return acknowledgePendingOperation(item.operationId, 'failed');
   }
   return null;
 };
@@ -479,7 +498,8 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
     chat.focusOrigin = isBodyFocus() || isChatElement(activeBefore) || activeBefore === frame
       ? activeBefore : null;
   }
-  const verifyStorageWrite = chat.failureKind === 'storage';
+  const prevFailureKind = chat.failureKind;
+  const verifyStorageWrite = isStorageFailure(prevFailureKind);
   const mySeq = ++chat.checkSeq;
   chat.mode = 'checking';
   renderChat();
@@ -550,7 +570,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
       });
     } catch {
       if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
-      chat.failureKind = verifyStorageWrite ? 'storage' : 'vault';
+      chat.failureKind = verifyStorageWrite ? prevFailureKind : 'vault';
       chat.mode = 'failed';
       renderChat();
       focusChatControl();
@@ -574,9 +594,11 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
         && (recoveryReply?.status === 'pending' || recoveryReply?.status === 'unknown')) {
       chat.pendingRecovered = true;
       chat.deliveryUnconfirmed = true;
-      chat.unconfirmedOp = { operationId: recoveryReply.operationId, prompt: '' };
+      chat.unconfirmedOp = { operationId: recoveryReply.operationId, prompt: '', row: null };
     } else {
-      chat.failureKind = recoveryReply?.error === 'app_actor_chat_storage_unavailable' ? 'storage' : 'vault';
+      chat.failureKind = recoveryReply?.error === 'app_actor_chat_storage_unavailable'
+        ? (verifyStorageWrite ? prevFailureKind : 'storage-check')
+        : 'vault';
       chat.mode = 'failed';
       renderChat();
       focusChatControl();
@@ -760,6 +782,7 @@ const checkActorChatDelivery = async () => {
   chat.checkingDelivery = true;
   renderChat();
   /** @type {string | null} */ let ackOpId = null;
+  /** @type {'replied' | 'failed'} */ let ackOutcome = 'failed';
   try {
     const reply = /** @type {any} */ (await uiRuntime.send({
       type: 'app/actor-chat',
@@ -779,11 +802,16 @@ const checkActorChatDelivery = async () => {
       chat.unconfirmedOp = null;
       chat.entries.push({ role: 'actor', text: reply.content });
       ackOpId = op.operationId;
+      ackOutcome = 'replied';
     } else if (reply?.status === 'failed'
         && reply?.outcomeKnown === true
         && reply?.operationId === op.operationId) {
       chat.deliveryUnconfirmed = false;
       chat.unconfirmedOp = null;
+      if (op.row) {
+        const idx = chat.entries.lastIndexOf(op.row);
+        if (idx >= 0) chat.entries.splice(idx, 1);
+      }
       const restoredDraft = Boolean(op.prompt && !chat.draft);
       if (restoredDraft) chat.draft = op.prompt;
       const mapped = mapError(reply?.error);
@@ -797,6 +825,7 @@ const checkActorChatDelivery = async () => {
             : 'The earlier message did not go through. You can send a new message.',
       });
       ackOpId = op.operationId;
+      ackOutcome = 'failed';
     } else if (reply?.status === 'pending') {
       chat.entries.push({
         role: 'status',
@@ -837,7 +866,7 @@ const checkActorChatDelivery = async () => {
       renderChat();
     }
   }
-  if (ackOpId) await acknowledgePendingOperation(ackOpId);
+  if (ackOpId) await acknowledgePendingOperation(ackOpId, ackOutcome);
 };
 
 renderChat();

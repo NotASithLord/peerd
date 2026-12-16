@@ -65,6 +65,19 @@ const snapshotPending = (value) => ({
   at: value.at,
 });
 
+/** @param {string} [operationId] @param {string} [status] */
+const unknownReply = (operationId, status = 'unknown') => ({
+  ok: false, outcomeKnown: false, status,
+  ...(operationId ? { operationId } : {}),
+  retryable: false,
+});
+
+/** @param {string} [operationId] */
+const storageUnavailableReply = (operationId) => ({
+  ...unknownReply(operationId),
+  error: 'app_actor_chat_storage_unavailable', retryable: true,
+});
+
 /** @param {any} deps */
 export const makeAppActorChatHandler = ({
   isTrustedSender,
@@ -86,7 +99,8 @@ export const makeAppActorChatHandler = ({
   /** @type {Set<string>} */ const dirtyReceipts = new Set();
   /** @type {Map<string, string | null>} */ const dirtyPendingClears = new Map();
   /** @type {Map<string, Set<Promise<void>>>} */ const inflightSaves = new Map();
-  let storageWriteFailed = false;
+  let receiptWriteFailed = false;
+  let pendingWriteFailed = false;
   let persistTail = Promise.resolve();
   const hasCache = typeof sessionCache?.sessionGet === 'function' && typeof sessionCache?.sessionSet === 'function';
 
@@ -153,38 +167,84 @@ export const makeAppActorChatHandler = ({
     }
   };
 
+  /** @param {string} key @param {Record<string, any>} data */
+  const writeStore = async (key, data) => {
+    try {
+      await sessionCache.sessionSet(key, data);
+      if (key === RECEIPTS_KEY) receiptWriteFailed = false;
+      else pendingWriteFailed = false;
+    } catch (err) {
+      if (key === RECEIPTS_KEY) receiptWriteFailed = true;
+      else pendingWriteFailed = true;
+      throw err;
+    }
+  };
+
+  /** @param {string} key @param {(value: unknown, clock: number) => boolean} isValid @param {number} clock */
+  const readValidMap = async (key, isValid, clock) => {
+    const raw = await sessionCache.sessionGet(key);
+    /** @type {Record<string, any>} */ const map = {};
+    let pruned = false;
+    if (isPlainObject(raw)) {
+      for (const [k, v] of Object.entries(raw)) {
+        if (isValid(v, clock)) map[k] = v; else pruned = true;
+      }
+    }
+    return { map, pruned };
+  };
+
+  /** @param {Record<string, any>} kept */
+  const pruneInMemoryReceipts = (kept) => {
+    for (const k of [...receipts.keys()]) {
+      if (!Object.hasOwn(kept, k)) receipts.delete(k);
+    }
+  };
+
+  /** @param {string} operationId @param {any} receipt @param {any} failureReply @param {number} clock */
+  const markSettledFailure = (operationId, receipt, failureReply, clock) => {
+    receipt.state = 'settled';
+    receipt.reply = failureReply;
+    receipt.at = clock;
+    receipt.claimed = true;
+    receipts.set(operationId, receipt);
+  };
+
   /** @param {number} clock */
   const flushDirtyLocked = async (clock) => {
     if (!hasCache) return;
     if (dirtyReceipts.size > 0) {
-      const existing = await sessionCache.sessionGet(RECEIPTS_KEY);
-      /** @type {Record<string, any>} */ const next = {};
-      if (isPlainObject(existing)) {
-        for (const [k, v] of Object.entries(existing)) {
-          if (validReceipt(v, clock)) next[k] = v;
-        }
-      }
+      const { map: next } = await readValidMap(RECEIPTS_KEY, validReceipt, clock);
       for (const opId of dirtyReceipts) {
         const live = receipts.get(opId);
         if (live && !isExpired(live.at, clock)) next[opId] = snapshotReceipt(live);
       }
-      await sessionCache.sessionSet(RECEIPTS_KEY, next);
+      let evictedInFlush = false;
+      if (Object.keys(next).length > maxReceipts) {
+        const { map: rawPending } = await readValidMap(PENDING_KEY, validPending, clock);
+        const protectedOpIds = new Set();
+        for (const [scopeKey, v] of Object.entries(rawPending)) {
+          const clearOp = dirtyPendingClears.get(scopeKey);
+          const cleared = dirtyPendingClears.has(scopeKey) && (clearOp === null || clearOp === v.operationId);
+          if (!cleared) protectedOpIds.add(v.operationId);
+        }
+        for (const v of pendingOps.values()) {
+          if (validPending(v, clock)) protectedOpIds.add(v.operationId);
+        }
+        evictClaimedReceipts(next, maxReceipts, protectedOpIds);
+        evictedInFlush = true;
+      }
+      await writeStore(RECEIPTS_KEY, next);
+      if (evictedInFlush) pruneInMemoryReceipts(next);
       dirtyReceipts.clear();
     }
     if (dirtyPendingClears.size > 0) {
-      const existing = await sessionCache.sessionGet(PENDING_KEY);
-      /** @type {Record<string, any>} */ const next = {};
-      if (isPlainObject(existing)) {
-        for (const [k, v] of Object.entries(existing)) {
-          if (validPending(v, clock)) next[k] = v;
-        }
-      }
+      const { map: next } = await readValidMap(PENDING_KEY, validPending, clock);
       for (const [scopeKey, opId] of dirtyPendingClears) {
         if (next[scopeKey] && (opId === null || next[scopeKey].operationId === opId)) {
           delete next[scopeKey];
         }
       }
-      await sessionCache.sessionSet(PENDING_KEY, next);
+      await writeStore(PENDING_KEY, next);
       for (const [scopeKey, opId] of dirtyPendingClears) {
         const live = pendingOps.get(scopeKey);
         if (live && (opId === null || live.operationId === opId)) pendingOps.delete(scopeKey);
@@ -197,73 +257,56 @@ export const makeAppActorChatHandler = ({
   const loadMergedStateLocked = async (clock) => {
     for (const [k, v] of pendingOps) if (!validPending(v, clock)) pendingOps.delete(k);
     for (const [k, v] of receipts) if (!validReceipt(v, clock)) receipts.delete(k);
-    /** @type {Record<string, any>} */ const nextPending = {};
-    /** @type {Record<string, any>} */ const nextReceipts = {};
+    /** @type {Record<string, any>} */ let nextPending = {};
+    /** @type {Record<string, any>} */ let nextReceipts = {};
     if (hasCache) {
       await flushDirtyLocked(clock);
-      const rawPending = await sessionCache.sessionGet(PENDING_KEY);
-      if (isPlainObject(rawPending)) {
-        for (const [k, v] of Object.entries(rawPending)) {
-          if (validPending(v, clock)) nextPending[k] = v;
-        }
-      }
-      const rawReceipts = await sessionCache.sessionGet(RECEIPTS_KEY);
-      if (isPlainObject(rawReceipts)) {
-        for (const [k, v] of Object.entries(rawReceipts)) {
-          if (validReceipt(v, clock)) nextReceipts[k] = v;
-        }
-      }
+      nextPending = (await readValidMap(PENDING_KEY, validPending, clock)).map;
+      nextReceipts = (await readValidMap(RECEIPTS_KEY, validReceipt, clock)).map;
     }
     for (const [k, v] of pendingOps) nextPending[k] = snapshotPending(v);
     for (const [k, v] of receipts) nextReceipts[k] = snapshotReceipt(v);
     return { nextPending, nextReceipts };
   };
 
+  /** @param {string} scopeKey @param {string | null} operationId @param {number} clock */
+  const clearPendingStoreLocked = async (scopeKey, operationId, clock) => {
+    const { map: nextPending, pruned } = await readValidMap(PENDING_KEY, validPending, clock);
+    let removed = false;
+    if (nextPending[scopeKey] && (operationId === null || nextPending[scopeKey].operationId === operationId)) {
+      delete nextPending[scopeKey];
+      removed = true;
+    }
+    if (removed || pruned || pendingWriteFailed) {
+      await writeStore(PENDING_KEY, nextPending);
+    }
+    const livePending = pendingOps.get(scopeKey);
+    if (livePending && (operationId === null || livePending.operationId === operationId)) {
+      pendingOps.delete(scopeKey);
+    }
+    dirtyPendingClears.delete(scopeKey);
+  };
+
   /** @param {string} scopeKey @param {string} operationId @param {any} receipt @param {any} failureReply @param {number} clock */
   const settlePreDispatchFailureLocked = async (scopeKey, operationId, receipt, failureReply, clock) => {
-    receipt.state = 'settled';
-    receipt.reply = failureReply;
-    receipt.at = clock;
-    receipt.claimed = true;
-    receipts.set(operationId, receipt);
+    markSettledFailure(operationId, receipt, failureReply, clock);
     const livePending = pendingOps.get(scopeKey);
     if (livePending && livePending.operationId === operationId) {
       pendingOps.delete(scopeKey);
     }
     if (!hasCache) return { ok: true };
+    let receiptStage = true;
     try {
       await flushDirtyLocked(clock);
-      const rawReceipts = await sessionCache.sessionGet(RECEIPTS_KEY);
-      /** @type {Record<string, any>} */ const nextReceipts = {};
-      if (isPlainObject(rawReceipts)) {
-        for (const [k, v] of Object.entries(rawReceipts)) {
-          if (validReceipt(v, clock)) nextReceipts[k] = v;
-        }
-      }
+      const { map: nextReceipts } = await readValidMap(RECEIPTS_KEY, validReceipt, clock);
       if (!isExpired(receipt.at, clock)) nextReceipts[operationId] = snapshotReceipt(receipt);
-      await sessionCache.sessionSet(RECEIPTS_KEY, nextReceipts);
+      await writeStore(RECEIPTS_KEY, nextReceipts);
       dirtyReceipts.delete(operationId);
-
-      const rawPending = await sessionCache.sessionGet(PENDING_KEY);
-      /** @type {Record<string, any>} */ const nextPending = {};
-      let pruned = false;
-      if (isPlainObject(rawPending)) {
-        for (const [k, v] of Object.entries(rawPending)) {
-          if (validPending(v, clock)) nextPending[k] = v; else pruned = true;
-        }
-      }
-      let removed = false;
-      if (nextPending[scopeKey] && nextPending[scopeKey].operationId === operationId) {
-        delete nextPending[scopeKey];
-        removed = true;
-      }
-      if (removed || pruned) await sessionCache.sessionSet(PENDING_KEY, nextPending);
-      dirtyPendingClears.delete(scopeKey);
-      storageWriteFailed = false;
+      receiptStage = false;
+      await clearPendingStoreLocked(scopeKey, operationId, clock);
       return { ok: true };
     } catch {
-      storageWriteFailed = true;
-      dirtyReceipts.add(operationId);
+      if (receiptStage) dirtyReceipts.add(operationId);
       dirtyPendingClears.set(scopeKey, operationId);
       return { ok: false, reason: 'storage-failed' };
     }
@@ -307,42 +350,47 @@ export const makeAppActorChatHandler = ({
       ok: false, error: 'app_actor_chat_actor_unavailable',
       code: 'app-actor-chat-timeout', outcomeKnown: true,
     };
+    const storageFailure = {
+      ok: false, error: 'app_actor_chat_storage_unavailable', outcomeKnown: true,
+    };
     if (isAborted()) {
       await settlePreDispatchFailureLocked(scopeKey, operationId, receipt, abortFailure, now());
       return { ok: false, reason: 'aborted' };
     }
 
-    const prevReceipts = { ...nextReceipts };
     nextReceipts[operationId] = snapshotReceipt(receipt);
     nextPending[scopeKey] = snapshotPending(pendingRecord);
 
     if (hasCache) {
       try {
-        await sessionCache.sessionSet(RECEIPTS_KEY, nextReceipts);
+        await writeStore(RECEIPTS_KEY, nextReceipts);
       } catch {
-        storageWriteFailed = true;
-        return { ok: false, reason: 'storage-failed' };
+        markSettledFailure(operationId, receipt, isAborted() ? abortFailure : storageFailure, now());
+        dirtyReceipts.add(operationId);
+        return { ok: false, reason: isAborted() ? 'aborted' : 'storage-failed' };
       }
       if (isAborted()) {
-        for (const k of [...receipts.keys()]) {
-          if (!Object.hasOwn(nextReceipts, k)) receipts.delete(k);
-        }
+        pruneInMemoryReceipts(nextReceipts);
         await settlePreDispatchFailureLocked(scopeKey, operationId, receipt, abortFailure, now());
         return { ok: false, reason: 'aborted' };
       }
       try {
-        await sessionCache.sessionSet(PENDING_KEY, nextPending);
+        await writeStore(PENDING_KEY, nextPending);
       } catch {
-        storageWriteFailed = true;
-        try { await sessionCache.sessionSet(RECEIPTS_KEY, prevReceipts); } catch { /* best-effort rollback */ }
-        return { ok: false, reason: 'storage-failed' };
+        pruneInMemoryReceipts(nextReceipts);
+        markSettledFailure(operationId, receipt, isAborted() ? abortFailure : storageFailure, now());
+        nextReceipts[operationId] = snapshotReceipt(receipt);
+        try {
+          await writeStore(RECEIPTS_KEY, nextReceipts);
+          dirtyReceipts.delete(operationId);
+        } catch {
+          dirtyReceipts.add(operationId);
+        }
+        return { ok: false, reason: isAborted() ? 'aborted' : 'storage-failed' };
       }
-      storageWriteFailed = false;
     }
 
-    for (const k of [...receipts.keys()]) {
-      if (!Object.hasOwn(nextReceipts, k)) receipts.delete(k);
-    }
+    pruneInMemoryReceipts(nextReceipts);
     receipts.set(operationId, receipt);
     pendingOps.set(scopeKey, pendingRecord);
     if (isAborted()) {
@@ -359,20 +407,12 @@ export const makeAppActorChatHandler = ({
     if (!hasCache) return { ok: true };
     try {
       await flushDirtyLocked(clock);
-      const existing = await sessionCache.sessionGet(RECEIPTS_KEY);
-      /** @type {Record<string, any>} */ const next = {};
-      if (isPlainObject(existing)) {
-        for (const [k, v] of Object.entries(existing)) {
-          if (validReceipt(v, clock)) next[k] = v;
-        }
-      }
+      const { map: next } = await readValidMap(RECEIPTS_KEY, validReceipt, clock);
       if (!isExpired(receipt.at, clock)) next[operationId] = snapshotReceipt(receipt);
-      await sessionCache.sessionSet(RECEIPTS_KEY, next);
+      await writeStore(RECEIPTS_KEY, next);
       dirtyReceipts.delete(operationId);
-      storageWriteFailed = false;
       return { ok: true };
     } catch {
-      storageWriteFailed = true;
       dirtyReceipts.add(operationId);
       return { ok: false, reason: 'storage-failed' };
     }
@@ -391,9 +431,7 @@ export const makeAppActorChatHandler = ({
       }
       nextReceipts[operationId] = snapshotReceipt(claimedReceipt);
       if (hasCache) await sessionCache.sessionSet(RECEIPTS_KEY, nextReceipts);
-      for (const k of [...receipts.keys()]) {
-        if (!Object.hasOwn(nextReceipts, k)) receipts.delete(k);
-      }
+      pruneInMemoryReceipts(nextReceipts);
       receipts.set(operationId, claimedReceipt);
     } catch { /* pre-dispatch refusal already returns outcomeKnown: true */ }
   });
@@ -412,52 +450,31 @@ export const makeAppActorChatHandler = ({
       }
       return { ok: true };
     }
+    let receiptStage = true;
     try {
       await flushDirtyLocked(clock);
       if (markReceiptClaimed && operationId) {
-        const rawReceipts = await sessionCache.sessionGet(RECEIPTS_KEY);
-        /** @type {Record<string, any>} */ const nextReceipts = {};
-        if (isPlainObject(rawReceipts)) {
-          for (const [k, v] of Object.entries(rawReceipts)) {
-            if (validReceipt(v, clock)) nextReceipts[k] = v;
-          }
-        }
+        const { map: nextReceipts } = await readValidMap(RECEIPTS_KEY, validReceipt, clock);
         const liveReceipt = receipts.get(operationId);
         const target = liveReceipt && !isExpired(liveReceipt.at, clock)
           ? snapshotReceipt(liveReceipt)
           : nextReceipts[operationId];
         if (target && !isExpired(target.at, clock)) {
           target.claimed = true;
+          if (!liveReceipt) receipts.set(operationId, target);
           nextReceipts[operationId] = target;
-          await sessionCache.sessionSet(RECEIPTS_KEY, nextReceipts);
+          await writeStore(RECEIPTS_KEY, nextReceipts);
           if (liveReceipt) liveReceipt.claimed = true;
           dirtyReceipts.delete(operationId);
+        } else if (receiptWriteFailed) {
+          await writeStore(RECEIPTS_KEY, nextReceipts);
         }
       }
-      const rawPending = await sessionCache.sessionGet(PENDING_KEY);
-      /** @type {Record<string, any>} */ const nextPending = {};
-      let pruned = false;
-      if (isPlainObject(rawPending)) {
-        for (const [k, v] of Object.entries(rawPending)) {
-          if (validPending(v, clock)) nextPending[k] = v; else pruned = true;
-        }
-      }
-      let removed = false;
-      if (nextPending[scopeKey] && (operationId === null || nextPending[scopeKey].operationId === operationId)) {
-        delete nextPending[scopeKey];
-        removed = true;
-      }
-      if (removed || pruned) await sessionCache.sessionSet(PENDING_KEY, nextPending);
-      const livePending = pendingOps.get(scopeKey);
-      if (livePending && (operationId === null || livePending.operationId === operationId)) {
-        pendingOps.delete(scopeKey);
-      }
-      dirtyPendingClears.delete(scopeKey);
-      storageWriteFailed = false;
+      receiptStage = false;
+      await clearPendingStoreLocked(scopeKey, operationId, clock);
       return { ok: true };
     } catch {
-      storageWriteFailed = true;
-      if (markReceiptClaimed && operationId) {
+      if (receiptStage && markReceiptClaimed && operationId) {
         const liveReceipt = receipts.get(operationId);
         if (liveReceipt) {
           liveReceipt.claimed = true;
@@ -475,23 +492,14 @@ export const makeAppActorChatHandler = ({
     if (hasCache) {
       try {
         await flushDirtyLocked(clock);
-        if (storageWriteFailed || verifyWrite) {
-          const rawPending = await sessionCache.sessionGet(PENDING_KEY);
-          /** @type {Record<string, any>} */ const nextPending = {};
-          if (isPlainObject(rawPending)) {
-            for (const [k, v] of Object.entries(rawPending)) {
-              if (validPending(v, clock)) nextPending[k] = v;
-            }
-          }
-          for (const [k, v] of pendingOps) {
-            if (validPending(v, clock)) nextPending[k] = snapshotPending(v);
-            else pendingOps.delete(k);
-          }
-          await sessionCache.sessionSet(PENDING_KEY, nextPending);
-          storageWriteFailed = false;
+        if (verifyWrite || receiptWriteFailed || pendingWriteFailed) {
+          const { nextPending, nextReceipts } = await loadMergedStateLocked(clock);
+          const protectedOpIds = new Set(Object.values(nextPending).map((p) => p.operationId));
+          evictClaimedReceipts(nextReceipts, maxReceipts, protectedOpIds);
+          await writeStore(RECEIPTS_KEY, nextReceipts);
+          await writeStore(PENDING_KEY, nextPending);
         }
       } catch {
-        storageWriteFailed = true;
         return { ok: false, value: null, clock };
       }
     }
@@ -502,18 +510,10 @@ export const makeAppActorChatHandler = ({
     }
     if (!pending && hasCache) {
       try {
-        const rawPending = await sessionCache.sessionGet(PENDING_KEY);
-        const candidate = isPlainObject(rawPending) && isPlainObject(rawPending[scopeKey])
-          ? rawPending[scopeKey] : null;
-        if (candidate) {
-          if (validPending(candidate, clock)) pending = candidate;
-          else if (isPlainObject(rawPending)) {
-            /** @type {Record<string, any>} */ const pruned = {};
-            for (const [k, v] of Object.entries(rawPending)) {
-              if (validPending(v, clock)) pruned[k] = v;
-            }
-            try { await sessionCache.sessionSet(PENDING_KEY, pruned); } catch { /* best-effort prune */ }
-          }
+        const { map: validMap, pruned } = await readValidMap(PENDING_KEY, validPending, clock);
+        if (validMap[scopeKey]) pending = validMap[scopeKey];
+        else if (pruned) {
+          try { await sessionCache.sessionSet(PENDING_KEY, validMap); } catch { /* best-effort prune */ }
         }
       } catch {
         return { ok: false, value: null, clock };
@@ -566,25 +566,20 @@ export const makeAppActorChatHandler = ({
       let ownerRoot;
       try {
         const actorSessionId = await ensureAppActorBinding(appId, ownerClaim);
-        if (!actorSessionId) return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
+        if (!actorSessionId) return unknownReply();
         ownerRoot = (await sessions.get(actorSessionId))?.parentSessionId;
         if (typeof ownerRoot !== 'string' || appTabTracker.getOwnedTabId(appId, ownerRoot) !== tabId) {
           return { ok: false, error: 'app_actor_chat_owner_mismatch' };
         }
       } catch {
-        return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
+        return unknownReply();
       }
 
       await waitForInflightSaves(scopeKey);
       const clock = now();
       if (msg.recoverPending === true) {
         const recovered = await recoverPendingState(scopeKey, msg.verifyStorageWrite === true);
-        if (!recovered.ok) {
-          return {
-            ok: false, outcomeKnown: false, status: 'unknown',
-            error: 'app_actor_chat_storage_unavailable', retryable: true,
-          };
-        }
+        if (!recovered.ok) return storageUnavailableReply();
         const pending = recovered.value;
         const recoverClock = recovered.clock;
         if (!pending || pending.tabId !== tabId || !matchesOwner(pending, appId, ownerClaim, ownerRoot)) {
@@ -596,21 +591,16 @@ export const makeAppActorChatHandler = ({
         else if (live && matchesOwner(live, appId, ownerClaim, ownerRoot)) {
           const status = live.state === 'pending' || (live.state === 'settled' && isFinalReceipt(live.reply))
             ? 'pending' : 'unknown';
-          return { ok: false, outcomeKnown: false, status, operationId: opId, retryable: false };
+          return unknownReply(opId, status);
         }
         const storedReceiptRes = await readStored(RECEIPTS_KEY, opId);
-        if (!storedReceiptRes.ok) {
-          return {
-            ok: false, outcomeKnown: false, status: 'unknown',
-            error: 'app_actor_chat_storage_unavailable', retryable: true,
-          };
-        }
+        if (!storedReceiptRes.ok) return storageUnavailableReply();
         const storedReceipt = storedReceiptRes.value;
         const status = storedReceipt && !isExpired(storedReceipt.at, recoverClock)
           && matchesOwner(storedReceipt, appId, ownerClaim, ownerRoot)
           && storedReceipt.state === 'settled' && isFinalReceipt(storedReceipt.reply)
           ? 'pending' : 'unknown';
-        return { ok: false, outcomeKnown: false, status, operationId: opId, retryable: false };
+        return unknownReply(opId, status);
       }
 
       if (hasCache && (dirtyReceipts.size > 0 || dirtyPendingClears.size > 0)) {
@@ -618,76 +608,52 @@ export const makeAppActorChatHandler = ({
       }
 
       if (msg.ackPending === true) {
-        if (!operationId) return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
+        if (!operationId) return unknownReply();
         let entry = receipts.get(operationId);
         if (entry && isExpired(entry.at, clock)) { receipts.delete(operationId); entry = null; }
         if (!entry) {
           const persistedRes = await readStored(RECEIPTS_KEY, operationId);
-          if (!persistedRes.ok) {
-            return {
-              ok: false, outcomeKnown: false, status: 'unknown', operationId,
-              error: 'app_actor_chat_storage_unavailable', retryable: true,
-            };
-          }
+          if (!persistedRes.ok) return storageUnavailableReply(operationId);
           if (persistedRes.value && !isExpired(persistedRes.value.at, clock)) {
             entry = persistedRes.value;
           }
         }
         if (entry && matchesOwner(entry, appId, ownerClaim, ownerRoot)) {
           if (entry.state !== 'settled' || !isFinalReceipt(entry.reply)) {
-            return {
-              ok: false, outcomeKnown: false,
-              status: entry.state === 'pending' ? 'pending' : 'unknown',
-              operationId, retryable: false,
-            };
+            return unknownReply(operationId, entry.state === 'pending' ? 'pending' : 'unknown');
           }
           const cleared = await clearPendingAndClaim(scopeKey, operationId, true);
-          if (!cleared.ok) {
-            return {
-              ok: false, outcomeKnown: false, status: 'unknown', operationId,
-              error: 'app_actor_chat_storage_unavailable', retryable: true,
-            };
-          }
+          if (!cleared.ok) return storageUnavailableReply(operationId);
           return { ok: true, status: 'acknowledged', operationId };
         }
         // No receipt found (for example an already-cleared or pre-dispatch failure):
         // never clear a live pending record that still points to this operationId.
         const livePending = pendingOps.get(scopeKey);
         if (livePending && !isExpired(livePending.at, clock) && livePending.operationId === operationId) {
-          return { ok: false, outcomeKnown: false, status: 'unknown', operationId, retryable: false };
+          return unknownReply(operationId);
         }
         const storedPendingRes = await readStored(PENDING_KEY, scopeKey);
-        if (!storedPendingRes.ok) {
-          return {
-            ok: false, outcomeKnown: false, status: 'unknown', operationId,
-            error: 'app_actor_chat_storage_unavailable', retryable: true,
-          };
-        }
+        if (!storedPendingRes.ok) return storageUnavailableReply(operationId);
         if (storedPendingRes.value && validPending(storedPendingRes.value, clock)
             && storedPendingRes.value.operationId === operationId) {
-          return { ok: false, outcomeKnown: false, status: 'unknown', operationId, retryable: false };
+          return unknownReply(operationId);
         }
         return { ok: true, status: 'acknowledged', operationId };
       }
 
-      if (!operationId) return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
+      if (!operationId) return unknownReply();
       const inMemory = receipts.get(operationId);
       if (inMemory && isExpired(inMemory.at, clock)) receipts.delete(operationId);
       else if (inMemory && matchesOwner(inMemory, appId, ownerClaim, ownerRoot)) {
         return statusFromReceipt(inMemory, true, operationId);
       }
       const persistedRes = await readStored(RECEIPTS_KEY, operationId);
-      if (!persistedRes.ok) {
-        return {
-          ok: false, outcomeKnown: false, status: 'unknown', operationId,
-          error: 'app_actor_chat_storage_unavailable', retryable: true,
-        };
-      }
+      if (!persistedRes.ok) return storageUnavailableReply(operationId);
       const persisted = persistedRes.value;
       if (persisted && !isExpired(persisted.at, clock) && matchesOwner(persisted, appId, ownerClaim, ownerRoot)) {
         return statusFromReceipt(persisted, false, operationId);
       }
-      return { ok: false, outcomeKnown: false, status: 'unknown', operationId, retryable: false };
+      return unknownReply(operationId);
     }
 
     if (!prompt) return { ok: false, error: 'app_actor_chat_message_required' };
@@ -729,10 +695,7 @@ export const makeAppActorChatHandler = ({
             if (reserved.reason === 'capacity-full') {
               return { ok: false, error: 'app_actor_chat_pending_limit', outcomeKnown: true };
             }
-            return {
-              ok: false, outcomeKnown: false, status: 'unknown',
-              error: 'app_actor_chat_storage_unavailable', retryable: true,
-            };
+            return storageUnavailableReply();
           }
           receipt = candidateReceipt;
           pendingRecord = candidatePending;

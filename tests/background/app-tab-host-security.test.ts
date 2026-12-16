@@ -2849,6 +2849,209 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     }
   });
 
+  test('B27 storage-failure: Retry stays blocked while receipt writes fail and copy says whether the message went through and what Retry does', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    const store = new Map<string, any>();
+    let failReceiptWrite = false;
+    let failAckReceiptOnReply = false;
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (failReceiptWrite && key === 'appActorChatReceipts.v1') throw new Error('receipt write failed');
+        store.set(key, structuredClone(value));
+      },
+    };
+    let actorCalls = 0;
+    const handler = makeAppActorChatHandler({
+      isTrustedSender: () => true,
+      isVaultLocked: () => false,
+      appTabTracker: {
+        parseIdFromUrl,
+        parseOwnerFromUrl,
+        getTabId: (id: string) => id === 'app-1' ? 42 : null,
+        getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+      },
+      ensureAppActorBinding: async () => 'actor-1',
+      sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+      sessionCache,
+      messageActor: async () => {
+        actorCalls += 1;
+        if (failAckReceiptOnReply) failReceiptWrite = true;
+        return { ok: true, content: 'Already replied content' };
+      },
+    });
+    const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+    const d = await makeAppTabHarness({
+      appId: 'app-1',
+      forwardRecoverToChat: true,
+      statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+      chatResponder: (msg: any) => handler(msg, sender1),
+    });
+    await d.api.checkChatVaultStatus();
+
+    // 1) Reject only appActorChatReceipts.v1 writes while appActorChatPending.v1 writes succeed.
+    failReceiptWrite = true;
+    d.input.value = 'Unsent draft text';
+    await d.api.sendActorChatMessage();
+    expect(actorCalls).toBe(0);
+    expect(d.input.disabled).toBe(true);
+    expect(d.sendBtn.disabled).toBe(true);
+    expect(d.checkBox.hidden).toBe(false);
+    expect(d.lines).toEqual([]);
+    expect(d.checkMsg.textContent).toMatch(/could not save/i);
+    expect(d.checkMsg.textContent).toMatch(/not sent/i);
+    expect(d.checkMsg.textContent).toMatch(/retry/i);
+    expect(d.checkMsg.textContent).not.toMatch(/will retry|vault|agent|unlock/i);
+
+    // Retry while receipt writes still fail (and pending writes succeed) must stay blocked.
+    await d.api.checkChatVaultStatus({ focus: true });
+    expect(d.input.disabled).toBe(true);
+    expect(d.sendBtn.disabled).toBe(true);
+    expect(d.checkBox.hidden).toBe(false);
+    expect(d.checkMsg.textContent).toMatch(/not sent/i);
+    expect(actorCalls).toBe(0);
+
+    // Once receipt writes succeed, Retry restores the draft and enables Send without resending.
+    failReceiptWrite = false;
+    await d.api.checkChatVaultStatus({ focus: true });
+    expect(d.input.disabled).toBe(false);
+    expect(d.sendBtn.disabled).toBe(false);
+    expect(d.checkBox.hidden).toBe(true);
+    expect(d.input.value).toBe('Unsent draft text');
+    expect(d.lines).toEqual([]);
+    expect(actorCalls).toBe(0);
+
+    // 2) Send succeeds and app replies, then receipt writes fail during ackPending:
+    //    copy must say the app already replied and must NOT promise a retry/resend.
+    failAckReceiptOnReply = true;
+    await d.api.sendActorChatMessage();
+    expect(actorCalls).toBe(1);
+    expect(d.input.disabled).toBe(true);
+    expect(d.sendBtn.disabled).toBe(true);
+    expect(d.checkBox.hidden).toBe(false);
+    expect(d.checkMsg.textContent).toMatch(/replied/i);
+    expect(d.checkMsg.textContent).toMatch(/could not save/i);
+    expect(d.checkMsg.textContent).not.toMatch(/will retry|not sent|vault|agent|unlock/i);
+
+    // Retry while receipt writes still fail keeps Send blocked and preserves the already-replied copy.
+    await d.api.checkChatVaultStatus({ focus: true });
+    expect(d.input.disabled).toBe(true);
+    expect(d.sendBtn.disabled).toBe(true);
+    expect(d.checkBox.hidden).toBe(false);
+    expect(d.checkMsg.textContent).toMatch(/replied/i);
+    expect(d.checkMsg.textContent).not.toMatch(/will retry|not sent/i);
+
+    // Once receipt writes succeed, Retry flushes ack and shows the reply without repeating the send.
+    failReceiptWrite = false;
+    await d.api.checkChatVaultStatus({ focus: true });
+    expect(d.input.disabled).toBe(false);
+    expect(d.sendBtn.disabled).toBe(false);
+    expect(d.checkBox.hidden).toBe(true);
+    expect(d.lines.at(-1)?.textContent).toBe('Already replied content');
+    expect(actorCalls).toBe(1);
+  });
+
+  test('B27 storage-failure: pending write held past UI timeout then rejected with rollback restores draft and shows no user message', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    const store = new Map<string, any>();
+    let holdPendingWrite = false;
+    let pendingWriteStarted!: () => void;
+    let rejectPendingWrite!: (err: Error) => void;
+    const pendingWriteStartedPromise = new Promise<void>((resolve) => { pendingWriteStarted = resolve; });
+    const pendingWriteGate = new Promise<void>((_resolve, reject) => { rejectPendingWrite = reject; });
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (holdPendingWrite && key === 'appActorChatPending.v1') {
+          holdPendingWrite = false;
+          pendingWriteStarted();
+          await pendingWriteGate;
+        }
+        store.set(key, structuredClone(value));
+      },
+    };
+    let actorCalls = 0;
+    const handler = makeAppActorChatHandler({
+      isTrustedSender: () => true,
+      isVaultLocked: () => false,
+      appTabTracker: {
+        parseIdFromUrl,
+        parseOwnerFromUrl,
+        getTabId: (id: string) => id === 'app-1' ? 42 : null,
+        getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+      },
+      ensureAppActorBinding: async () => 'actor-1',
+      sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+      sessionCache,
+      messageActor: async () => {
+        actorCalls += 1;
+        return { ok: true, content: 'should-not-run' };
+      },
+    });
+    const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+    const uiClient = makeUiRuntimeClient({
+      browser: { runtime: { sendMessage: (msg: any) => handler(msg, sender1) } },
+      effectTimeoutMs: 40,
+    });
+    const d = await makeAppTabHarness({
+      appId: 'app-1',
+      forwardRecoverToChat: true,
+      statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+      chatResponder: (msg: any) => uiClient.send(msg),
+    });
+    await d.api.checkChatVaultStatus();
+
+    holdPendingWrite = true;
+    d.input.value = 'Transfer once';
+    const sendTask = d.api.sendActorChatMessage();
+    await pendingWriteStartedPromise;
+    await sendTask;
+    expect(d.input.disabled).toBe(true);
+    expect(d.sendBtn.disabled).toBe(true);
+    expect(d.checkDeliveryBtn.hidden).toBe(false);
+
+    // Reject the held pending write after the UI timed out; rollback to receipts succeeds.
+    rejectPendingWrite(new Error('pending write failed'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(actorCalls).toBe(0);
+
+    // Check status must resolve definitely as not sent, restore the draft, enable Send, and show no user message.
+    await d.api.checkActorChatDelivery();
+    expect(actorCalls).toBe(0);
+    expect(d.input.disabled).toBe(false);
+    expect(d.sendBtn.disabled).toBe(false);
+    expect(d.checkDeliveryBtn.hidden).toBe(true);
+    expect(d.input.value).toBe('Transfer once');
+    expect(d.lines.filter((line: any) => line.role === 'user')).toEqual([]);
+    expect(d.lines.at(-1)?.textContent).toContain('Your draft was restored.');
+  });
+
   test('B27 copy: known attach failures render plain text and never leak internal actor or retry wording', async () => {
     const source = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
     const failStart = source.indexOf('const fail =');

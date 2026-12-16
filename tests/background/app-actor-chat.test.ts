@@ -762,4 +762,235 @@ describe('App-native actor chat route', () => {
     expect(send65).toEqual({ ok: true, content: 'delivered' });
     expect(actorCalls).toBe(1);
   });
+
+  test('B27 storage-failure: Retry recovery checks both receipt and pending stores and stays blocked while either write fails', async () => {
+    const store = new Map<string, any>();
+    let failReceiptWrite = false;
+    let failPendingWrite = false;
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (failReceiptWrite && key === 'appActorChatReceipts.v1') throw new Error('receipt write failed');
+        if (failPendingWrite && key === 'appActorChatPending.v1') throw new Error('pending write failed');
+        store.set(key, structuredClone(value));
+      },
+    };
+
+    let actorCalls = 0;
+    const { handler, sender } = makeHarness({
+      sessionCache,
+      messageActor: async () => {
+        actorCalls += 1;
+        return { ok: true, content: `turn-${actorCalls}` };
+      },
+    });
+
+    // 1) Reject only receipt writes while pending writes succeed.
+    failReceiptWrite = true;
+    const receiptBlocked = await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-receipt-fail-1',
+    }, sender);
+    expect(receiptBlocked).toMatchObject({ ok: false, outcomeKnown: false, error: 'app_actor_chat_storage_unavailable' });
+    expect(actorCalls).toBe(0);
+
+    // Retry recovery (with and without verifyStorageWrite) must stay blocked while receipt writes still fail.
+    const retryWhileReceiptFails = await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true, verifyStorageWrite: true,
+    }, sender);
+    expect(retryWhileReceiptFails).toMatchObject({
+      ok: false, outcomeKnown: false, status: 'unknown', error: 'app_actor_chat_storage_unavailable', retryable: true,
+    });
+    const reloadWhileReceiptFails = await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, sender);
+    expect(reloadWhileReceiptFails).toMatchObject({
+      ok: false, outcomeKnown: false, status: 'unknown', error: 'app_actor_chat_storage_unavailable', retryable: true,
+    });
+
+    // Once receipt writes recover, Retry returns idle and the next send succeeds.
+    failReceiptWrite = false;
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true, verifyStorageWrite: true,
+    }, sender)).toEqual({ ok: true, status: 'idle', operationId: null });
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-receipt-ok-1',
+    }, sender)).toEqual({ ok: true, content: 'turn-1' });
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, ackPending: true, operationId: 'op-receipt-ok-1',
+    }, sender)).toEqual({ ok: true, status: 'acknowledged', operationId: 'op-receipt-ok-1' });
+    expect(actorCalls).toBe(1);
+
+    // 2) Reject only pending writes while receipt writes succeed.
+    failPendingWrite = true;
+    const pendingBlocked = await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer twice', operationId: 'op-pending-fail-1',
+    }, sender);
+    expect(pendingBlocked).toMatchObject({ ok: false, outcomeKnown: false, error: 'app_actor_chat_storage_unavailable' });
+    expect(actorCalls).toBe(1);
+
+    const retryWhilePendingFails = await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true, verifyStorageWrite: true,
+    }, sender);
+    expect(retryWhilePendingFails).toMatchObject({
+      ok: false, outcomeKnown: false, status: 'unknown', error: 'app_actor_chat_storage_unavailable', retryable: true,
+    });
+
+    failPendingWrite = false;
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true, verifyStorageWrite: true,
+    }, sender)).toEqual({ ok: true, status: 'idle', operationId: null });
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer twice', operationId: 'op-pending-ok-1',
+    }, sender)).toEqual({ ok: true, content: 'turn-2' });
+    expect(actorCalls).toBe(2);
+  });
+
+  test('B27 storage-failure: pending write held past timeout then rejected with successful rollback settles a final not-sent receipt', async () => {
+    const store = new Map<string, any>();
+    let holdPendingWrite = false;
+    let pendingWriteStarted!: () => void;
+    let rejectPendingWrite!: (err: Error) => void;
+    let pendingWriteStartedPromise!: Promise<void>;
+    let pendingWriteGate!: Promise<void>;
+    const armHeldReject = () => {
+      holdPendingWrite = true;
+      pendingWriteStartedPromise = new Promise<void>((resolve) => { pendingWriteStarted = resolve; });
+      pendingWriteGate = new Promise<void>((_resolve, reject) => { rejectPendingWrite = reject; });
+    };
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (holdPendingWrite && key === 'appActorChatPending.v1') {
+          holdPendingWrite = false;
+          pendingWriteStarted();
+          await pendingWriteGate;
+        }
+        store.set(key, structuredClone(value));
+      },
+    };
+
+    let actorCalls = 0;
+    const makeWorker = (timeoutMs: number) => makeHarness({
+      sessionCache,
+      messageActor: async () => { actorCalls += 1; return { ok: true, content: 'should-not-run' }; },
+      timeoutMs,
+    });
+
+    // Case A: UI timed out while handler timeout has not fired yet, then pending write rejects and rollback succeeds.
+    {
+      const { handler, sender } = makeWorker(5_000);
+      armHeldReject();
+      const sendPromise = handler({
+        type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-held-reject-ui',
+      }, sender);
+      await pendingWriteStartedPromise;
+      rejectPendingWrite(new Error('pending write failed'));
+      const sendRes = await sendPromise;
+      expect(sendRes).toMatchObject({ ok: false, outcomeKnown: false, error: 'app_actor_chat_storage_unavailable' });
+      expect(actorCalls).toBe(0);
+
+      // Status check on the same worker and on a restarted worker must both return a definite final failure.
+      expect(await handler({
+        type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-held-reject-ui',
+      }, sender)).toMatchObject({ ok: false, outcomeKnown: true, status: 'failed', operationId: 'op-held-reject-ui' });
+
+      const restarted = makeWorker(5_000);
+      expect(await restarted.handler({
+        type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-held-reject-ui',
+      }, restarted.sender)).toMatchObject({ ok: false, outcomeKnown: true, status: 'failed', operationId: 'op-held-reject-ui' });
+    }
+
+    // Case B: Handler timeout fires while pending write is held, then pending write rejects and rollback succeeds.
+    {
+      const { handler, sender } = makeWorker(25);
+      armHeldReject();
+      const timedOut = await handler({
+        type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-held-reject-handler',
+      }, sender);
+      expect(timedOut).toMatchObject({ ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' });
+      await pendingWriteStartedPromise;
+      rejectPendingWrite(new Error('pending write failed after timeout'));
+
+      const status = await handler({
+        type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-held-reject-handler',
+      }, sender);
+      expect(status).toMatchObject({ ok: false, outcomeKnown: true, status: 'failed', operationId: 'op-held-reject-handler' });
+      expect(actorCalls).toBe(0);
+    }
+  });
+
+  test('B27 storage-failure: failed pending write and failed rollback queue cleanup so 64 failures never leak toward the receipt cap', async () => {
+    for (const mode of ['recover-each', 'next-write'] as const) {
+      const store = new Map<string, any>();
+      let failPendingWrite = false;
+      let failNextReceiptRollback = false;
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => {
+          if (failPendingWrite && key === 'appActorChatPending.v1') {
+            failNextReceiptRollback = true;
+            throw new Error('pending write failed');
+          }
+          if (failNextReceiptRollback && key === 'appActorChatReceipts.v1') {
+            failNextReceiptRollback = false;
+            throw new Error('receipt rollback failed');
+          }
+          store.set(key, structuredClone(value));
+        },
+      };
+
+      let actorCalls = 0;
+      let clock = 6_000_000;
+      const { handler, sender } = makeHarness({
+        sessionCache,
+        messageActor: async () => {
+          actorCalls += 1;
+          return { ok: true, content: 'delivered-65' };
+        },
+        now: () => clock,
+      });
+
+      for (let i = 1; i <= 64; i += 1) {
+        failPendingWrite = true;
+        failNextReceiptRollback = false;
+        const opId = `op-leak-${mode}-${i}`;
+        const failed = await handler({
+          type: 'app/actor-chat', appId: 'app-1', message: `Attempt ${i}`, operationId: opId,
+        }, sender);
+        expect(failed).toMatchObject({ ok: false, outcomeKnown: false, error: 'app_actor_chat_storage_unavailable' });
+        failPendingWrite = false;
+        failNextReceiptRollback = false;
+        if (mode === 'recover-each') {
+          const recovered = await handler({
+            type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+          }, sender);
+          expect(recovered).toEqual({ ok: true, status: 'idle', operationId: null });
+        }
+        clock += 100;
+      }
+
+      expect(actorCalls).toBe(0);
+      if (mode === 'recover-each') {
+        const storedReceipts = store.get('appActorChatReceipts.v1') ?? {};
+        const stillPending = Object.values(storedReceipts).filter((entry: any) => entry?.state === 'pending');
+        expect(stillPending).toEqual([]);
+      }
+
+      // Send 65 must succeed without hitting app_actor_chat_pending_limit.
+      const send65 = await handler({
+        type: 'app/actor-chat', appId: 'app-1', message: 'Send 65', operationId: `op-leak-${mode}-65`,
+      }, sender);
+      expect(send65).toEqual({ ok: true, content: 'delivered-65' });
+      expect(actorCalls).toBe(1);
+    }
+  });
 });
