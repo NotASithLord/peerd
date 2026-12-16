@@ -179,10 +179,11 @@ export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // Unlocked Discover, Library, and apps; Preview Chrome statically imports
   // shared/dweb-signing-key.js (+1 module) because MV3 SW forbids dynamic import().
   // Window-scoped side panel visibility/close, in-drawer app chat status checks,
-  // verified release byte-count handoff, and Settings read-only network status
-  // admission grow existing kernel leaves without adding cold modules. Exact, no reserve.
-  shared: Object.freeze({ modules: 412, graphBytes: 4_191_849 }),
-  target: Object.freeze({ modules: 416, graphBytes: 4_302_500 }),
+  // pending app chat send recovery across reloads, verified release byte-count
+  // handoff, and Settings read-only network status admission grow existing
+  // kernel leaves without adding cold modules. Exact, no reserve.
+  shared: Object.freeze({ modules: 412, graphBytes: 4_197_834 }),
+  target: Object.freeze({ modules: 416, graphBytes: 4_308_485 }),
   // Preview-exclusive update, dweb custody and contributor consent remain
   // fixed authority. This is the exact achieved preview-only closure.
   exclusive: Object.freeze({ modules: 5, graphBytes: 119_156 }),
@@ -235,7 +236,8 @@ export const COLD_SOURCE_RATCHETS = Object.freeze({
   // verified release byte-count handoff, and Settings read-only network status
   // admission grow existing leaves only; no new cold module. Exact.
   // Removing the built-in starter catalog and routes removes 1 module and 4,597 bytes. Exact.
-  kernel: Object.freeze({ modules: 412, graphBytes: 4_191_849, entryBytes: 200, directImports: 2 }),
+  // Pending app chat send persistence and TTL bounds grow an existing leaf only. Exact.
+  kernel: Object.freeze({ modules: 412, graphBytes: 4_197_834, entryBytes: 200, directImports: 2 }),
   // The 8,235-byte shared schema/provenance validator rejects partial or
   // corrupt authority state before first-install actions become clickable.
   // Both shells share the exact module; the increase is reviewed integrity
@@ -285,8 +287,9 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
     // Remeasured after the Co-op 06 cleanup: 7 bytes smaller. Exact.
     // why: the art relay, store and checks join it as three modules. Exact.
     // Built-in starter catalog and routes removed: -1 module, -2,526 bytes. Exact.
+    // Pending app chat send persistence and TTL bounds add 4,490 packaged bytes. Exact.
     serviceWorker: Object.freeze({
-      modules: 408, graphBytes: 2_157_071, entryBytes: 173,
+      modules: 408, graphBytes: 2_161_561, entryBytes: 173,
       inputSha256: '7dd92bca2afcc274b3c57cc1624ea5b06bb48c07dfbe08e87245da994e11e779',
     }),
     // One shared read-only authority schema/provenance validator rejects
@@ -335,8 +338,9 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
       // Remeasured after the Co-op 06 cleanup: 7 bytes smaller. Exact.
       // why: the art relay, store and checks join it as three modules. Exact.
       // Built-in starter catalog and routes removed: -1 module, -2,526 bytes. Exact.
+      // Pending app chat send persistence and TTL bounds add 4,490 packaged bytes. Exact.
       serviceWorker: Object.freeze({
-        modules: 416, graphBytes: 2_284_284, entryBytes: 207,
+        modules: 416, graphBytes: 2_288_774, entryBytes: 207,
         inputSha256: 'a5690cedba2a4871fece8e15a82ba78d04aac6a84e5a04a69e3d2bf21b62e06d',
       }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 130_500, entryBytes: 419 }),

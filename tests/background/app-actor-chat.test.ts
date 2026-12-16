@@ -231,4 +231,135 @@ describe('App-native actor chat route', () => {
       operationId: 'op-b27-pre-dispatch-fail',
     });
   });
+
+  test('B27 follow-up: unresolved operation ID persists privately per tab, app and owner, clears on closed-tab final receipt, and bounds storage by TTL and cap', async () => {
+    const store = new Map<string, any>();
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const value = store.get(key);
+        return value === undefined ? undefined : structuredClone(value);
+      },
+      sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+    };
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      if (hashIdx < 0) return null;
+      return url.slice(hashIdx + 1).split(/[?&]/)[0] || null;
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    let clock = 1_000_000;
+    const liveTabs = new Map<string, { tabId: number; ownerRoot: string }>([
+      ['app-1', { tabId: 42, ownerRoot: 'owner-1' }],
+      ['app-2', { tabId: 43, ownerRoot: 'owner-1' }],
+    ]);
+    const appTabTracker = {
+      parseIdFromUrl,
+      parseOwnerFromUrl,
+      getTabId: (id: string) => liveTabs.get(id)?.tabId ?? null,
+      getOwnedTabId: (id: string, root: string) => (
+        liveTabs.get(id)?.ownerRoot === root ? liveTabs.get(id)!.tabId : null
+      ),
+    };
+    const makeScopedHandler = (over: Record<string, unknown> = {}) => makeAppActorChatHandler({
+      isTrustedSender: () => true,
+      appTabTracker,
+      ensureAppActorBinding: async (appId: string, ownerClaim: string) => `actor:${appId}:${ownerClaim}`,
+      sessions: {
+        get: async (actorSessionId: string) => ({ parentSessionId: actorSessionId.split(':')[2] }),
+      },
+      sessionCache,
+      timeoutMs: 15,
+      receiptTtlMs: 60_000,
+      maxPending: 3,
+      now: () => clock,
+      ...over,
+    } as any);
+
+    const senderApp1 = { tab: { id: 42, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+    const senderApp2 = { tab: { id: 43, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-2?owner=owner-1' } };
+    let resolveTurn!: (value: any) => void;
+    const worker1 = makeScopedHandler({
+      messageActor: () => new Promise((resolve) => { resolveTurn = resolve; }),
+    });
+
+    const timedOut = await worker1({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Secret private prompt text', operationId: 'op-reload-1',
+    }, senderApp1);
+    expect(timedOut).toMatchObject({ ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' });
+
+    // Stored pending record must be private: no message text, no transcript.
+    const rawPending = store.get('appActorChatPending.v1');
+    expect(rawPending).toBeDefined();
+    expect(JSON.stringify(rawPending)).not.toContain('Secret private prompt text');
+    expect(JSON.stringify(rawPending)).toContain('op-reload-1');
+
+    // Same tab, app, owner recovers op-reload-1.
+    const recoveredSame = await worker1({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, senderApp1);
+    expect(recoveredSame).toMatchObject({ ok: false, outcomeKnown: false, status: 'pending', operationId: 'op-reload-1' });
+
+    // Different app does not see the record.
+    const recoveredOtherApp = await worker1({
+      type: 'app/actor-chat', appId: 'app-2', checkOnly: true, recoverPending: true,
+    }, senderApp2);
+    expect(recoveredOtherApp).toEqual({ ok: true, status: 'idle', operationId: null });
+
+    // Different owner on the same app/tab does not see the record.
+    liveTabs.set('app-1', { tabId: 42, ownerRoot: 'owner-2' });
+    const senderOtherOwner = { tab: { id: 42, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-1?owner=owner-2' } };
+    const recoveredOtherOwner = await worker1({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, senderOtherOwner);
+    expect(recoveredOtherOwner).toEqual({ ok: true, status: 'idle', operationId: null });
+
+    // Different tab ID for the same app and owner does not see the record.
+    liveTabs.set('app-1', { tabId: 99, ownerRoot: 'owner-1' });
+    const senderOtherTab = { tab: { id: 99, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+    const recoveredOtherTab = await worker1({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, senderOtherTab);
+    expect(recoveredOtherTab).toEqual({ ok: true, status: 'idle', operationId: null });
+
+    // Simulate the tab closing BEFORE the final receipt arrives: the pending record must clear.
+    liveTabs.delete('app-1');
+    resolveTurn({ ok: true, content: 'Settled while tab was closed' });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(Object.keys(store.get('appActorChatPending.v1') ?? {})).toEqual([]);
+
+    // Bounded storage: TTL expiration and maxPending cap prevent unbounded growth.
+    const worker2 = makeScopedHandler({
+      messageActor: async () => { throw new Error('post-dispatch drop'); },
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      const appId = `app-cap-${i}`;
+      const tabId = 100 + i;
+      liveTabs.set(appId, { tabId, ownerRoot: 'owner-1' });
+      const sender = { tab: { id: tabId, url: `chrome-extension://peerd/engine-tabs/app-tab/index.html#${appId}?owner=owner-1` } };
+      await worker2({
+        type: 'app/actor-chat', appId, message: `msg-${i}`, operationId: `op-cap-${i}`,
+      }, sender);
+      clock += 1000;
+    }
+    const capped = store.get('appActorChatPending.v1') ?? {};
+    expect(Object.keys(capped).length).toBeLessThanOrEqual(3);
+
+    // Advancing clock past receiptTtlMs expires remaining pending records and receipts.
+    clock += 61_000;
+    const latestSender = { tab: { id: 105, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-cap-5?owner=owner-1' } };
+    const afterTtl = await worker2({
+      type: 'app/actor-chat', appId: 'app-cap-5', checkOnly: true, recoverPending: true,
+    }, latestSender);
+    expect(afterTtl).toEqual({ ok: true, status: 'idle', operationId: null });
+    const checkExpiredReceipt = await worker2({
+      type: 'app/actor-chat', appId: 'app-cap-5', checkOnly: true, operationId: 'op-cap-5',
+    }, latestSender);
+    expect(checkExpiredReceipt).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
+  });
 });

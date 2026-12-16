@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import { createDwebBridgeLifecycle } from '../../extension/engine-tabs/app-tab/dweb-bridge-lifecycle.js';
 import { makeAppActorChatHandler } from '../../extension/background/app-actor-chat.js';
+import { makeUiRuntimeClient } from '../../extension/shared/ui-runtime-client.js';
 import { runInNewContext } from 'node:vm';
 import { mapError } from '../../extension/sidepanel/error-display.js';
 
 describe('App tab required-actor and runtime lifecycle contracts', () => {
   const makeAppTabHarness = async (opts: {
+    appId?: string;
     statusResponder?: () => Promise<any>;
     chatResponder?: (msg: any) => Promise<any>;
+    recoverResponder?: (msg: any) => Promise<any>;
+    forwardRecoverToChat?: boolean;
     metaResponder?: () => Promise<any>;
     flushSave?: () => Promise<any>;
     extraSend?: (msg: any) => Promise<any>;
@@ -199,7 +203,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       },
     );
     const context: Record<string, any> = {
-      Promise, Error, mapError, appId: 'app-1',
+      Promise, Error, mapError, appId: opts.appId ?? 'app-1',
       document: doc,
       window: win,
       console: { warn() {} },
@@ -256,7 +260,15 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       uiRuntime: {
         send: (msg: any) => {
           if (msg?.type === 'vault/prfStatus') { statusCalls += 1; return statusResponder(); }
-          if (msg?.type === 'app/actor-chat') { chatSendCalls += 1; return chatResponder(msg); }
+          if (msg?.type === 'app/actor-chat') {
+            if (msg.recoverPending === true) {
+              if (opts.recoverResponder) return opts.recoverResponder(msg);
+              if (opts.forwardRecoverToChat) return chatResponder(msg);
+              return Promise.resolve({ ok: true, status: 'idle', operationId: null });
+            }
+            chatSendCalls += 1;
+            return chatResponder(msg);
+          }
           if (msg?.type === 'app/get-meta') { return metaResponder(); }
           if (opts.extraSend) return opts.extraSend(msg);
           return Promise.resolve({ ok: true });
@@ -1646,13 +1658,14 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(h.input.disabled).toBe(true);
     expect(h.sendBtn.disabled).toBe(true);
 
-    // Unknown outcome keeps Send blocked, does NOT restore draft, and offers plain recovery guidance.
+    // Unknown outcome keeps Send blocked, does NOT restore draft, and offers plain recovery guidance without reload advice.
     phase = 'unknown';
     await h.api.checkActorChatDelivery();
     expect(h.input.disabled).toBe(true);
     expect(h.sendBtn.disabled).toBe(true);
     expect(h.input.value).toBe('');
-    expect(h.lines.at(-1)?.textContent).toContain('reload this tab');
+    expect(h.lines.at(-1)?.textContent).not.toMatch(/reload/i);
+    expect(h.lines.at(-1)?.textContent).toContain('Sending stays paused until a final result arrives.');
 
     // A successful status reply WITHOUT an operationId or with a DIFFERENT operationId must NOT unblock Send.
     for (const badPhase of ['replied-no-id', 'replied-wrong-id'] as const) {
@@ -1767,7 +1780,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       },
       timeoutMs: 15,
     });
-    const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app=app-1&owner=owner-1' } };
+    const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
     const seenChecks: any[] = [];
     const h = await makeAppTabHarness({
       statusResponder: async () => ({ ok: true, vault: { initialized: true, locked, lockEpoch } }),
@@ -1846,14 +1859,25 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       let resolveActorDelivery!: (reply: any) => void;
       let actorStarted!: () => void;
       const startedPromise = new Promise<void>((resolve) => { actorStarted = resolve; });
+      const parseIdFromUrl = (url?: string) => {
+        if (typeof url !== 'string') return null;
+        const hashIdx = url.indexOf('#');
+        if (hashIdx < 0) return null;
+        return url.slice(hashIdx + 1).split(/[?&]/)[0] || null;
+      };
+      const parseOwnerFromUrl = (url?: string) => {
+        if (typeof url !== 'string') return null;
+        const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+        return new URLSearchParams(query).get('owner') || null;
+      };
       const handler = makeAppActorChatHandler({
         isTrustedSender: () => true,
         isVaultLocked: () => locked,
         appTabTracker: {
-          parseIdFromUrl: () => 'app-1',
-          parseOwnerFromUrl: () => 'owner-1',
-          getTabId: () => 42,
-          getOwnedTabId: () => 42,
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
         },
         ensureAppActorBinding: async () => 'actor-session-1',
         sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
@@ -1864,7 +1888,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
         },
         timeoutMs: 40,
       });
-      const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app=app-1&owner=owner-1' } };
+      const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
       let sendOpId = '';
       const seenChecks: any[] = [];
       let statusOverride: (() => Promise<any>) | null = null;
@@ -1994,6 +2018,277 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       expect(h.checkDeliveryBtn.hidden).toBe(true);
       expect(h.lines.at(-1)?.textContent).toBe(`Confirmed once (${order})`);
       expect(messageActorCalls).toBe(1);
+    }
+  });
+
+  test('B27 follow-up: fresh drawer after reload recovers pending, unknown and late-success sends without calling messageActor twice, isolated by app and owner', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      if (hashIdx < 0) return null;
+      return url.slice(hashIdx + 1).split(/[?&]/)[0] || null;
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    for (const outcome of ['pending', 'unknown', 'late-success-after-reload', 'late-success-before-reload'] as const) {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      const liveTabs = new Map<string, { tabId: number; ownerRoot: string }>([
+        ['app-1', { tabId: 42, ownerRoot: 'owner-1' }],
+        ['app-2', { tabId: 43, ownerRoot: 'owner-1' }],
+      ]);
+      let messageActorCalls = 0;
+      let resolveDelivery!: (value: any) => void;
+      let rejectDelivery!: (err: Error) => void;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => liveTabs.get(id)?.tabId ?? null,
+          getOwnedTabId: (id: string, root: string) => (
+            liveTabs.get(id)?.ownerRoot === root ? liveTabs.get(id)!.tabId : null
+          ),
+        },
+        ensureAppActorBinding: async (id: string, owner: string) => `actor:${id}:${owner}`,
+        sessions: { get: async (actorId: string) => ({ parentSessionId: actorId.split(':')[2] }) },
+        sessionCache,
+        messageActor: () => {
+          messageActorCalls += 1;
+          return new Promise((resolve, reject) => {
+            resolveDelivery = resolve;
+            rejectDelivery = reject;
+          });
+        },
+        timeoutMs: 25,
+      });
+
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const seenChecks: any[] = [];
+      let sentOpId = '';
+      const mountDrawer = (appId: string, sender: any) => makeAppTabHarness({
+        appId,
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: async (msg: any) => {
+          if (msg.checkOnly && !msg.recoverPending) seenChecks.push(msg);
+          if (!msg.checkOnly && typeof msg.operationId === 'string') sentOpId = msg.operationId;
+          return handler(msg, sender);
+        },
+      });
+
+      // First drawer sends "Transfer once" and times out.
+      const h1 = await mountDrawer('app-1', sender1);
+      await h1.api.checkChatVaultStatus();
+      h1.input.value = 'Transfer once';
+      await h1.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+      expect(sentOpId.length).toBeGreaterThan(0);
+      expect(h1.input.disabled).toBe(true);
+      expect(h1.sendBtn.disabled).toBe(true);
+      expect(h1.checkDeliveryBtn.hidden).toBe(false);
+
+      if (outcome === 'unknown') {
+        rejectDelivery(new Error('transport lost after dispatch'));
+        await h1.flush();
+        await h1.api.checkActorChatDelivery();
+        expect(h1.lines.at(-1)?.textContent).not.toMatch(/reload/i);
+      } else if (outcome === 'late-success-before-reload') {
+        resolveDelivery({ ok: true, content: 'Transferred once before reload' });
+        await h1.flush();
+      } else {
+        await h1.api.checkActorChatDelivery();
+        expect(h1.input.disabled).toBe(true);
+      }
+
+      // Simulate tab reload: pagehide on old drawer, then fresh drawer against the SAME handler.
+      h1.win.dispatch('pagehide');
+      const h2 = await mountDrawer('app-1', sender1);
+      await h2.api.checkChatVaultStatus();
+
+      // Fresh drawer must recover the unresolved op BEFORE enabling Send, keep transcript empty, and show Check status.
+      expect(h2.input.disabled).toBe(true);
+      expect(h2.sendBtn.disabled).toBe(true);
+      expect(h2.checkDeliveryBtn.hidden).toBe(false);
+      expect(h2.checkDeliveryBtn.disabled).toBe(false);
+      expect(h2.lines).toEqual([]);
+      expect(JSON.stringify(store.get('appActorChatPending.v1') ?? {})).not.toContain('Transfer once');
+
+      // Different app (app-2, same owner) must NOT see the pending record.
+      const senderApp2 = { tab: { id: 43, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-2?owner=owner-1' } };
+      const hOtherApp = await mountDrawer('app-2', senderApp2);
+      await hOtherApp.api.checkChatVaultStatus();
+      expect(hOtherApp.input.disabled).toBe(false);
+      expect(hOtherApp.sendBtn.disabled).toBe(false);
+      expect(hOtherApp.checkDeliveryBtn.hidden).toBe(true);
+
+      // Different owner on app-1 must NOT see the pending record.
+      liveTabs.set('app-1', { tabId: 42, ownerRoot: 'owner-2' });
+      const senderOtherOwner = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-2' } };
+      const hOtherOwner = await mountDrawer('app-1', senderOtherOwner);
+      await hOtherOwner.api.checkChatVaultStatus();
+      expect(hOtherOwner.input.disabled).toBe(false);
+      expect(hOtherOwner.sendBtn.disabled).toBe(false);
+      expect(hOtherOwner.checkDeliveryBtn.hidden).toBe(true);
+      liveTabs.set('app-1', { tabId: 42, ownerRoot: 'owner-1' });
+
+      // Attempting to send the same text in the reloaded drawer must NOT call messageActor a second time.
+      h2.input.value = 'Transfer once';
+      await h2.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      if (outcome === 'pending') {
+        await h2.api.checkActorChatDelivery();
+        expect(seenChecks.at(-1)?.operationId).toBe(sentOpId);
+        expect(h2.input.disabled).toBe(true);
+        expect(h2.sendBtn.disabled).toBe(true);
+        expect(messageActorCalls).toBe(1);
+
+        resolveDelivery({ ok: true, content: 'Transferred once after pending check' });
+        await h2.flush();
+        await h2.api.checkActorChatDelivery();
+        expect(h2.input.disabled).toBe(false);
+        expect(h2.sendBtn.disabled).toBe(false);
+        expect(h2.checkDeliveryBtn.hidden).toBe(true);
+        expect(h2.lines.at(-1)?.textContent).toBe('Transferred once after pending check');
+        expect(messageActorCalls).toBe(1);
+      } else if (outcome === 'unknown') {
+        await h2.api.checkActorChatDelivery();
+        expect(seenChecks.at(-1)?.operationId).toBe(sentOpId);
+        expect(h2.input.disabled).toBe(true);
+        expect(h2.sendBtn.disabled).toBe(true);
+        expect(h2.checkDeliveryBtn.hidden).toBe(false);
+        expect(h2.lines.at(-1)?.textContent).not.toMatch(/reload/i);
+        expect(messageActorCalls).toBe(1);
+      } else if (outcome === 'late-success-after-reload') {
+        resolveDelivery({ ok: true, content: 'Transferred once after reload' });
+        await h2.flush();
+        // Still blocked until Check status fetches the matching final receipt; no duplicate send.
+        h2.input.value = 'Transfer once';
+        await h2.api.sendActorChatMessage();
+        expect(messageActorCalls).toBe(1);
+
+        await h2.api.checkActorChatDelivery();
+        expect(seenChecks.at(-1)?.operationId).toBe(sentOpId);
+        expect(h2.input.disabled).toBe(false);
+        expect(h2.sendBtn.disabled).toBe(false);
+        expect(h2.checkDeliveryBtn.hidden).toBe(true);
+        expect(h2.lines.at(-1)?.textContent).toBe('Transferred once after reload');
+        expect(messageActorCalls).toBe(1);
+      } else {
+        // late-success-before-reload: Check status delivers the matching final receipt and unblocks.
+        await h2.api.checkActorChatDelivery();
+        expect(seenChecks.at(-1)?.operationId).toBe(sentOpId);
+        expect(h2.input.disabled).toBe(false);
+        expect(h2.sendBtn.disabled).toBe(false);
+        expect(h2.checkDeliveryBtn.hidden).toBe(true);
+        expect(h2.lines.at(-1)?.textContent).toBe('Transferred once before reload');
+        expect(messageActorCalls).toBe(1);
+      }
+
+      // After a final receipt cleared the pending record, a subsequent reload starts cleanly unlocked.
+      if (outcome !== 'unknown') {
+        const h3 = await mountDrawer('app-1', sender1);
+        await h3.api.checkChatVaultStatus();
+        expect(h3.input.disabled).toBe(false);
+        expect(h3.sendBtn.disabled).toBe(false);
+        expect(h3.checkDeliveryBtn.hidden).toBe(true);
+      }
+    }
+
+    // Also verify with a real makeUiRuntimeClient short UI timeout (40ms) against default handler timeout,
+    // plus fail-closed behavior if recovery itself fails on boot.
+    {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let messageActorCalls = 0;
+      let resolveTurn!: (value: any) => void;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        sessionCache,
+        messageActor: () => {
+          messageActorCalls += 1;
+          return new Promise((resolve) => { resolveTurn = resolve; });
+        },
+      });
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const uiClient = makeUiRuntimeClient({
+        browser: { runtime: { sendMessage: (msg: any) => handler(msg, sender1) } },
+        effectTimeoutMs: 40,
+      });
+      const mountUiClientDrawer = () => makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => uiClient.send(msg),
+      });
+
+      const d1 = await mountUiClientDrawer();
+      await d1.api.checkChatVaultStatus();
+      d1.input.value = 'Transfer once';
+      await d1.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+      expect(d1.input.disabled).toBe(true);
+      expect(d1.checkDeliveryBtn.hidden).toBe(false);
+
+      // Reload while actor turn is still pending past the UI timeout.
+      d1.win.dispatch('pagehide');
+      const d2 = await mountUiClientDrawer();
+      await d2.api.checkChatVaultStatus();
+      expect(d2.input.disabled).toBe(true);
+      expect(d2.sendBtn.disabled).toBe(true);
+      expect(d2.checkDeliveryBtn.hidden).toBe(false);
+      expect(d2.lines).toEqual([]);
+
+      // Late success after reload: Send stays blocked until Check status, still only 1 messageActor call.
+      resolveTurn({ ok: true, content: 'Late success via UI client' });
+      await d2.flush();
+      d2.input.value = 'Transfer once';
+      await d2.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      await d2.api.checkActorChatDelivery();
+      expect(d2.input.disabled).toBe(false);
+      expect(d2.checkDeliveryBtn.hidden).toBe(true);
+      expect(d2.lines.at(-1)?.textContent).toBe('Late success via UI client');
+      expect(messageActorCalls).toBe(1);
+
+      // If recovery fails during boot, the drawer fails closed and never enables Send.
+      const dFail = await makeAppTabHarness({
+        appId: 'app-1',
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        recoverResponder: async () => ({ ok: false, error: 'startup-failed', phase: 'startup' }),
+      });
+      await dFail.api.checkChatVaultStatus();
+      expect(dFail.input.disabled).toBe(true);
+      expect(dFail.sendBtn.disabled).toBe(true);
+      expect(dFail.checkBox.hidden).toBe(false);
     }
   });
 

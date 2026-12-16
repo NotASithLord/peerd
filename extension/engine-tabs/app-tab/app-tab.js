@@ -218,6 +218,7 @@ const chat = {
   pendingSend: /** @type {PendingChatSend | null} */ (null),
   deliveryUnconfirmed: false,
   unconfirmedOp: /** @type {{ operationId: string, prompt: string } | null} */ (null),
+  pendingRecovered: false,
   checkingDelivery: false,
   deliveryCheckSeq: 0,
   appName: '',
@@ -443,6 +444,48 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
       || (chat.pendingSend !== null && chat.pendingSend.epoch !== epoch)) {
     discardTranscript();
   }
+  if (!chat.pendingRecovered && !chat.pendingSend && !chat.deliveryUnconfirmed) {
+    /** @type {any} */
+    let recoveryReply;
+    try {
+      recoveryReply = await uiRuntime.send({
+        type: 'app/actor-chat',
+        appId,
+        checkOnly: true,
+        recoverPending: true,
+      });
+    } catch {
+      if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+      chat.mode = 'failed';
+      renderChat();
+      focusChatControl();
+      return { ok: false, mode: 'failed', vault: v };
+    }
+    if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+    if (recoveryReply?.error === 'vault-locked') {
+      discardTranscript();
+      chat.mode = 'locked';
+      chat.epoch = null;
+      renderChat();
+      focusChatControl();
+      return { ok: true, mode: 'locked', vault: v };
+    }
+    if ((recoveryReply?.ok === true && recoveryReply?.status === 'idle' && !recoveryReply?.operationId)
+        || recoveryReply?.error === 'app_actor_chat_owner_missing') {
+      chat.pendingRecovered = true;
+    } else if (typeof recoveryReply?.operationId === 'string'
+        && recoveryReply.operationId.length > 0
+        && (recoveryReply?.status === 'pending' || recoveryReply?.status === 'unknown')) {
+      chat.pendingRecovered = true;
+      chat.deliveryUnconfirmed = true;
+      chat.unconfirmedOp = { operationId: recoveryReply.operationId, prompt: '' };
+    } else {
+      chat.mode = 'failed';
+      renderChat();
+      focusChatControl();
+      return { ok: false, mode: 'failed', vault: v };
+    }
+  }
   chat.mode = 'unlocked';
   chat.epoch = epoch;
   let finishedAgentPrompt = false;
@@ -638,14 +681,17 @@ const checkActorChatDelivery = async () => {
         && reply?.operationId === op.operationId) {
       chat.deliveryUnconfirmed = false;
       chat.unconfirmedOp = null;
-      if (!chat.draft) chat.draft = op.prompt;
+      const restoredDraft = Boolean(op.prompt && !chat.draft);
+      if (restoredDraft) chat.draft = op.prompt;
       const mapped = mapError(reply?.error);
       const fixed = ['provider-key-missing', 'unknown-provider', 'actor-recovery-pending', 'provider-usage-limit', 'provider-http-401', 'provider-http-429', 'provider-http-529', 'insufficient_quota'].some((code) => mapError(code) === mapped);
       chat.entries.push({
         role: 'status',
         text: fixed
           ? mapped.replace(/\p{Dash_Punctuation}/gu, '-')
-          : 'The earlier message did not go through. Your draft was restored.',
+          : restoredDraft
+            ? 'The earlier message did not go through. Your draft was restored.'
+            : 'The earlier message did not go through. You can send a new message.',
       });
     } else if (reply?.status === 'pending') {
       chat.entries.push({
@@ -665,7 +711,7 @@ const checkActorChatDelivery = async () => {
     } else {
       chat.entries.push({
         role: 'status',
-        text: 'Peerd could not confirm whether that message went through. Check the app for changes, or reload this tab before sending another message.',
+        text: 'Peerd could not confirm whether that message went through. Check the app for changes. Sending stays paused until a final result arrives.',
       });
     }
   } catch {
