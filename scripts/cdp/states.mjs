@@ -2725,6 +2725,10 @@ export const STATES = [
         const identityTextReady = await waitFor(pinIdentityText, { budgetMs: 5000, pollMs: 50 });
         if (!identityTextReady) throw new Error('identity conflict text did not settle');
         await rec.visualPage('options-transfer-conflict', page, { beforeShot: async (_page, theme) => {
+          const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
+          const expectedDebugLabels = baseRender
+            ? ['Export debug bundle', 'Export OTel trace']
+            : ['Export debug bundle', 'Export trace'];
           await pinIdentityText();
           // why: the disabled export pair can lose its paint in headless light
           // captures. Record the actual DOM/style boundary without replacing
@@ -2741,7 +2745,7 @@ export const STATES = [
                   'overflow', 'position', 'zIndex'].map((key) => [key, style[key]])) };
             };
             const buttons = [...document.querySelectorAll('button')].filter((button) =>
-              ['Export debug bundle', 'Export trace'].includes(button.textContent.trim()));
+              ${JSON.stringify(expectedDebugLabels)}.includes(button.textContent.trim()));
             return { theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
               visibility: document.visibilityState, viewport: { width: innerWidth, height: innerHeight },
               buttons: buttons.map((button) => ({ ...describe(button),
@@ -9182,6 +9186,10 @@ export const STATES = [
     name: 'options-voice-confirm', kind: 'visual', phase: 'post-unlock',
     responder: null,
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
+      const upgradeLabel = baseRender ? 'Upgrade to on-device (Moonshine)' : 'Upgrade to on-device';
+      const firstFocusable = baseRender ? '.voice-section .peerd-modal a' : '.voice-section .peerd-modal summary';
+      const ocrDisabledLabel = baseRender ? 'OCR not available in this build yet' : 'Not available yet';
       const before = await rpc(ctx.page, { type: 'state/get' });
       const auditBefore = await rpc(ctx.page, { type: 'audit/list', limit: 800 });
       if (!before?.ok || !before.state?.settings || !auditBefore?.ok || !Array.isArray(auditBefore.entries)) throw new Error('Voice baseline read refused');
@@ -9193,32 +9201,32 @@ export const STATES = [
       page.on((method, params) => { if (method === 'Network.requestWillBeSent' && params.request.url.startsWith('https://')) requests.push(params.request.url); });
       try {
         await page.send('Network.enable');
-        if (!await waitFor(() => evalIn(page, `[...document.querySelectorAll('.voice-section button')].some((button) => button.textContent === 'Upgrade to on-device (Moonshine)' && !button.disabled)`))) throw new Error('real Voice upgrade trigger is missing');
-        await evalIn(page, `(() => { 'use strict'; const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === 'Upgrade to on-device (Moonshine)'); trigger.focus(); trigger.click(); })()`);
+        if (!await waitFor(() => evalIn(page, `[...document.querySelectorAll('.voice-section button')].some((button) => button.textContent === ${JSON.stringify(upgradeLabel)} && !button.disabled)`))) throw new Error('real Voice upgrade trigger is missing');
+        await evalIn(page, `(() => { 'use strict'; const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === ${JSON.stringify(upgradeLabel)}); trigger.focus(); trigger.click(); })()`);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('real Voice confirmation did not open');
         const dialog = await evalIn(page, `(() => { 'use strict'; const dialog = document.querySelector('.voice-section .peerd-modal');
           return { role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'), title: dialog.getAttribute('aria-labelledby'),
             cancelFocused: document.activeElement === dialog.querySelector('button.secondary'), text: dialog.textContent }; })()`);
         rec.check('Voice states download facts before any approval', dialog.text.includes('250 MB') && dialog.text.includes('Download & enable'));
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Voice dialog focus and name', dialog);
+        if (baseRender) rec.observe('base Voice dialog focus and name', dialog);
         else rec.check('Voice opens a named modal with Cancel focused', dialog.role === 'dialog' && dialog.modal === 'true'
           && dialog.title === 'voice-confirm-title' && dialog.cancelFocused, JSON.stringify(dialog));
         await checkAccessibleNames(page, rec, 'Voice exposes its named download dialog', [['.voice-section .peerd-modal', 'Download on-device voice model?', 'dialog']]);
         await rec.visualPage('options-voice-confirm', page);
-        await evalIn(page, `document.querySelector('.voice-section .peerd-modal a').focus()`);
+        await evalIn(page, `document.querySelector(${JSON.stringify(firstFocusable)}).focus()`);
         await pressNativeKey(page, 'Tab', true);
         const reverse = await evalIn(page, `document.activeElement?.textContent === 'Download & enable'`);
         await pressNativeKey(page, 'Tab');
-        const forward = await evalIn(page, `document.activeElement === document.querySelector('.voice-section .peerd-modal a')`);
+        const forward = await evalIn(page, `document.activeElement === document.querySelector(${JSON.stringify(firstFocusable)})`);
         await pressNativeKey(page, 'Escape');
         const escaped = await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`), { budgetMs: 1_000, pollMs: 40 });
-        const returned = await evalIn(page, `document.activeElement?.textContent === 'Upgrade to on-device (Moonshine)'`);
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
+        const returned = await evalIn(page, `document.activeElement?.textContent === ${JSON.stringify(upgradeLabel)}`);
+        if (baseRender) rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
         else rec.check('native Tab wraps and Escape returns focus to the Voice trigger', reverse && forward && escaped && returned);
         if (!escaped) await evalIn(page, `document.querySelector('.voice-section .peerd-modal button.secondary').click()`);
         if (!await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('Voice Cancel did not close');
         rec.check('the real OCR trigger stays disabled while integrity is unpinned', await evalIn(page,
-          `[...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === 'OCR not available in this build yet')`));
+          `[...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === ${JSON.stringify(ocrDisabledLabel)})`));
         const after = await rpc(page, { type: 'state/get' });
         const auditAfter = await rpc(page, { type: 'audit/list', limit: 800 });
         if (!after?.ok || !after.state?.settings || !auditAfter?.ok || !Array.isArray(auditAfter.entries)) throw new Error('Voice settled read refused');
@@ -9284,6 +9292,7 @@ export const STATES = [
     name: 'options-dweb', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true } });
       const page = await openWidePage(ctx, 'options/options.html#!/dweb');
       try {
@@ -9298,7 +9307,8 @@ export const STATES = [
           }));
           return { rows, headings: document.querySelectorAll('.options-page h3').length };
         })()`);
-        rec.check('the network and agent settings both read as rows without repeated ON/OFF pills',
+        if (baseRender) rec.observe('merge-base dweb rows', shape?.rows);
+        else rec.check('the network and agent settings both read as rows without repeated ON/OFF pills',
           shape?.rows?.length === 2
             && shape.rows[0].label === 'Participate in the dweb'
             && shape.rows[1].label === 'dweb agent'
@@ -9325,6 +9335,7 @@ export const STATES = [
     name: 'options-memory', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       const page = await openWidePage(ctx, 'options/options.html#!/memory');
       try {
         await waitFor(() => evalIn(page, `document.querySelectorAll('.set-row').length >= 1`),
@@ -9340,7 +9351,8 @@ export const STATES = [
             headings: document.querySelectorAll('.memory-pane h3').length,
           };
         })()`);
-        rec.check('auto-memory reads as a row that states where you stand without a repeated ON/OFF pill',
+        if (baseRender) rec.observe('merge-base auto-memory row', row);
+        else rec.check('auto-memory reads as a row that states where you stand without a repeated ON/OFF pill',
           row?.label === 'Auto-memory'
             && row?.pill === ''
             && row?.checked === 'true'
