@@ -29,6 +29,7 @@ import { wordmark } from '/shared/peerd-logo.js';
 import {
   availableView, browserMode, contentFocusStep, hashForRoute, homeView, manageIdFromRoute, networkChoicePage,
   pageRegionLabel, pageTitle, postSetupRoute, restoreView, routeFromHash, setupGateVisible,
+  sidePanelOpenForWindow,
 } from './home-model.js';
 import { NetworkSection } from './network-section.js';
 import { ContactsSection } from './contacts-section.js';
@@ -39,6 +40,7 @@ import { ChatView } from '../sidepanel/components/chat-view.js';
 import { ConfirmModal, NoticeBar, StateRuntimeFailure } from '../sidepanel/components/app.js';
 import { ActorIsolationBanner } from '../sidepanel/components/actor-isolation-banner.js';
 import { VaultGate } from '../sidepanel/components/vault-gate-lazy.js';
+import { ModalDialog } from '/shared/ui/dialog.js';
 import { peerNotifications } from '/shared/peer-notifications.js';
 import {
   INITIAL_PRESENCE, clearReply, firstTabHintVisible, firstTabOfferVisible, nextPresence,
@@ -394,10 +396,18 @@ const handlePortMessage = (msg) => {
     return true;
   }
   // Surface presence (not chat state, so it bypasses the reducer): when a side
-  // panel opens, hand Chat + Chats to it and drop to a tool view; when it closes,
-  // take chat back to where we were.
+  // panel opens in THIS window, hand Chat + Chats to it and drop to a tool view;
+  // when it closes, take chat back to where we were.
   if (msg.type === 'surfaces') {
-    applySidePanelOpen(!!msg.sidePanelOpen);
+    lastSurfaceMsg = {
+      sidePanelOpen: !!msg.sidePanelOpen,
+      sidePanelWindowIds: Array.isArray(msg.sidePanelWindowIds)
+        ? msg.sidePanelWindowIds.filter((/** @type {unknown} */ id) => typeof id === 'number' && Number.isInteger(id) && id >= 0)
+        : null,
+    };
+    applySidePanelOpen(sidePanelOpenForWindow(lastSurfaceMsg, homeTab?.windowId, {
+      hasWindowLookup: typeof browser.tabs?.getCurrent === 'function',
+    }));
     refreshPresence();
     return true;
   }
@@ -558,11 +568,22 @@ const uiActions = { loadActor, confirmAnswer, dismissNotice, requestDebugger, op
 // unpinned it, and the first-tab hint shows only in a pinned tab.
 /** @type {import('webextension-polyfill').Tabs.Tab | null} */
 let homeTab = null;
+/** @type {{ sidePanelOpen: boolean, sidePanelWindowIds: number[] | null } | null} */
+let lastSurfaceMsg = null;
+const syncHomeSurfaceWindow = () => {
+  if (!lastSurfaceMsg) return;
+  applySidePanelOpen(sidePanelOpenForWindow(lastSurfaceMsg, homeTab?.windowId, {
+    hasWindowLookup: typeof browser.tabs?.getCurrent === 'function',
+  }));
+  refreshPresence();
+};
 const readHomeTab = () => {
   try {
     browser.tabs?.getCurrent?.()?.then?.((t) => {
       const pinnedChanged = !!t?.pinned !== !!homeTab?.pinned;
+      const windowChanged = t?.windowId !== homeTab?.windowId;
       homeTab = t ?? null;
+      if (windowChanged) syncHomeSurfaceWindow();
       if (!pinnedChanged) return;
       // The view picked when the panel took the chat depends on the pin.
       if (sidePanelOpen && stashedChatView) activeView = besidePanel();
@@ -571,13 +592,21 @@ const readHomeTab = () => {
   } catch { /* no tabs API in this context */ }
 };
 readHomeTab();
+try {
+  browser.tabs?.onAttached?.addListener?.((tabId, attachInfo) => {
+    if (homeTab && tabId === homeTab.id && typeof attachInfo?.newWindowId === 'number') {
+      homeTab = { ...homeTab, windowId: attachInfo.newWindowId };
+      syncHomeSurfaceWindow();
+    }
+  });
+} catch { /* no tabs API in this context */ }
 
-// "Pop the chat to the side" — open the window-global side panel so the chat
+// "Pop the chat to the side" - open the window-global side panel so the chat
 // follows across tabs (DESIGN-12). sidePanel.open() needs a user gesture, so
 // this MUST run synchronously inside the click handler (no await before it).
 const popToSide = () => {
   try {
-    if (homeTab?.windowId == null) return; // id not resolved yet — no-op beats a reject
+    if (homeTab?.windowId == null) return; // id not resolved yet - no-op beats a reject
     const p = sidePanelApi()?.open?.({ windowId: homeTab.windowId });
     if (p?.catch) p.catch((/** @type {unknown} */ e) => console.warn('[home] sidePanel.open failed', e));
   } catch (e) { console.warn('[home] sidePanel.open threw', e); }
@@ -587,7 +616,10 @@ const popToSide = () => {
 // why stash 'chat' here: the user asked for the chat, so the close must land on
 // Chat even after they navigated meanwhile (setView cleared the stash) or when
 // the panel opened while home was already on a tool view (nothing was stashed).
-const bringChatHome = () => { stashedChatView = 'chat'; settleUiEffect(send({ type: 'sidepanel/close' })); };
+const closeLocalPanelMessage = () => (typeof homeTab?.windowId === 'number' && Number.isInteger(homeTab.windowId) && homeTab.windowId >= 0
+  ? { type: 'sidepanel/close', windowId: homeTab.windowId }
+  : { type: 'sidepanel/close' });
+const bringChatHome = () => { stashedChatView = 'chat'; settleUiEffect(send(closeLocalPanelMessage())); };
 
 // Actor Space spans every session, but its room action still lands on one
 // concrete chat. When home owns chat, navigate there; when the side panel owns
@@ -613,7 +645,7 @@ let homeWasHidden = (typeof document !== 'undefined' && document.hidden);
 const onVisibility = () => {
   const hidden = document.hidden;
   if (homeWasHidden && !hidden) {
-    if (!inBrowser && sidePanelOpen && panelOpenedByCard) settleUiEffect(send({ type: 'sidepanel/close' }));
+    if (!inBrowser && sidePanelOpen && panelOpenedByCard) settleUiEffect(send(closeLocalPanelMessage()));
     panelOpenedByCard = false;
     readHomeTab();
     markLooked();
@@ -1248,9 +1280,8 @@ const HomeApp = {
       !vaultLocked && currentState.pendingConfirm
         ? m(ConfirmModal, { prompt: currentState.pendingConfirm, uiActions })
         : null,
-      vaultLocked && homeUnlockPromptScope ? m('.vault-prompt-backdrop', {
-        role: 'dialog',
-        'aria-modal': 'true',
+      vaultLocked && homeUnlockPromptScope ? m(ModalDialog, {
+        class: 'vault-prompt-backdrop',
         'aria-label': homeUnlockPromptScope === 'share'
           ? (currentState.vault?.initialized ? 'Unlock to share' : 'Set up your vault')
           : homeUnlockPromptScope === 'remove'
@@ -1260,6 +1291,8 @@ const HomeApp = {
               : homeUnlockPromptScope === 'import'
                 ? (currentState.vault?.initialized ? 'Unlock to import' : 'Set up your vault')
                 : (currentState.vault?.initialized ? 'Unlock your agent' : 'Set up your agent'),
+        onclose: () => { homeUnlockPromptScope = null; },
+        fallbackFocus: focusActiveContent,
       }, m('.vault-prompt-card', [
         m(VaultGate, {
           state: currentState,

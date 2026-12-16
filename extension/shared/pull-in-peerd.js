@@ -36,10 +36,18 @@ const sidePanelApi = () =>
 // why: cache the stable tab ID before the click to preserve user activation.
 /** @type {number | null} */
 let cachedTabId = null;
+/** @type {number | null} */
+let cachedWindowId = null;
 const resolveTabId = () => {
   try {
     const p = browser.tabs?.getCurrent?.();
-    if (p?.then) p.then((t) => { cachedTabId = t?.id ?? null; }).catch(() => {});
+    if (p?.then) {
+      p.then((t) => {
+        cachedTabId = t?.id ?? null;
+        cachedWindowId = typeof t?.windowId === 'number' && Number.isInteger(t.windowId) && t.windowId >= 0
+          ? t.windowId : null;
+      }).catch(() => {});
+    }
   } catch { /* no tabs API in this context */ }
 };
 
@@ -70,12 +78,15 @@ export const openPanel = () => {
   } catch (e) { console.warn('[pull-in-peerd] open threw', e); }
 };
 
-// Close: on Chrome, ask the SW, which closes the panel in every window (the
-// same path home's "bring it here" uses). Firefox closes the sidebar directly.
+// Close: on Chrome, ask the SW to close the panel in this tab's window only.
+// Firefox closes the sidebar directly.
 const closePanel = () => {
   try {
     if (sidePanelApi()?.open) {
-      browser.runtime.sendMessage({ type: 'sidepanel/close' })
+      browser.runtime.sendMessage({
+        type: 'sidepanel/close',
+        ...(typeof cachedWindowId === 'number' ? { windowId: cachedWindowId } : {}),
+      })
         .catch((e) => console.warn('[pull-in-peerd] sidepanel/close failed', e));
       return;
     }
@@ -374,6 +385,7 @@ const showHint = () => {
 // its own X while we were looking elsewhere). Best-effort: if the SW is asleep
 // we keep the last known (optimistic) state.
 const syncPanelState = () => {
+  resolveTabId();
   try {
     browser.runtime.sendMessage({ type: 'surfaces/get' })
       .then((raw) => {
@@ -400,11 +412,28 @@ const listenForSurfaceChanges = () => {
   if (surfaceListenerAttached) return;
   try {
     browser.runtime.onMessage.addListener((/** @type {unknown} */ raw) => {
-      const msg = /** @type {{ type?: unknown, sidePanelOpen?: unknown } | null} */ (raw);
-      if (msg?.type === 'surfaces/changed' && typeof msg.sidePanelOpen === 'boolean') {
-        setPanelOpen(msg.sidePanelOpen);
+      const msg = /** @type {{ type?: unknown, sidePanelOpen?: unknown, sidePanelWindowIds?: unknown } | null} */ (raw);
+      if (msg?.type === 'surfaces/changed') {
+        if (Array.isArray(msg.sidePanelWindowIds)) {
+          if (typeof cachedWindowId === 'number') {
+            setPanelOpen(msg.sidePanelWindowIds.includes(cachedWindowId));
+          } else if (typeof browser.tabs?.getCurrent === 'function') {
+            syncPanelState();
+          } else if (typeof msg.sidePanelOpen === 'boolean') {
+            setPanelOpen(msg.sidePanelOpen);
+          }
+        } else if (typeof msg.sidePanelOpen === 'boolean') {
+          setPanelOpen(msg.sidePanelOpen);
+        }
       }
       return false;   // not ours to answer — let other listeners run
+    });
+    browser.tabs?.onAttached?.addListener((tabId, attachInfo) => {
+      if (cachedTabId !== null && tabId === cachedTabId
+          && typeof attachInfo?.newWindowId === 'number') {
+        cachedWindowId = attachInfo.newWindowId;
+        syncPanelState();
+      }
     });
     surfaceListenerAttached = true;
   } catch { /* no runtime.onMessage in this context */ }

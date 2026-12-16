@@ -20,7 +20,7 @@ export const makeSessionRoutes = (deps) => {
 
   const recoveryReadyForUserTurn = async () => {
     if (await actorRecoveryReady()) return true;
-    postChatNote('Actor recovery is still being recorded. Wait a moment, then send again.');
+    postChatNote('Peerd is still finishing startup. Wait a moment, then send again.');
     return false;
   };
   const awaitWithSignal = (/** @type {Promise<any>} */ operation,

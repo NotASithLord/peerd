@@ -1122,4 +1122,51 @@ describe('locked-vault UX and non-extractable IDB signing key (in-browser)', () 
     expect(lockedEarly.streaming).toBe(false);
     expect(lockedEarly.lastError).toBe(null);
   });
+
+  it('B24: Assistant unlock prompt uses native modal dialog, closes on Escape, and restores caller focus', async () => {
+    const state = /** @type {any} */ ({
+      hydrated: true,
+      vault: { initialized: true, locked: true, prfEnrolled: false, webauthnAvailable: false },
+      session: {
+        sessionId: null, provider: null, model: null,
+        permission: { mode: 'act', confirmActions: false },
+        messages: [],
+        customSystemPrompt: null,
+      },
+      providers: { current: 'anthropic', hasKey: false, model: '' },
+      composer: { provider: '', model: '', canSend: false, reason: 'vault-locked' },
+      settings: { voiceOnboardingDismissed: true, voiceEnabled: false },
+      capabilities: {}, goalRuns: {}, streaming: false,
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, {
+        view: () => m(ChatView, { state, send: async () => ({ ok: true }), voiceManager: null, uiActions: {} }),
+      });
+      await settle();
+      const textarea = /** @type {HTMLTextAreaElement | null} */ (root.querySelector('.input-bar textarea'));
+      if (!textarea) throw new Error('composer textarea missing');
+      textarea.value = 'Draft before unlock';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      m.redraw.sync?.();
+      textarea.focus();
+      /** @type {HTMLFormElement} */ (root.querySelector('form.input-bar')).requestSubmit();
+      await settle();
+
+      const dialog = root.querySelector('.vault-prompt-backdrop');
+      expect(dialog?.tagName).toBe('DIALOG');
+      expect(dialog?.matches(':modal')).toBe(true);
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+
+      // Escape dismisses the modal and returns focus to the caller (composer).
+      dialog?.dispatchEvent(new Event('cancel', { cancelable: true }));
+      await settle();
+      expect(root.querySelector('.vault-prompt-backdrop')).toBe(null);
+      expect(document.activeElement).toBe(textarea);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+    }
+  });
 });

@@ -39,6 +39,7 @@ import {
 import { CommandPalette, visibleCandidates, PALETTE_OPTION_ID } from './command-palette.js';
 import { CostChip } from './cost-meter.js';
 import { settleUiEffect } from '/shared/ui-effects.js';
+import { openOptions } from '/shared/open-options.js';
 import {
   composerForState, composerUnavailableCopy, composerWarningCopy,
 } from '../provider-readiness.js';
@@ -68,6 +69,7 @@ import {
  * @property {StagedAttachment[]} attachments
  * @property {string|null} attachError
  * @property {string|null} sendError
+ * @property {{ kind: 'switch-session' | 'new-session' | 'open-providers', sessionId?: string | null, label: string } | null} sendErrorAction
  * @property {UnconfirmedSend|null} unconfirmedSend
  * @property {string|null} [adoptedOperationId]  the pending record whose text filled the composer
  * @property {HTMLInputElement|null} fileInputEl
@@ -309,6 +311,75 @@ export const selectActiveComposerDraft = (ui, unlockedKnown) => {
   return { source: /** @type {const} */ ('session'), raw: session, text: session.trim() };
 };
 
+/**
+ * Describe a confirmed pre-dispatch refusal without recommending blind retry
+ * when the service marked the failure non-retryable.
+ * @param {any} reply
+ * @param {{ goal: boolean, sid: string | null | undefined }} ctx
+ * @returns {{ message: string, action: InputBarState['sendErrorAction'], knownCode?: boolean }}
+ */
+const describeKnownSendRefusal = (reply, { goal, sid }) => {
+  const code = typeof reply?.code === 'string' ? reply.code
+    : (typeof reply?.error === 'string' ? reply.error : '');
+  if (code === 'agent-send-session-mismatch') {
+    return {
+      message: 'Another window switched to a different chat. Your draft is saved for this chat.',
+      action: typeof sid === 'string' && sid
+        ? { kind: 'switch-session', sessionId: sid, label: 'Return to this chat' }
+        : { kind: 'new-session', label: 'Start a new chat' },
+      knownCode: true,
+    };
+  }
+  if (code === 'agent-send-stopped-before-dispatch') {
+    return { message: 'Sending was stopped before the message went out. Your draft was restored.', action: null, knownCode: true };
+  }
+  if (code === 'provider-key-missing') {
+    return {
+      message: 'Add a provider API key in Settings before sending. Your draft was restored.',
+      action: { kind: 'open-providers', label: 'Open Settings' },
+      knownCode: true,
+    };
+  }
+  if (code === 'unknown-provider') {
+    return {
+      message: 'The selected provider is unavailable. Choose another provider in Settings before sending. Your draft was restored.',
+      action: { kind: 'open-providers', label: 'Open Settings' },
+      knownCode: true,
+    };
+  }
+  if (code === 'vault-locked' || code === 'locked') {
+    return { message: 'Peerd is locked. Unlock it before sending. Your draft was restored.', action: null, knownCode: true };
+  }
+  if (code === 'actor-recovery-pending') {
+    return { message: 'Peerd is still finishing startup. Wait a moment before sending. Your draft was restored.', action: null, knownCode: true };
+  }
+  if (code === 'goal-mode-unavailable') {
+    return { message: 'Goal mode is unavailable right now. Turn off Goal mode to send a regular message.', action: null, knownCode: true };
+  }
+  if (reply?.retryable === false) {
+    return {
+      message: goal
+        ? 'The goal could not start right now. Your draft was restored.'
+        : 'The message could not be sent right now. Your draft was restored.',
+      action: null,
+      knownCode: true,
+    };
+  }
+  return {
+    message: goal
+      ? 'The agent service was unavailable. Your goal is still here; try again.'
+      : 'The message was not sent. Your draft was restored; try again.',
+    action: null,
+  };
+};
+
+/** @param {unknown} error @param {boolean} [knownCode] */
+const attachRefusalCopy = (error, knownCode = false) => {
+  if (knownCode || typeof error !== 'string' || !error.trim()) return null;
+  if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(error.trim())) return null;
+  return error;
+};
+
 export const InputBar = {
   /** @param {InputBarVnode} vnode */
   oninit(vnode) {
@@ -346,6 +417,7 @@ export const InputBar = {
     vnode.state.sendError = vnode.state.unconfirmedSend
       ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
       : null;
+    vnode.state.sendErrorAction = null;
     vnode.state.fileInputEl = null;
     vnode.state.lastAdoptDraftNonce = vnode.attrs.adoptDraft?.nonce ?? 0;
   },
@@ -398,6 +470,7 @@ export const InputBar = {
       ui.sendError = ui.unconfirmedSend
         ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
         : null;
+      ui.sendErrorAction = null;
       closePalette(ui);
     } else if (unlockedKnown && sid !== ui._sid) {
       const freshChatPending = ui._sid == null ? ui.unconfirmedSend : null;
@@ -417,6 +490,7 @@ export const InputBar = {
       ui.sendError = ui.unconfirmedSend
         ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
         : null;
+      ui.sendErrorAction = null;
       ui._sid = sid;
       closePalette(ui);
     }
@@ -529,22 +603,28 @@ export const InputBar = {
           // Disarm only on a clean launch. A refused pre-dispatch request is
           // safe to retry; an unknown result is not, because the goal may
           // already be running even though the reply was lost.
-          if (reply?.ok) onGoalSent?.();
-          else {
+          if (reply?.ok) {
+            ui.sendError = null;
+            ui.sendErrorAction = null;
+            onGoalSent?.();
+          } else {
             const unresolved = reply?.outcomeKnown === false ? pending : null;
+            const refusal = unresolved ? null : describeKnownSendRefusal(reply, { goal: true, sid });
+            const errMsg = unresolved
+              ? 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.'
+              : refusal?.message ?? 'The goal could not start right now. Your draft was restored.';
             if (fromStaged) {
               ui.stagedLockedDraft = text;
               ui.showingStagedLockedDraft = true;
               saveStagedLockedDraft(text);
-              ui.sendError = reply?.outcomeKnown === false
-                ? 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.'
-                : 'The agent service was unavailable. Your goal is still here; try again.';
+              ui.sendError = errMsg;
+              ui.sendErrorAction = refusal?.action ?? null;
               if (unresolved) ui.unconfirmedSend = unresolved;
             } else if (ui._sid === sid) {
               ui.value = text;
-              ui.sendError = reply?.outcomeKnown === false
-                ? 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.'
-                : 'The agent service was unavailable. Your goal is still here; try again.';
+              saveDraft(sid, text);
+              ui.sendError = errMsg;
+              ui.sendErrorAction = refusal?.action ?? null;
               if (unresolved) ui.unconfirmedSend = unresolved;
             } else {
               saveDraft(sid, text);
@@ -603,45 +683,48 @@ export const InputBar = {
           pending,
           currentSessionId: () => ui._sid,
         });
-        if (reply?.ok) return;
-        // why guard on sid: the user may have switched chats during the await.
-        // Restoring into the shared `ui` would dump THIS send's text / files /
-        // error into whatever chat is now in view. Same chat → restore inline
-        // for an immediate retry (files included). Switched away → put the text
-        // back on the ORIGINAL chat's draft (attachment bytes can't ride a
-        // draft, so they drop — re-staging is the cost of a failed send + a
-        // switch).
+        if (reply?.ok) {
+          ui.sendError = null;
+          ui.sendErrorAction = null;
+          return;
+        }
+        const unknownOutcome = reply?.outcomeKnown === false;
+        const refusal = unknownOutcome ? null : describeKnownSendRefusal(reply, { goal: false, sid });
+        const errMsg = unknownOutcome
+          ? 'Peerd could not confirm whether the message started. Check this chat before sending the restored draft again.'
+          : refusal?.message ?? 'The message was not sent. Your draft was restored; try again.';
         if (fromStaged) {
           ui.stagedLockedDraft = text;
           ui.showingStagedLockedDraft = true;
           saveStagedLockedDraft(text);
           if (attachments) ui.attachments = attachments;
-          if (attachments && reply?.error) ui.attachError = reply.outcomeKnown === false
-            ? 'Peerd could not confirm the attachment send.' : reply.error;
-          ui.sendError = reply?.outcomeKnown === false
-            ? 'Peerd could not confirm whether the message started. Check this chat before sending the restored draft again.'
-            : 'The message was not sent. Your draft was restored; try again.';
-          if (reply?.outcomeKnown === false) {
+          if (attachments) ui.attachError = unknownOutcome
+            ? 'Peerd could not confirm the attachment send.'
+            : attachRefusalCopy(reply?.error, refusal?.knownCode);
+          ui.sendError = errMsg;
+          ui.sendErrorAction = refusal?.action ?? null;
+          if (unknownOutcome) {
             ui.unconfirmedSend = pending;
             saveUnconfirmed(sid, ui.unconfirmedSend);
           }
         } else if (ui._sid === sid) {
           ui.value = text;
+          saveDraft(sid, text);
           if (attachments) ui.attachments = attachments;
           // Surface the SW's fail-closed refusal (e.g. an over-cap file)
           // where the chips are; turn-level errors render in the chat.
-          if (attachments && reply?.error) ui.attachError = reply.outcomeKnown === false
-            ? 'Peerd could not confirm the attachment send.' : reply.error;
-          ui.sendError = reply?.outcomeKnown === false
-            ? 'Peerd could not confirm whether the message started. Check this chat before sending the restored draft again.'
-            : 'The message was not sent. Your draft was restored; try again.';
-          if (reply?.outcomeKnown === false) {
+          if (attachments) ui.attachError = unknownOutcome
+            ? 'Peerd could not confirm the attachment send.'
+            : attachRefusalCopy(reply?.error, refusal?.knownCode);
+          ui.sendError = errMsg;
+          ui.sendErrorAction = refusal?.action ?? null;
+          if (unknownOutcome) {
             ui.unconfirmedSend = pending;
             saveUnconfirmed(sid, ui.unconfirmedSend);
           }
         } else {
           saveDraft(sid, text);
-          if (reply?.outcomeKnown === false) {
+          if (unknownOutcome) {
             saveUnconfirmed(sid, pending);
           }
         }
@@ -914,7 +997,44 @@ export const InputBar = {
         id: 'composer-readiness-note',
         role: unavailableCopy || ui.sendError ? 'alert' : 'status',
         'aria-live': unavailableCopy || ui.sendError ? 'assertive' : 'polite',
-      }, ui.sendError ?? unavailableCopy ?? warningCopy) : null,
+      }, [
+        ui.sendError ?? unavailableCopy ?? warningCopy,
+        ui.sendError && ui.sendErrorAction ? ' ' : null,
+        ui.sendError && ui.sendErrorAction ? m('button.linklike', {
+          type: 'button',
+          disabled: ui.busy,
+          onclick: async () => {
+            const action = ui.sendErrorAction;
+            if (!action || ui.busy) return;
+            if (action.kind === 'open-providers') {
+              openOptions('providers');
+              return;
+            }
+            const msg = action.kind === 'switch-session' && action.sessionId
+              ? { type: 'session/switch', sessionId: action.sessionId }
+              : action.kind === 'new-session'
+                ? { type: 'session/reset' }
+                : null;
+            if (!msg) return;
+            ui.busy = true;
+            m.redraw();
+            try {
+              const effect = send(msg);
+              settleUiEffect(effect);
+              const reply = await effect;
+              if (reply?.ok && ui.sendErrorAction === action) {
+                ui.sendError = null;
+                ui.sendErrorAction = null;
+              }
+            } catch {
+              // Keep the notice and draft intact when the action fails.
+            } finally {
+              ui.busy = false;
+              m.redraw();
+            }
+          },
+        }, ui.sendErrorAction.label) : null,
+      ]) : null,
       m('.composer-wrap', [
         unlockedKnown && paletteOpen ? m(CommandPalette, {
           trigger: ui.trigger,
@@ -991,12 +1111,12 @@ export const InputBar = {
               if (ui.showingStagedLockedDraft) {
                 ui.stagedLockedDraft = nextValue;
                 saveStagedLockedDraft(nextValue);
-                if (!ui.unconfirmedSend) ui.sendError = null;
+                if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; }
                 ui.transcriptBaseline = nextValue;
                 return;
               }
               ui.value = nextValue;
-              if (!ui.unconfirmedSend) ui.sendError = null;
+              if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; }
               saveDraft(sid, ui.value);
               ui.transcriptBaseline = ui.value;
               refreshTrigger();

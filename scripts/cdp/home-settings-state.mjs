@@ -284,6 +284,7 @@ export const HOME_SETTINGS_STATES = [
       const draft = '# User memory\n\n- Keep this exact draft after unlock: café ✓';
       let page;
       let homePage;
+      let bareOptions;
       let joinTab;
       let lockedPromptAppId = null;
       let prior;
@@ -488,14 +489,38 @@ export const HOME_SETTINGS_STATES = [
           const backdrop = document.querySelector('.vault-prompt-backdrop');
           const heading = backdrop?.querySelector('h2')?.textContent?.trim() ?? '';
           const ariaLabel = backdrop?.getAttribute('aria-label') ?? '';
-          return backdrop && heading ? { heading, ariaLabel } : null;
+          return backdrop && heading ? {
+            heading, ariaLabel, tagName: backdrop.tagName, modal: backdrop.matches(':modal'),
+          } : null;
         })()`), { budgetMs: 10_000, pollMs: 100 });
-        rec.check('removing a shared app while locked shows "Unlock to remove" for heading and dialog name',
-          removePrompt?.heading === 'Unlock to remove' && removePrompt?.ariaLabel === 'Unlock to remove',
+        rec.check('removing a shared app while locked shows "Unlock to remove" in a native modal dialog',
+          removePrompt?.heading === 'Unlock to remove'
+          && removePrompt?.ariaLabel === 'Unlock to remove'
+          && removePrompt?.tagName === 'DIALOG'
+          && removePrompt?.modal === true,
           JSON.stringify(removePrompt));
         await rec.visualPage('locked-vault-library-remove-prompt', homePage);
         await evalIn(homePage, `document.querySelector('.vault-prompt-actions button')?.click()`);
         await waitFor(() => evalIn(homePage, `!document.querySelector('.vault-prompt-backdrop')`), { budgetMs: 5_000, pollMs: 50 });
+        // B23: bare Settings entry while locked shows public navigation without a vault gate,
+        // while an explicit private route still shows the vault gate in place.
+        bareOptions = await openWidePage(ctx, 'options/options.html');
+        const publicEntry = await waitFor(() => evalIn(bareOptions, `(() => {
+          const nav = !!document.querySelector('.options-nav');
+          const landing = !!document.querySelector('.options-public-landing');
+          const gate = !!document.querySelector('.vault-inline-section');
+          const importLink = !!document.querySelector('a[href="#!/transfer?target=file-import"]');
+          return nav && landing && !gate && importLink ? { nav, landing, gate, importLink } : null;
+        })()`), { budgetMs: 10_000, pollMs: 50 });
+        rec.check('bare Settings entry while locked shows public navigation without a vault gate',
+          !!publicEntry, JSON.stringify(publicEntry));
+        await rec.visualPage('settings-locked-public-entry', bareOptions);
+        await evalIn(bareOptions, `location.hash = '!/providers'`);
+        const explicitGate = await waitFor(() => evalIn(bareOptions, `!!document.querySelector('.vault-inline-section')`),
+          { budgetMs: 10_000, pollMs: 50 });
+        rec.check('explicit private Settings destination keeps the vault gate while locked', !!explicitGate);
+        try { await bareOptions.close(); } catch {}
+        bareOptions = null;
         // Joining a new room in an App tab while locked opens the in-place "Unlock to join" prompt.
         const joinOpened = await rpc(homePage, { type: 'apps/open', appId: lockedPromptAppId });
         rec.check('join prompt test app opens while locked',
@@ -548,11 +573,26 @@ export const HOME_SETTINGS_STATES = [
           })()`).catch(() => false), { budgetMs: 15_000, pollMs: 100 });
           const joinPrompt = await waitFor(() => evalIn(joinTab, `(() => {
             const backdrop = document.querySelector('.vault-prompt-backdrop');
-            const heading = backdrop?.querySelector('h2')?.textContent?.trim() ?? '';
-            return backdrop && heading ? { heading } : null;
+            const headingEl = backdrop?.querySelector('h2');
+            const primaryBtn = backdrop?.querySelector('button.primary');
+            const heading = headingEl?.textContent?.trim() ?? '';
+            if (!backdrop || !headingEl || !primaryBtn || !heading) return null;
+            const hStyle = getComputedStyle(headingEl);
+            const bStyle = getComputedStyle(primaryBtn);
+            return {
+              heading,
+              headingSize: hStyle.fontSize,
+              btnColor: bStyle.color,
+              btnBg: bStyle.backgroundColor,
+              dark: matchMedia('(prefers-color-scheme: dark)').matches,
+            };
           })()`).catch(() => null), { budgetMs: 15_000, pollMs: 100 });
-          rec.check('joining a new room while locked opens the in-place "Unlock to join" prompt',
-            joinPrompt?.heading === 'Unlock to join', JSON.stringify(joinPrompt));
+          const expectedColors = joinPrompt?.dark
+            ? joinPrompt.btnColor === 'rgb(23, 24, 36)' && joinPrompt.btnBg === 'rgb(247, 248, 252)'
+            : joinPrompt?.btnColor === 'rgb(255, 255, 255)' && joinPrompt?.btnBg === 'rgb(23, 24, 36)';
+          rec.check('joining a new room while locked opens "Unlock to join" with shared 28px heading and high-contrast action colors',
+            joinPrompt?.heading === 'Unlock to join' && joinPrompt?.headingSize === '28px' && expectedColors,
+            JSON.stringify(joinPrompt));
           await rec.visualPage('locked-vault-app-join-prompt', joinTab);
           try { await joinTab.send('Page.close'); } catch {}
           try { joinTab.close(); } catch {}
@@ -601,6 +641,7 @@ export const HOME_SETTINGS_STATES = [
         } finally {
           try { await joinTab?.send('Page.close'); } catch {}
           try { joinTab?.close(); } catch {}
+          try { await bareOptions?.close(); } catch {}
           try { await homePage?.close(); } catch {}
           try { await page?.close(); } catch {}
         }

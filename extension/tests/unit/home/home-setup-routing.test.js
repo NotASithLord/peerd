@@ -188,9 +188,9 @@ const makeKernelState = ({ settingsPatch = {}, onboardingComplete = false, vault
     composer: {
       provider: 'anthropic', model: 'claude-sonnet-4-6',
       keyless: false, credentialReady: false, localReady: false, canSend: false,
-      reason: 'missing-api-key', warning: null,
+      reason: vaultLocked ? 'vault-locked' : 'missing-api-key', warning: null,
     },
-    profile: { id: 'default', peerName: 'Peerd', onboardingComplete },
+    ...(vaultLocked ? {} : { profile: { id: 'default', peerName: 'Peerd', onboardingComplete } }),
     capabilities: {
       actorExecution: {
         status: 'available', host: 'offscreen-document-worker', reason: null, retryable: false,
@@ -453,5 +453,52 @@ describe('home.js: setup routing keeps public pages and Manage through setup', (
       expect(unlockedDisc).toBe(true);
       expect(/** @type {HTMLInputElement} */ (d.root.querySelector('#disc-rename-name')).value).toBe('Bobby');
     } finally { d.cleanup(); }
+  });
+
+  it('B24: Home unlock prompt is a native modal dialog that traps Tab, closes on Escape, and restores caller focus', async () => {
+    const lockedState = () => makeKernelState({
+      vaultLocked: true,
+      settingsPatch: { dwebChoiceMade: true, dwebEnabled: true },
+      onboardingComplete: true,
+    });
+    const h = await mountRealHome({
+      query: '?shell=browser',
+      hash: '#library',
+      state: lockedState(),
+      onMessage: (msg) => {
+        if (msg?.type === 'apps/list') return { ok: true, apps: [] };
+        if (msg?.type === 'apps/import-git') return { ok: false, error: 'vault-locked' };
+        return undefined;
+      },
+    });
+    try {
+      const libReady = await waitUntil(() => !!h.root.querySelector('.library-more'));
+      expect(libReady).toBe(true);
+      /** @type {HTMLButtonElement} */ (h.root.querySelector('.library-more')).click();
+      await waitUntil(() => [...h.root.querySelectorAll('.library-menu-item')].some((b) => b.textContent?.includes('Import from Git')));
+      /** @type {HTMLButtonElement} */ ([...h.root.querySelectorAll('.library-menu-item')].find((b) => b.textContent?.includes('Import from Git'))).click();
+      await waitUntil(() => !!h.root.querySelector('.library-git-import input'));
+      const urlInput = /** @type {HTMLInputElement} */ (h.root.querySelector('.library-git-import input'));
+      urlInput.value = 'https://github.com/example/demo-app';
+      urlInput.dispatchEvent(new Event('input'));
+      m.redraw.sync();
+      const importBtn = /** @type {HTMLButtonElement} */ ([...h.root.querySelectorAll('.library-git-import button')].find((b) => b.textContent === 'Import'));
+      importBtn.focus();
+      importBtn.click();
+
+      const promptOpened = await waitUntil(() => !!h.root.querySelector('.vault-prompt-backdrop'));
+      expect(promptOpened).toBe(true);
+      const dialog = h.root.querySelector('.vault-prompt-backdrop');
+      expect(dialog?.tagName).toBe('DIALOG');
+      expect(dialog?.matches(':modal')).toBe(true);
+      await waitUntil(() => !!dialog?.querySelector('#pass'));
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+
+      // Escape (cancel event on <dialog>) dismisses the prompt and restores focus to the caller.
+      dialog?.dispatchEvent(new Event('cancel', { cancelable: true }));
+      const closed = await waitUntil(() => !h.root.querySelector('.vault-prompt-backdrop'));
+      expect(closed).toBe(true);
+      expect(document.activeElement).toBe(importBtn);
+    } finally { h.cleanup(); }
   });
 });

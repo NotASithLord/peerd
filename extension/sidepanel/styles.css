@@ -3214,6 +3214,28 @@ button.tool-call-header:focus-visible { outline-offset: -2px; }
   padding: 20px;
   overflow-y: auto;
 }
+dialog.pd-dialog.vault-prompt-backdrop {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(440px, 92vw);
+  max-width: 440px;
+  max-height: 90dvh;
+  padding: 0;
+  display: block;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r3);
+  box-shadow: var(--sh-modal);
+  overflow-y: auto;
+}
+dialog.pd-dialog.vault-prompt-backdrop .vault-prompt-card {
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  max-width: none;
+  background: transparent;
+}
 .vault-prompt-card {
   width: 100%;
   max-width: 440px;

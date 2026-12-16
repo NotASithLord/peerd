@@ -124,6 +124,7 @@ const statePort = makeUiStatePort({
   onMessage: handlePortMessage,
   onDisconnect: resetAfterDisconnect,
   onStatusChange: () => m.redraw(),
+  onOpen: () => { void reportSidepanelSurface(); },
 });
 const reconcileState = () => statePort.reconcile(() => uiRuntime.send({ type: 'state/get' }));
 /** @param {any} _message @param {unknown} cause */
@@ -337,21 +338,25 @@ let activeTabRefreshGeneration = 0;
 /** @type {number|null} */
 let sidepanelWindowId = null;
 const resolveSidepanelWindowId = async () => {
-  if (Number.isInteger(sidepanelWindowId)) return sidepanelWindowId;
+  if (typeof sidepanelWindowId === 'number' && Number.isInteger(sidepanelWindowId) && sidepanelWindowId >= 0) return sidepanelWindowId;
   try {
     const current = await browser.windows?.getCurrent?.();
-    if (typeof current?.id === 'number' && Number.isInteger(current.id)) {
+    if (typeof current?.id === 'number' && Number.isInteger(current.id) && current.id >= 0) {
       sidepanelWindowId = current.id;
       return sidepanelWindowId;
     }
   } catch { /* fall through to the tab-scoped lookup */ }
   try {
     const current = (await browser.tabs.query({ active: true, currentWindow: true }))[0];
-    if (typeof current?.windowId === 'number' && Number.isInteger(current.windowId)) {
+    if (typeof current?.windowId === 'number' && Number.isInteger(current.windowId) && current.windowId >= 0) {
       sidepanelWindowId = current.windowId;
     }
   } catch { /* the caller keeps the fail-safe unknown state */ }
   return sidepanelWindowId;
+};
+const reportSidepanelSurface = async (visible = true) => {
+  const windowId = visible ? await resolveSidepanelWindowId() : sidepanelWindowId;
+  statePort.post({ type: 'sidepanel/surface', windowId, visible });
 };
 /**
  * @param {number|null} [preferredTabId]
@@ -424,11 +429,21 @@ const onTabUpdated = (tabId, info, tab) => {
 /** @param {number} windowId */
 const onWindowFocusChanged = (windowId) => refreshOptionsActive(null, windowId);
 
+const onClosePanel = async () => {
+  const windowId = await resolveSidepanelWindowId();
+  if (typeof windowId !== 'number' || !Number.isInteger(windowId) || windowId < 0) {
+    return { ok: true, closed: false };
+  }
+  return send({ type: 'sidepanel/close', windowId });
+};
+
 /** @param {string} view */
 const routeArgs = (view) => ({
   state: currentState, send, voiceManager, uiActions, view, optionsActive,
   activeTabStatus, stateFailed: statePort.failed, retryState: statePort.retry,
   firstTabPrompt: firstTab?.view(currentState) ?? null,
+  panelWindowId: sidepanelWindowId,
+  onClosePanel,
   getVaultSnapshot,
 });
 
@@ -462,6 +477,8 @@ export const startSidepanel = () => {
   if (document.documentElement.dataset.peerdBootStage === 'failed') return;
   started = true;
   statePort.start();
+  window.addEventListener('pageshow', () => { void reportSidepanelSurface(true); });
+  window.addEventListener('pagehide', () => { void reportSidepanelSurface(false); });
   document.addEventListener('keydown', onGlobalKeydown);
   if (browser.tabs?.onActivated) {
     browser.tabs.onActivated.addListener(onTabActivated);

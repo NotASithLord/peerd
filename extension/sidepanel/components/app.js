@@ -47,13 +47,15 @@ export const App = {
  *   stateFailed?: boolean, retryState?: () => void,
    *   activeTabStatus?: 'none'|'unknown'|'web'|'protected_private'|'protected_sensitive',
    *   firstTabPrompt?: unknown,
+   *   panelWindowId?: number | null,
+   *   onClosePanel?: () => Promise<any>,
    *   getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number },
    * } }} vnode
    */
   view: ({ attrs }) => {
     const {
       state, send, voiceManager, uiActions, view, optionsActive, activeTabStatus,
-      stateFailed, retryState, firstTabPrompt, getVaultSnapshot,
+      stateFailed, retryState, firstTabPrompt, panelWindowId, onClosePanel, getVaultSnapshot,
     } = attrs;
     if (stateFailed) return m('div.app-shell', [
       null,
@@ -85,7 +87,7 @@ export const App = {
       : null;
 
     return m('div', { class: 'app-shell' }, [
-      m(TopBar, { state, send, optionsActive }),
+      m(TopBar, { state, send, optionsActive, panelWindowId, onClosePanel }),
       notices,
       actorIsolation,
       m('.body', [
@@ -107,8 +109,8 @@ export const App = {
 };
 
 const TopBar = {
-  /** @param {{ attrs: { state: ChatState, send: Send, optionsActive: boolean } }} vnode */
-  view: ({ attrs: { state, send, optionsActive } }) => {
+  /** @param {{ attrs: { state: ChatState, send: Send, optionsActive: boolean, panelWindowId?: number | null, onClosePanel?: () => Promise<any> } }} vnode */
+  view: ({ attrs: { state, send, optionsActive, panelWindowId, onClosePanel } }) => {
     const unlocked = state.vault.initialized && !state.vault.locked;
     return m('.topbar', [
       // why: a Peerd full-tab page shows the mark itself, so the panel mark
@@ -172,7 +174,11 @@ const TopBar = {
         m('button.icon', {
           'aria-label': 'Close panel',
           title: 'Close panel',
-          onclick: () => settleUiEffect(send({ type: 'sidepanel/close' })),
+          onclick: () => settleUiEffect(typeof onClosePanel === 'function'
+            ? onClosePanel()
+            : (typeof panelWindowId === 'number' && Number.isInteger(panelWindowId) && panelWindowId >= 0
+              ? send({ type: 'sidepanel/close', windowId: panelWindowId })
+              : Promise.resolve({ ok: true, closed: false }))),
         }, icon('x')),
       ]),
     ]);

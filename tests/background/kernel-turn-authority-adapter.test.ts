@@ -1335,6 +1335,31 @@ describe('kernel turn authority adapter', () => {
     expect(h.engine.appTabTracker.getTabId('app-1')).toBeNull();
   });
 
+  test('B27 copy: app attach failure returns plain copy instead of internal manifest-defined actor text', async () => {
+    const h = await harness(undefined, { firefox: true });
+    const realGet = h.engine.appRegistry.get;
+    let getCount = 0;
+    h.engine.appRegistry.get = async (id: string) => {
+      getCount += 1;
+      return getCount === 1 ? realGet(id) : null;
+    };
+    const attached: any = await h.runtime.relays.engineRoutes['app/tab-ready'](
+      { appId: 'app-1', ownerSessionId: h.root.sessionId },
+      { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
+    );
+    expect(attached).toMatchObject({ ok: false, actorRequired: true, retryable: true });
+    expect(attached.error).not.toMatch(/manifest-defined|actor|owner root/i);
+
+    const hThrow = await harness(undefined, { firefox: true });
+    hThrow.engine.appClient.readFile = async () => { throw new Error('internal-opfs-read-failure'); };
+    const failed: any = await hThrow.runtime.relays.engineRoutes['app/tab-ready'](
+      { appId: 'app-1', ownerSessionId: hThrow.root.sessionId },
+      { tab: { id: 17, url: `app://app-1?owner=${hThrow.root.sessionId}` } },
+    );
+    expect(failed).toMatchObject({ ok: false, actorRequired: true, retryable: true });
+    expect(failed.error).not.toMatch(/manifest-defined|actor|internal-opfs-read-failure/i);
+  });
+
   test('publishes an adopted tab on the first owner lane before a replacement actor can dispatch', async () => {
     const scheduler = createAuthorityEffectScheduler({ abortDrainMs: 1 });
     const h = await harness(undefined, { firefox: true, authorityScheduler: scheduler });

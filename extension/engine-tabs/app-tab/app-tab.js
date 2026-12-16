@@ -65,6 +65,7 @@ const actorChatMessages = byId('actor-chat-messages');
 const actorChatCompose = byId('actor-chat-compose');
 const actorChatInput = /** @type {HTMLTextAreaElement} */ (byId('actor-chat-input'));
 const actorChatSend = /** @type {HTMLButtonElement} */ (byId('actor-chat-send'));
+const actorChatCheckDelivery = /** @type {HTMLButtonElement} */ (byId('actor-chat-check-delivery'));
 const actorChatStatus = byId('actor-chat-status');
 const actorChatLocked = byId('actor-chat-locked');
 const actorChatUnlock = /** @type {HTMLButtonElement} */ (byId('actor-chat-unlock'));
@@ -206,7 +207,7 @@ let vaultPromptScope = 'agent';
 /**
  * @typedef {'checking' | 'unlocked' | 'locked' | 'failed'} ChatVaultMode
  * @typedef {{ role: 'user' | 'actor' | 'status', text: string }} ChatEntry
- * @typedef {{ epoch: number, prompt: string, settled: null | { kind: 'reply' | 'error', value: any } }} PendingChatSend
+ * @typedef {{ epoch: number, operationId: string, prompt: string, settled: null | { kind: 'reply' | 'error', value: any } }} PendingChatSend
  */
 const chat = {
   mode: /** @type {ChatVaultMode} */ ('checking'),
@@ -216,6 +217,10 @@ const chat = {
   draft: '',
   pendingSend: /** @type {PendingChatSend | null} */ (null),
   deliveryUnconfirmed: false,
+  unconfirmedOp: /** @type {{ operationId: string, prompt: string } | null} */ (null),
+  checkingDelivery: false,
+  deliveryCheckSeq: 0,
+  appName: '',
   focusOnSettle: false,
   focusOrigin: /** @type {any} */ (null),
   restoreInputFocus: false,
@@ -230,7 +235,10 @@ const discardTranscriptAndPending = () => {
   chat.transcriptEpoch = null;
   chat.entries = [];
   chat.pendingSend = null;
-  chat.deliveryUnconfirmed = false;
+  // why: keep deliveryUnconfirmed + unconfirmedOp across lock/unlock so a
+  // vault/state event never clears an unresolved send block before a receipt.
+  chat.deliveryCheckSeq += 1;
+  chat.checkingDelivery = false;
 };
 
 const isBodyFocus = () => {
@@ -275,12 +283,20 @@ const renderChat = () => {
   const disabled = !unlocked || chat.pendingSend !== null || chat.deliveryUnconfirmed;
   actorChatInput.disabled = disabled;
   actorChatSend.disabled = disabled;
+  if (typeof actorChatCheckDelivery !== 'undefined' && actorChatCheckDelivery) {
+    actorChatCheckDelivery.hidden = !unlocked || !chat.deliveryUnconfirmed;
+    actorChatCheckDelivery.disabled = !unlocked || !chat.deliveryUnconfirmed || chat.checkingDelivery;
+    actorChatCheckDelivery.textContent = chat.checkingDelivery ? 'Checking…' : 'Check status';
+  }
+  const appLabel = chat.appName || 'This app';
   if (chat.mode === 'checking') {
     actorChatStatus.textContent = 'Checking whether your agent is unlocked…';
   } else if (chat.deliveryUnconfirmed) {
-    actorChatStatus.textContent = 'Delivery unconfirmed · inspect the actor in Peerd';
+    actorChatStatus.textContent = chat.checkingDelivery
+      ? 'Checking whether your message went through…'
+      : 'Delivery unconfirmed. Check status before sending again.';
   } else if (chat.pendingSend !== null) {
-    actorChatStatus.textContent = 'Actor is working…';
+    actorChatStatus.textContent = `${appLabel} is replying…`;
   } else {
     actorChatStatus.textContent = 'Enter to send · Shift+Enter for a new line';
   }
@@ -323,17 +339,21 @@ const applySettledSend = (item) => {
     return;
   }
   const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (cause);
-  if (failure?.outcomeKnown === false) chat.deliveryUnconfirmed = true;
+  if (failure?.outcomeKnown === false) {
+    chat.deliveryUnconfirmed = true;
+    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
+  }
   if (!chat.deliveryUnconfirmed && !chat.draft) chat.draft = item.prompt;
   const mapped = mapError(failure?.error);
   // why: some mappings append provider text. Only fixed lines can cross here.
   const fixed = ['provider-key-missing', 'unknown-provider', 'actor-recovery-pending', 'provider-usage-limit', 'provider-http-401', 'provider-http-429', 'provider-http-529', 'insufficient_quota'].some((code) => mapError(code) === mapped);
+  const appLabel = chat.appName || 'this app';
   chat.entries.push({
     role: 'status',
     text: chat.deliveryUnconfirmed
-      ? 'Peerd could not confirm whether the App actor received that message. Inspect its transcript in Peerd before sending another.'
+      ? `Peerd could not confirm whether ${appLabel} received that message. Check status before sending another.`
       : fixed ? mapped.replace(/\p{Dash_Punctuation}/gu, '-') : cause instanceof Error
-        ? 'The App actor connection was interrupted. Try again.' : 'The App actor did not reply. Try again.',
+        ? 'The chat connection was interrupted. Try again.' : 'No reply came back. Try again.',
   });
 };
 
@@ -499,8 +519,11 @@ const sendActorChatMessage = async () => {
   }
   chat.entries.push(row);
   chat.draft = '';
+  const operationId = typeof globalThis.crypto?.randomUUID === 'function'
+    ? `app-chat-${globalThis.crypto.randomUUID()}`
+    : `app-chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   /** @type {PendingChatSend} */
-  const mySend = { epoch, prompt, settled: null };
+  const mySend = { epoch, operationId, prompt, settled: null };
   chat.pendingSend = mySend;
   renderChat();
 
@@ -544,11 +567,91 @@ const sendActorChatMessage = async () => {
 
   try {
     const reply = /** @type {any} */ (await uiRuntime.send({
-      type: 'app/actor-chat', appId, message: prompt,
+      type: 'app/actor-chat', appId, message: prompt, operationId,
     }));
     settle('reply', reply);
   } catch (cause) {
     settle('error', cause);
+  }
+};
+
+const checkActorChatDelivery = async () => {
+  if (!chat.deliveryUnconfirmed || !chat.unconfirmedOp || chat.checkingDelivery || chat.mode !== 'unlocked') return;
+  const op = chat.unconfirmedOp;
+  const epoch = chat.epoch;
+  const myDeliveryCheckSeq = ++chat.deliveryCheckSeq;
+  chat.checkingDelivery = true;
+  renderChat();
+  try {
+    const reply = /** @type {any} */ (await uiRuntime.send({
+      type: 'app/actor-chat',
+      appId,
+      checkOnly: true,
+      operationId: op.operationId,
+    }));
+    if (chat.deliveryCheckSeq !== myDeliveryCheckSeq || chat.mode !== 'unlocked'
+        || chat.epoch !== epoch || chat.unconfirmedOp !== op) return;
+    if (chat.transcriptEpoch !== epoch) {
+      chat.transcriptEpoch = epoch;
+      chat.entries = [];
+    }
+    if (reply?.ok === true && typeof reply.content === 'string'
+        && (reply.operationId === undefined || reply.operationId === op.operationId)) {
+      chat.deliveryUnconfirmed = false;
+      chat.unconfirmedOp = null;
+      chat.entries.push({ role: 'actor', text: reply.content });
+    } else if (reply?.status === 'failed'
+        && reply?.outcomeKnown === true
+        && reply?.operationId === op.operationId) {
+      chat.deliveryUnconfirmed = false;
+      chat.unconfirmedOp = null;
+      if (!chat.draft) chat.draft = op.prompt;
+      const mapped = mapError(reply?.error);
+      const fixed = ['provider-key-missing', 'unknown-provider', 'actor-recovery-pending', 'provider-usage-limit', 'provider-http-401', 'provider-http-429', 'provider-http-529', 'insufficient_quota'].some((code) => mapError(code) === mapped);
+      chat.entries.push({
+        role: 'status',
+        text: fixed
+          ? mapped.replace(/\p{Dash_Punctuation}/gu, '-')
+          : 'The earlier message did not go through. Your draft was restored.',
+      });
+    } else if (reply?.status === 'pending') {
+      chat.entries.push({
+        role: 'status',
+        text: 'Still waiting to confirm whether that message went through. Check status again in a moment.',
+      });
+    } else if (reply?.error === 'vault-locked') {
+      chat.entries.push({
+        role: 'status',
+        text: 'Could not check message status while the vault is locked. Unlock and check status again.',
+      });
+    } else if (reply?.phase === 'startup' || (reply?.ok === false && reply?.status !== 'unknown')) {
+      chat.entries.push({
+        role: 'status',
+        text: 'Could not check message status right now. Try checking status again in a moment.',
+      });
+    } else {
+      chat.entries.push({
+        role: 'status',
+        text: 'Peerd could not confirm whether that message went through. Check the app for changes, or reload this tab before sending another message.',
+      });
+    }
+  } catch {
+    if (chat.deliveryCheckSeq === myDeliveryCheckSeq && chat.mode === 'unlocked'
+        && chat.epoch === epoch && chat.unconfirmedOp === op) {
+      if (chat.transcriptEpoch !== epoch) {
+        chat.transcriptEpoch = epoch;
+        chat.entries = [];
+      }
+      chat.entries.push({
+        role: 'status',
+        text: 'Could not check message status right now. Try checking status again in a moment.',
+      });
+    }
+  } finally {
+    if (chat.deliveryCheckSeq === myDeliveryCheckSeq) {
+      chat.checkingDelivery = false;
+      renderChat();
+    }
   }
 };
 
@@ -557,6 +660,7 @@ renderChat();
 actorChatToggle.addEventListener('click', () => setActorChatOpen(Boolean(actorChatDrawer.hidden)));
 actorChatClose.addEventListener('click', () => setActorChatOpen(false));
 actorChatSend.addEventListener('click', sendActorChatMessage);
+actorChatCheckDelivery.addEventListener('click', () => { void checkActorChatDelivery(); });
 actorChatUnlock.addEventListener('click', () => { void openVaultPrompt({ promptScope: 'agent' }); });
 actorChatRetry.addEventListener('click', () => { void checkChatVaultStatus({ focus: true }); });
 document.addEventListener('focusin', (event) => {
@@ -984,7 +1088,8 @@ const renderMode = async () => {
     dweb: meta.dweb ?? null,
     agent: meta.agent ?? { kind: 'bound-app' },
   };
-  actorChatName.textContent = appMeta.agent?.name || `${appMeta.name || 'App'} actor`;
+  chat.appName = appMeta.name || '';
+  actorChatName.textContent = appMeta.name || 'App chat';
   dwebBridgeLifecycle.allow();
   attachDwebBridge(); // no-op unless this app is a dwapp on a dweb build
 
@@ -1257,7 +1362,8 @@ const editMode = async () => {
       dweb: meta.dweb ?? null,
       agent: meta.agent ?? { kind: 'bound-app' },
     };
-    actorChatName.textContent = appMeta.agent?.name || `${appMeta.name || 'App'} actor`;
+    chat.appName = appMeta.name || '';
+  actorChatName.textContent = appMeta.name || 'App chat';
   }
 
   if (!editorApi) {
@@ -1377,12 +1483,27 @@ const actorAttachment = makeAppActorAttachRecovery({
 });
 
 /** @param {any} reply @param {string} [knownFallback] */
-const showActorAttachFailure = (reply, knownFallback = 'The required App actor is unavailable.') => {
+const describeActorAttachFailure = (reply, knownFallback = 'This app is not ready yet. Try again.') => {
+  if (reply?.outcomeKnown === false) {
+    return 'Peerd could not confirm whether this app connected. Check status before reopening the app.';
+  }
+  const code = typeof reply?.error === 'string' ? reply.error : '';
+  if (code === 'app-already-open') return 'This app is already open in another tab.';
+  if (code === 'app-not-found') return 'This app could not be found.';
+  if (code === 'vault-locked') return 'Unlock Peerd before opening this app.';
+  if (reply?.actorRequired === true && reply?.retryable === true) {
+    return reply?.attachOperation === 'app/actor-retry'
+      ? 'Could not reconnect this app. Try again.'
+      : 'This app could not connect to Peerd. Try again.';
+  }
+  return knownFallback;
+};
+
+/** @param {any} reply @param {string} [knownFallback] */
+const showActorAttachFailure = (reply, knownFallback = 'This app is not ready yet. Try again.') => {
   const unknown = reply?.outcomeKnown === false;
-  actorRetry.textContent = unknown ? 'Recheck actor' : 'Retry actor';
-  fail(unknown
-    ? 'Peerd could not confirm whether the App actor attached. Recheck the exact attachment without reopening the App.'
-    : reply?.error ?? knownFallback, {
+  actorRetry.textContent = unknown ? 'Check status' : 'Try again';
+  fail(describeActorAttachFailure(reply, knownFallback), {
     retryActor: reply?.actorRequired === true && reply?.retryable === true,
   });
 };
@@ -1449,7 +1570,7 @@ mountFullScreen({
 });
 
 if (!isolation?.ok) {
-  showActorAttachFailure(isolation, 'This browser cannot enforce App isolation.');
+  showActorAttachFailure(isolation, 'This app could not open in this browser.');
 } else {
   renderMode().catch((error) => fail(
     /** @type {{outcomeKnown?:boolean}} */ (error)?.outcomeKnown === false
@@ -1465,18 +1586,18 @@ actorRetry.addEventListener('click', async () => {
   actorRetry.disabled = true;
   boot.classList.remove('is-failed');
   bootMsg.textContent = operation === 'app/tab-ready'
-    ? 'Rechecking the exact App actor attachment…'
-    : 'Attaching the required App actor…';
+    ? 'Checking app connection…'
+    : 'Connecting to this app…';
   const reply = await actorAttachment.retry();
   if (!reply?.ok) {
     showActorAttachFailure(reply);
     return;
   }
   actorRetry.hidden = true;
-  actorRetry.textContent = 'Retry actor';
+  actorRetry.textContent = 'Try again';
   boot.classList.remove('is-failed');
-  renderMode().catch((error) => fail(
-    /** @type {{message?:string}} */ (error)?.message ?? String(error),
+  renderMode().catch(() => fail(
+    'This app could not finish loading. Try again.',
     { retryActor: true },
   ));
 });

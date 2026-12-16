@@ -35,6 +35,8 @@ import { settleUiEffect } from '/shared/ui-effects.js';
  * Component-local state for SkillsView.
  * @typedef {Object} SkillsState
  * @property {SkillMeta[]|null} skills
+ * @property {boolean} loadError
+ * @property {number} loadSeq
  * @property {string} localText
  * @property {boolean} busy
  * @property {{ ok: boolean, text: string }|null} status
@@ -57,6 +59,8 @@ export const SkillsView = {
   /** @param {SkillsVnode} vnode */
   oninit(vnode) {
     vnode.state.skills = null;          // null = loading; [] = none
+    vnode.state.loadError = false;
+    vnode.state.loadSeq = 0;
     vnode.state.localText = '';
     vnode.state.busy = false;
     vnode.state.status = null;          // { ok, text }
@@ -65,10 +69,24 @@ export const SkillsView = {
 
   /** @param {SkillsVnode} vnode */
   refresh(vnode) {
+    const seq = (vnode.state.loadSeq = (vnode.state.loadSeq ?? 0) + 1);
+    vnode.state.loadError = false;
     vnode.attrs.send({ type: 'skills/list' }).then((r) => {
-      vnode.state.skills = r?.ok ? r.skills : [];
+      if (vnode.state.loadSeq !== seq) return;
+      if (r?.ok && Array.isArray(r.skills)) {
+        vnode.state.skills = r.skills;
+        vnode.state.loadError = false;
+      } else {
+        vnode.state.skills = null;
+        vnode.state.loadError = true;
+      }
       m.redraw();
-    }).catch(() => { vnode.state.skills = []; m.redraw(); });
+    }).catch(() => {
+      if (vnode.state.loadSeq !== seq) return;
+      vnode.state.skills = null;
+      vnode.state.loadError = true;
+      m.redraw();
+    });
   },
 
   /**
@@ -150,11 +168,19 @@ export const SkillsView = {
       ]),
 
       // --- installed list ---
-      skills === null
-        ? m('p.muted', 'Loading…')
-        : skills.length === 0
-          ? m('p.muted', { style: 'opacity:.6;' }, 'No skills installed yet.')
-          : m('ul.skills-list', { style: 'list-style:none; padding:0; margin:0;' },
+      ui.loadError
+        ? m('.skills-load-error', { role: 'alert' }, [
+            m('p.muted', 'Could not load installed skills.'),
+            m('button.secondary', {
+              type: 'button',
+              onclick: () => SkillsView.refresh(vnode),
+            }, 'Retry'),
+          ])
+        : skills === null
+          ? m('p.muted', 'Loading…')
+          : skills.length === 0
+            ? m('p.muted', { style: 'opacity:.6;' }, 'No skills installed yet.')
+            : m('ul.skills-list', { style: 'list-style:none; padding:0; margin:0;' },
               skills.map((s) => m('li', {
                 key: s.id,
                 style: 'border:1px solid var(--border,#333); border-radius:8px; padding:10px; margin-bottom:8px;',

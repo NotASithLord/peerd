@@ -140,7 +140,7 @@
     button.primary { border-color: var(--action); background: var(--action); color: var(--on-action); }
     button.secondary:enabled:hover { box-shadow: inset 0 0 0 80px var(--hover); }
 
-    /* Host-owned App actor drawer. It sits outside the sandboxed iframe: App
+    /* Host-owned app chat drawer. It sits outside the sandboxed iframe: app
        code can request that it open, but cannot read, populate, or submit it. */
     #actor-chat-drawer {
       position: fixed; top: 46px; right: 8px; bottom: 12px;
@@ -250,7 +250,7 @@
     .app-consent button { min-height: 44px; padding: 8px 16px; }
     .vault-prompt-backdrop {
       position: fixed; inset: 0; z-index: 95;
-      background: color-mix(in srgb, var(--bg) 78%, transparent);
+      background: var(--backdrop, #10111a66);
       display: flex; align-items: center; justify-content: center;
       padding: 20px; overflow-y: auto;
     }
@@ -258,14 +258,16 @@
       width: 100%; max-width: 440px;
       background: var(--bg); border: 1px solid var(--border);
       border-radius: 14px; padding: 24px 20px 18px;
-      box-shadow: var(--sh-menu);
+      box-shadow: var(--sh-modal);
     }
     .vault-prompt-card .gate-card { display: flex; flex-direction: column; gap: 12px; }
     .vault-prompt-card form { display: flex; flex-direction: column; align-items: stretch; }
     .vault-prompt-card form button.primary { align-self: center; min-width: 112px; }
     .vault-prompt-card .vault-brand { display: flex; justify-content: center; }
     .vault-prompt-card .vault-wordmark { width: 120px; height: auto; color: var(--text); }
-    .vault-prompt-card h2 { margin: 0; font-size: 18px; text-align: center; }
+    .vault-prompt-card h2 {
+      margin: 0; font: 700 28px/1.15 var(--font-title); letter-spacing: -0.04em; text-align: center;
+    }
     .vault-prompt-card .input-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
     .vault-prompt-card input[type="password"] {
       width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong);
@@ -274,7 +276,7 @@
     .vault-prompt-card .auth-actions { display: flex; flex-direction: column; gap: 8px; }
     .vault-prompt-card .auth-actions--row { flex-direction: row; flex-wrap: wrap; }
     .vault-prompt-card button.primary {
-      background: var(--accent); color: #fff; border: 0;
+      background: var(--action); color: var(--on-action); border: 0;
       border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer;
     }
     .vault-prompt-card button.secondary {
@@ -294,7 +296,7 @@
   <div class="boot" id="boot">
     <div class="spinner"></div>
     <p class="muted" id="boot-msg">Loading…</p>
-    <button id="actor-retry" class="secondary" type="button" hidden>Retry actor</button>
+    <button id="actor-retry" class="secondary" type="button" hidden>Try again</button>
   </div>
 
   <button id="peerd-handle" type="button" aria-label="Open Peerd" title="Open Peerd" hidden>
@@ -324,20 +326,21 @@
     </div>
   </div>
 
-  <aside id="actor-chat-drawer" aria-label="App actor conversation" hidden>
+  <aside id="actor-chat-drawer" aria-label="App chat" hidden>
     <div class="actor-chat-header">
       <div class="actor-chat-title">
-        <strong id="actor-chat-name">App actor</strong>
-        <span>Direct conversation · scoped to this App</span>
+        <strong id="actor-chat-name">App chat</strong>
+        <span>Direct chat for this app</span>
       </div>
-      <button id="actor-chat-close" type="button" aria-label="Close App actor">×</button>
+      <button id="actor-chat-close" type="button" aria-label="Close app chat">×</button>
     </div>
     <div id="actor-chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
     <div class="actor-chat-compose" id="actor-chat-compose">
-      <label for="actor-chat-input">Message this App's actor</label>
-      <textarea id="actor-chat-input" maxlength="12000" placeholder="Ask about the App, its state, or a change you want…" disabled></textarea>
+      <label for="actor-chat-input">Message this app</label>
+      <textarea id="actor-chat-input" maxlength="12000" placeholder="Ask about this app, its data, or a change you want…" disabled></textarea>
       <div class="actor-chat-actions">
         <span id="actor-chat-status">Enter to send · Shift+Enter for a new line</span>
+        <button id="actor-chat-check-delivery" class="secondary" type="button" hidden>Check status</button>
         <button id="actor-chat-send" class="primary" type="button" disabled>Send</button>
       </div>
     </div>

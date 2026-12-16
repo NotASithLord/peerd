@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createDwebBridgeLifecycle } from '../../extension/engine-tabs/app-tab/dweb-bridge-lifecycle.js';
+import { makeAppActorChatHandler } from '../../extension/background/app-actor-chat.js';
 import { runInNewContext } from 'node:vm';
 import { mapError } from '../../extension/sidepanel/error-display.js';
 
@@ -240,6 +241,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       actorChatToggle: toggle,
       actorChatClose: closeBtn,
       actorChatSend: sendBtn,
+      actorChatCheckDelivery: Object.assign(new FakeHTMLElement(), { hidden: true, disabled: true, textContent: 'Check status', addEventListener() {} }),
       actorChatStatus: status,
       actorChatMessages: messagesBox,
       toggleBtn,
@@ -262,12 +264,12 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       },
     };
     const api = runInNewContext(
-      `${openSrc}\n${chatSrc}\nconst onMessage = (message, sender) => {\n${listenerBody}\n};\nconst { swCall } = { ${swCallBlock} };\n${renderModeCheck}\n};\n${editModeHead}\n};\n${visibilityBlock}\n${toggleBlock}\n({ setActorChatOpen, checkChatVaultStatus, openVaultPrompt, sendActorChatMessage, onMessage, swCall, renderMode, editMode })`,
+      `${openSrc}\n${chatSrc}\nconst onMessage = (message, sender) => {\n${listenerBody}\n};\nconst { swCall } = { ${swCallBlock} };\n${renderModeCheck}\n};\n${editModeHead}\n};\n${visibilityBlock}\n${toggleBlock}\n({ setActorChatOpen, checkChatVaultStatus, openVaultPrompt, sendActorChatMessage, checkActorChatDelivery, onMessage, swCall, renderMode, editMode })`,
       context,
     );
     const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
     return {
-      api, lines, messagesBox, input, compose, lockedBox, unlockBtn, checkBox, retryBtn, sendBtn, status, drawer, toggle, closeBtn, toggleBtn, promptRoot, frame, editorInput, doc, win, notices, fails, flush,
+      api, lines, messagesBox, input, compose, lockedBox, unlockBtn, checkBox, retryBtn, sendBtn, checkDeliveryBtn: context.actorChatCheckDelivery, status, drawer, toggle, closeBtn, toggleBtn, promptRoot, frame, editorInput, doc, win, notices, fails, flush,
       getStatusCalls: () => statusCalls,
       getChatSendCalls: () => chatSendCalls,
       setStatusResponder: (fn: () => Promise<any>) => { statusResponder = fn; },
@@ -289,9 +291,9 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       [{ ok: false, error: "Provider 'ollama' HTTP 401: SECRET-PROVIDER-TEXT" }, mapError('provider-http-401'), false],
       [{ ok: false, error: "Provider 'ollama' HTTP 429: SECRET-PROVIDER-TEXT" }, mapError('provider-http-429').replace(/\p{Dash_Punctuation}/gu, '-'), false],
       [{ ok: false, error: 'credit balance SECRET-PROVIDER-TEXT' }, mapError('insufficient_quota').replace(/\p{Dash_Punctuation}/gu, '-'), false],
-      [{ ok: false, error: 'provider-usage-limit:SECRET-PROVIDER-TEXT' }, 'The App actor did not reply. Try again.', false],
-      [{ ok: false, error: 'provider-http-500:SECRET-PROVIDER-TEXT' }, 'The App actor did not reply. Try again.', false],
-      [{ ok: false, error: 'vault-locked', outcomeKnown: false }, 'Peerd could not confirm whether the App actor received that message.', true],
+      [{ ok: false, error: 'provider-usage-limit:SECRET-PROVIDER-TEXT' }, 'No reply came back. Try again.', false],
+      [{ ok: false, error: 'provider-http-500:SECRET-PROVIDER-TEXT' }, 'No reply came back. Try again.', false],
+      [{ ok: false, error: 'vault-locked', outcomeKnown: false }, 'Peerd could not confirm whether this app received that message. Check status before sending another.', true],
     ] as const) {
       const h = await makeAppTabHarness({
         chatResponder: async () => reply,
@@ -895,22 +897,26 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     await currentSend;
     expect(h.input.disabled).toBe(true);
     expect(h.sendBtn.disabled).toBe(true);
-    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
     const sendsBefore = h.getChatSendCalls();
     h.input.value = 'blocked resend';
     await h.api.sendActorChatMessage();
     expect(h.getChatSendCalls()).toBe(sendsBefore);
   });
 
-  test('deliveryUnconfirmed stays blocked in the same epoch across hide and show, and clears when that epoch is discarded on lock/unlock', async () => {
+  test('deliveryUnconfirmed stays blocked across hide/show and lock/unlock until a matching receipt arrives, while private transcript clears on lock', async () => {
     let statusResponder: () => Promise<any> = async () => ({
       ok: true, vault: { initialized: true, locked: false, lockEpoch: 12 },
     });
     let resolveChat!: (v: any) => void;
     let rejectChat!: (e: any) => void;
+    let lastSendOpId = '';
     const h = await makeAppTabHarness({
       statusResponder: () => statusResponder(),
-      chatResponder: () => new Promise((res, rej) => { resolveChat = res; rejectChat = rej; }),
+      chatResponder: (msg: any) => {
+        if (!msg?.checkOnly && typeof msg?.operationId === 'string') lastSendOpId = msg.operationId;
+        return new Promise((res, rej) => { resolveChat = res; rejectChat = rej; });
+      },
     });
     await h.api.checkChatVaultStatus();
 
@@ -923,7 +929,8 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     await timedOutSend;
     expect(h.input.disabled).toBe(true);
     expect(h.sendBtn.disabled).toBe(true);
-    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
 
     // 2. Hide and show within the SAME epoch 12 -> block MUST stay active!
     h.doc.visibilityState = 'hidden';
@@ -933,32 +940,45 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     await h.flush();
     expect(h.input.disabled).toBe(true);
     expect(h.sendBtn.disabled).toBe(true);
-    expect(h.status.textContent).toBe('Delivery unconfirmed · inspect the actor in Peerd');
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
     const callsWhileBlocked = h.getChatSendCalls();
     h.input.value = 'still blocked in same epoch';
     await h.api.sendActorChatMessage();
     expect(h.getChatSendCalls()).toBe(callsWhileBlocked);
 
-    // 3. Lock and unlock (new epoch 13) -> discards epoch 12 conversation AND clears deliveryUnconfirmed so epoch 13 can send!
+    // 3. Lock and unlock (new epoch 13) -> discards private transcript but keeps deliveryUnconfirmed and Check status until receipt!
     statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 13 } });
     h.api.onMessage({ type: 'vault/state' }, {});
     await h.flush();
     expect(h.lockedBox.hidden).toBe(false);
+    expect(h.lines).toEqual([]);
 
     statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 13 } });
     h.api.onMessage({ type: 'vault/state' }, {});
     await h.flush();
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
+
+    // A matching delivered receipt resolves the block so epoch 13 can send again.
+    const check1 = h.api.checkActorChatDelivery();
+    resolveChat({ ok: true, outcomeKnown: true, status: 'replied', operationId: lastSendOpId, content: 'delivered after unlock' });
+    await check1;
     expect(h.input.disabled).toBe(false);
     expect(h.sendBtn.disabled).toBe(false);
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
     expect(h.status.textContent).toBe('Enter to send · Shift+Enter for a new line');
 
     h.input.value = 'next conversation after lock';
     const nextSend = h.api.sendActorChatMessage();
     resolveChat({ ok: true, content: 'next conversation reply' });
     await nextSend;
-    expect(h.lines.map((n) => n.textContent)).toEqual(['next conversation after lock', 'next conversation reply']);
+    expect(h.lines.map((n) => n.textContent)).toEqual(['delivered after unlock', 'next conversation after lock', 'next conversation reply']);
 
-    // 4. Missed lock event (timeout in epoch 13 -> hide -> show directly in epoch 14 unlocked) -> clears deliveryUnconfirmed!
+    // 4. Missed lock event (timeout in epoch 13 -> hide -> show directly in epoch 14 unlocked) -> keeps deliveryUnconfirmed until receipt!
     h.input.value = 'second slow message';
     const secondTimeout = h.api.sendActorChatMessage();
     rejectChat(Object.assign(new Error('timeout'), { code: 'ui-runtime-timeout', outcomeKnown: false }));
@@ -971,9 +991,18 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     h.doc.visibilityState = 'visible';
     h.doc.dispatch('visibilitychange');
     await h.flush();
+    expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
+
+    const check2 = h.api.checkActorChatDelivery();
+    resolveChat({ ok: false, outcomeKnown: true, status: 'failed', operationId: lastSendOpId });
+    await check2;
     expect(h.input.disabled).toBe(false);
     expect(h.sendBtn.disabled).toBe(false);
-    expect(h.status.textContent).toBe('Enter to send · Shift+Enter for a new line');
+    expect(h.input.value).toBe('second slow message');
   });
 
   test('focus: passive checks never steal focus from editor or app frame, typing in chat restores focus unless focus moved, and user chat actions focus unless focus moved', async () => {
@@ -1446,8 +1475,8 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(source).toContain('request: (type) => uiRuntime.send({ type, appId, ownerSessionId })');
     expect(source).toContain('await actorAttachment.start()');
     expect(source).toContain('await actorAttachment.retry()');
-    expect(source).toContain("actorRetry.textContent = unknown ? 'Recheck actor' : 'Retry actor'");
-    expect(source).toContain('Recheck the exact attachment without reopening the App.');
+    expect(source).toContain("actorRetry.textContent = unknown ? 'Check status' : 'Try again'");
+    expect(source).toContain('Check status before reopening the app.');
     expect(source).toContain('launch: launchParams');
     expect(source).not.toContain('launch: { ...launchParams, ownerSessionId }');
     expect(html).toContain('id="actor-retry"');
@@ -1462,16 +1491,17 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(attachIndex).toBeGreaterThan(-1);
     expect(directRouteIndex).toBeGreaterThan(-1);
     expect(html).toContain('id="actor-chat-drawer"');
-    expect(html).toContain('Direct conversation · scoped to this App');
+    expect(html).toContain('Direct chat for this app');
     expect(host).toContain("message.textContent = text");
-    expect(host).toContain('if (failure?.outcomeKnown === false) chat.deliveryUnconfirmed = true');
+    expect(host).toContain('if (failure?.outcomeKnown === false) {');
+    expect(host).toContain('chat.deliveryUnconfirmed = true;');
     expect(html).toContain('id="actor-chat-unlock"');
     expect(html).toContain('Could not check whether your agent is unlocked.');
     expect(html).not.toContain('Unlock your agent to chat with this app.');
     expect(html).not.toContain('actor-chat-locked-msg');
-    expect(html).toContain('id="actor-chat-input" maxlength="12000" placeholder="Ask about the App, its state, or a change you want…" disabled');
+    expect(html).toContain('id="actor-chat-input" maxlength="12000" placeholder="Ask about this app, its data, or a change you want…" disabled');
     expect(html).toContain('id="actor-chat-send" class="primary" type="button" disabled');
-    expect(host).toContain('Delivery unconfirmed · inspect the actor in Peerd');
+    expect(host).toContain('Delivery unconfirmed. Check status before sending again.');
     expect(host).toContain('makeUiRuntimeClient({ browser })');
     expect(host).not.toContain('browser.runtime.sendMessage');
     expect(host).not.toContain('message.innerHTML =');
@@ -1525,6 +1555,285 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(host).toContain('if (outcomeUnknown) recoverPoisonedRunner()');
     expect(runner).toContain("if (request.op === 'act') agentRuntimePoisoned = true");
     expect(runner).toContain("poisoned: request.op === 'act' || error?.poisoned === true");
+  });
+
+  test('B27: app chat drawer uses plain app naming and offers an in-drawer status check when delivery is uncertain', async () => {
+    const html = await Bun.file('./extension/engine-tabs/app-tab/index.html').text();
+    const host = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
+    const errorDisplay = await Bun.file('./extension/sidepanel/error-display.js').text();
+    // Plain app naming: no internal actor/scope wording in user-facing drawer markup or status.
+    expect(html).not.toContain('App actor');
+    expect(html).not.toContain("Message this App's actor");
+    expect(html).not.toContain('scoped to this app');
+    expect(html).toContain('id="actor-chat-check-delivery"');
+    expect(host).not.toContain('inspect the actor in Peerd');
+    expect(host).not.toContain('Inspect its transcript in Peerd');
+    expect(host).not.toContain('Actor is working');
+    expect(errorDisplay).not.toContain('Actor recovery');
+    expect(host).toContain("actorChatName.textContent = appMeta.name || 'App chat'");
+
+    // Exercise the actual drawer status check flow: resend stays blocked while pending or unknown
+    // (never restoring the draft on unknown), then resolves once checkOnly reports replied.
+    let phase: 'timeout' | 'pending' | 'unknown' | 'replied' = 'timeout';
+    const seenMessages: any[] = [];
+    const h = await makeAppTabHarness({
+      chatResponder: async (msg: any) => {
+        seenMessages.push(msg);
+        if (phase === 'timeout') return { ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' };
+        if (phase === 'pending') return { ok: false, outcomeKnown: false, status: 'pending', retryable: false };
+        if (phase === 'unknown') return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
+        return { ok: true, outcomeKnown: true, status: 'replied', content: 'Confirmed app reply' };
+      },
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'Update the summary';
+    await h.api.sendActorChatMessage();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.checkDeliveryBtn.disabled).toBe(false);
+
+    phase = 'pending';
+    await h.api.checkActorChatDelivery();
+    expect(seenMessages.at(-1)?.checkOnly).toBe(true);
+    expect(seenMessages.at(-1)?.message).toBeUndefined();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+
+    // Unknown outcome keeps Send blocked, does NOT restore draft, and offers plain recovery guidance.
+    phase = 'unknown';
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.input.value).toBe('');
+    expect(h.lines.at(-1)?.textContent).toContain('reload this tab');
+
+    phase = 'replied';
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
+    expect(h.lines.at(-1)?.textContent).toBe('Confirmed app reply');
+  });
+
+  test('B27: Check status without a matching failed receipt (startup failure, locked vault, wrong op ID) keeps Send blocked and draft unrestored; plain attach copy', async () => {
+    const html = await Bun.file('./extension/engine-tabs/app-tab/index.html').text();
+    const host = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
+    expect(host).not.toContain('Recheck actor');
+    expect(host).not.toContain('Retry actor');
+    expect(host).not.toContain('Recheck the exact attachment');
+    expect(html).not.toContain('Retry actor');
+
+    let nextReply: any = { ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' };
+    let sentOperationId = '';
+    const h = await makeAppTabHarness({
+      chatResponder: async (msg: any) => {
+        if (!msg.checkOnly && typeof msg.operationId === 'string') sentOperationId = msg.operationId;
+        return typeof nextReply === 'function' ? nextReply(msg) : nextReply;
+      },
+    });
+    await h.api.checkChatVaultStatus();
+    h.input.value = 'Keep blocked until matching receipt';
+    await h.api.sendActorChatMessage();
+    expect(sentOperationId.length).toBeGreaterThan(0);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+
+    // 1. Startup failure during Check status has outcomeKnown: true for the check, but NO delivery receipt.
+    nextReply = {
+      ok: false,
+      error: 'Peerd is still starting up.',
+      code: 'kernel-executable-runtime-load-failed',
+      outcomeKnown: true,
+      phase: 'startup',
+      retryable: true,
+    };
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.input.value).toBe('');
+    expect(h.lines.at(-1)?.textContent).not.toContain('did not go through');
+
+    // 2. Locked vault during Check status also has outcomeKnown: true with NO delivery receipt.
+    nextReply = { ok: false, error: 'vault-locked', outcomeKnown: true };
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.input.value).toBe('');
+    expect(h.lines.at(-1)?.textContent).not.toContain('did not go through');
+
+    // 3. Failed receipt for a DIFFERENT operationId must not restore this draft.
+    nextReply = { ok: false, outcomeKnown: true, status: 'failed', operationId: 'other-operation-id' };
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.input.value).toBe('');
+
+    // 4. Only a matching failed receipt for THIS operationId restores the draft and re-enables Send.
+    nextReply = { ok: false, outcomeKnown: true, status: 'failed', operationId: sentOperationId };
+    await h.api.checkActorChatDelivery();
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
+    expect(h.input.value).toBe('Keep blocked until matching receipt');
+    expect(h.lines.at(-1)?.textContent).toContain('Your draft was restored.');
+  });
+
+  test('B27: vault/state lock and unlock keep Check status, operation ID, and send block while clearing transcript until a matching receipt arrives', async () => {
+    let locked = false;
+    let lockEpoch = 1;
+    let messageActorCalls = 0;
+    let resolveActorDelivery!: (reply: any) => void;
+    const handler = makeAppActorChatHandler({
+      isTrustedSender: () => true,
+      isVaultLocked: () => locked,
+      appTabTracker: {
+        parseIdFromUrl: () => 'app-1',
+        parseOwnerFromUrl: () => 'owner-1',
+        getTabId: () => 42,
+        getOwnedTabId: () => 42,
+      },
+      ensureAppActorBinding: async () => 'actor-session-1',
+      sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+      messageActor: () => {
+        messageActorCalls += 1;
+        return new Promise((resolve) => { resolveActorDelivery = resolve; });
+      },
+      timeoutMs: 15,
+    });
+    const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app=app-1&owner=owner-1' } };
+    const seenChecks: any[] = [];
+    const h = await makeAppTabHarness({
+      statusResponder: async () => ({ ok: true, vault: { initialized: true, locked, lockEpoch } }),
+      chatResponder: async (msg: any) => {
+        if (msg.checkOnly) seenChecks.push(msg);
+        return handler(msg, sender);
+      },
+    });
+    await h.api.checkChatVaultStatus();
+
+    // 1. Time out a send while unlocked: messageActor runs once, receipt stays pending.
+    h.input.value = 'Apply the budget change once';
+    await h.api.sendActorChatMessage();
+    expect(messageActorCalls).toBe(1);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.lines.length).toBeGreaterThan(0);
+
+    // 2. Lock the vault and click Check status while locked (before lock event arrives).
+    locked = true;
+    lockEpoch = 2;
+    await h.api.checkActorChatDelivery();
+    const opIdBeforeLock = seenChecks.at(-1)?.operationId;
+    expect(typeof opIdBeforeLock).toBe('string');
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+
+    // 3. Deliver vault/state lock event: private transcript is cleared, locked UI shows.
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(false);
+    expect(h.lines).toEqual([]);
+
+    // 4. Deliver vault/state unlock event: transcript remains cleared, Check status stays available,
+    // and Send stays blocked. Typing the same text again must NOT call messageActor a second time.
+    locked = false;
+    h.api.onMessage({ type: 'vault/state' }, {});
+    await h.flush();
+    expect(h.lockedBox.hidden).toBe(true);
+    expect(h.lines).toEqual([]);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.checkDeliveryBtn.disabled).toBe(false);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    h.input.value = 'Apply the budget change once';
+    await h.api.sendActorChatMessage();
+    expect(messageActorCalls).toBe(1);
+
+    // 5. Checking status after unlock queries the SAME operationId and stays blocked while pending.
+    await h.api.checkActorChatDelivery();
+    expect(seenChecks.at(-1)?.operationId).toBe(opIdBeforeLock);
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(messageActorCalls).toBe(1);
+
+    // 6. Once the matching receipt settles as delivered, Check status resolves and re-enables Send.
+    resolveActorDelivery({ ok: true, content: 'Budget updated once' });
+    await h.flush();
+    await h.api.checkActorChatDelivery();
+    expect(seenChecks.at(-1)?.operationId).toBe(opIdBeforeLock);
+    expect(h.input.disabled).toBe(false);
+    expect(h.sendBtn.disabled).toBe(false);
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
+    expect(h.lines.at(-1)?.textContent).toBe('Budget updated once');
+    expect(messageActorCalls).toBe(1);
+  });
+
+  test('B27 copy: known attach failures render plain text and never leak internal actor or retry wording', async () => {
+    const source = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
+    const failStart = source.indexOf('const fail =');
+    const failEnd = source.indexOf('let noticeReturnFocus = null;');
+    const showStart = source.indexOf('const describeActorAttachFailure =');
+    const showEnd = source.indexOf("toggleBtn.addEventListener('click',");
+    expect(failStart).toBeGreaterThan(-1);
+    expect(showStart).toBeGreaterThan(-1);
+    const bootClasses = new Set<string>();
+    const bootMsg = { textContent: '' };
+    const actorRetry = { hidden: true, disabled: false, textContent: 'Try again' };
+    const api = runInNewContext(
+      `${source.slice(failStart, failEnd)}\n${source.slice(showStart, showEnd)}\n({ fail, showActorAttachFailure })`,
+      {
+        boot: { classList: { remove: (c: string) => bootClasses.delete(c), add: (c: string) => bootClasses.add(c) } },
+        bootMsg,
+        actorRetry,
+      },
+    );
+
+    api.showActorAttachFailure({
+      ok: false,
+      error: 'manifest-defined App actor could not be attached',
+      actorRequired: true,
+      retryable: true,
+    });
+    expect(bootMsg.textContent).not.toMatch(/manifest-defined|actor/i);
+    expect(actorRetry.textContent).toBe('Try again');
+    expect(actorRetry.hidden).toBe(false);
+
+    api.showActorAttachFailure({
+      ok: false,
+      error: 'The actor retry did not respond.',
+      attachOperation: 'app/actor-retry',
+      actorRequired: true,
+      retryable: true,
+    });
+    expect(bootMsg.textContent).not.toMatch(/actor|did not respond/i);
+    expect(actorRetry.textContent).toBe('Try again');
+
+    api.showActorAttachFailure({
+      ok: false,
+      outcomeKnown: false,
+      actorRequired: true,
+      retryable: true,
+    });
+    expect(bootMsg.textContent).not.toMatch(/actor/i);
+    expect(actorRetry.textContent).toBe('Check status');
+  });
+
+  test('B30: app unlock dialog uses shared dialog heading, backdrop, action, and action text colors', async () => {
+    const html = await Bun.file('./extension/engine-tabs/app-tab/index.html').text();
+    expect(html).not.toMatch(/\.vault-prompt-card\s+button\.primary\s*\{[^}]*background:\s*var\(--accent\)/);
+    expect(html).not.toMatch(/\.vault-prompt-card\s+button\.primary\s*\{[^}]*color:\s*#fff/i);
+    expect(html).toMatch(/\.vault-prompt-card\s+button\.primary\s*\{[^}]*background:\s*var\(--action\)/);
+    expect(html).toMatch(/\.vault-prompt-card\s+button\.primary\s*\{[^}]*color:\s*var\(--on-action\)/);
+    expect(html).toMatch(/\.vault-prompt-backdrop\s*\{[^}]*background:\s*var\(--backdrop/);
+    expect(html).toMatch(/\.vault-prompt-card\s+h2\s*\{[^}]*28px/);
   });
 
 });

@@ -30,32 +30,67 @@ const fmtTok = (n) => {
   return `${(v / 1_000_000).toFixed(1)}M`;
 };
 
+/** @param {unknown} value */
+const isValidUsageTotal = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
 export const CostsSection = {
   /** @param {{ state: any, attrs: { send: Send } }} vnode */
   oninit(vnode) {
     vnode.state.usage = null;
+    vnode.state.usageError = false;
+    vnode.state.loadSeq = 0;
+    CostsSection.loadUsage(vnode);
+  },
+
+  /** @param {{ state: any, attrs: { send: Send } }} vnode */
+  loadUsage(vnode) {
+    const seq = (vnode.state.loadSeq = (vnode.state.loadSeq ?? 0) + 1);
+    vnode.state.usage = null;
+    vnode.state.usageError = false;
     vnode.attrs.send({ type: 'cost/total' }).then((/** @type {any} */ r) => {
-      if (r?.ok) vnode.state.usage = { usd: r.usd, tokens: r.tokens, chats: r.chats };
+      if (vnode.state.loadSeq !== seq) return;
+      if (r?.ok && isValidUsageTotal(r.usd) && isValidUsageTotal(r.tokens)
+          && isValidUsageTotal(r.chats) && Number.isInteger(r.chats)) {
+        vnode.state.usage = { usd: r.usd, tokens: r.tokens, chats: r.chats };
+        vnode.state.usageError = false;
+      } else {
+        vnode.state.usage = null;
+        vnode.state.usageError = true;
+      }
       m.redraw();
-    }).catch(() => {});
+    }).catch(() => {
+      if (vnode.state.loadSeq !== seq) return;
+      vnode.state.usage = null;
+      vnode.state.usageError = true;
+      m.redraw();
+    });
   },
 
   /** @param {{ attrs: { state: any, send: Send }, state: any }} vnode */
-  view: ({ attrs: { state, send }, state: ui }) => {
+  view: (vnode) => {
+    const { attrs: { state, send }, state: ui } = vnode;
     // Cost telemetry (feature 06). spendLimitUsd 0 = no hard limit.
     const spendLimitUsd = Number(state.settings?.spendLimitUsd) || 0;
 
     return m('div', [
       m('h3', 'Total usage'),
-      m('p', 'Cumulative BYOK usage across every chat, computed locally '
-        + 'from the built-in pricing table — usage never leaves your browser.'),
+      m('p', 'Total usage with your own API keys across every chat, calculated locally '
+        + 'from the built-in pricing table. Usage never leaves your browser.'),
       ui.usage
         ? m('.logs-usage', [
             m('span.logs-usage-label', 'Total usage'),
             m('span.logs-usage-value',
-              `${fmtUsd(ui.usage.usd)} · ${fmtTok(ui.usage.tokens)} tok${ui.usage.chats ? ` · ${ui.usage.chats} chat${ui.usage.chats === 1 ? '' : 's'}` : ''}`),
+              `${fmtUsd(ui.usage.usd)} · ${fmtTok(ui.usage.tokens)} ${ui.usage.tokens === 1 ? 'token' : 'tokens'}${ui.usage.chats ? ` · ${ui.usage.chats} chat${ui.usage.chats === 1 ? '' : 's'}` : ''}`),
           ])
-        : m('p.muted', 'Loading…'),
+        : ui.usageError
+          ? m('.costs-usage-error', { role: 'alert' }, [
+              m('p.muted', 'Could not load total usage.'),
+              m('button.secondary', {
+                type: 'button',
+                onclick: () => CostsSection.loadUsage(vnode),
+              }, 'Retry'),
+            ])
+          : m('p.muted', 'Loading…'),
 
       m('.settings-divider'),
       m('h3', 'Spend limit'),

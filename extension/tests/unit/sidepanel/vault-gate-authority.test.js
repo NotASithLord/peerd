@@ -14,14 +14,17 @@ const HAVE_VIRTUAL_AUTHENTICATOR =
 /** @typedef {{ type: string } & Record<string, any>} Message */
 /** @typedef {(message: Message) => Promise<any>} Send */
 
-/** @param {() => boolean} predicate */
-const waitFor = async (predicate) => {
+/** @param {() => boolean} predicate @param {() => string} [describeFailure] */
+const waitFor = async (predicate, describeFailure) => {
   const deadline = performance.now() + 5000;
   while (!predicate() && performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 5));
     m.redraw.sync();
   }
-  if (!predicate()) throw new Error('vault gate did not settle');
+  if (!predicate()) {
+    const detail = describeFailure ? `: ${describeFailure()}` : '';
+    throw new Error(`vault gate did not settle${detail}`);
+  }
 };
 
 /** @param {{initialized:boolean, prfEnrolled:boolean}} vault */
@@ -271,6 +274,224 @@ describe('sidepanel.vault-gate passphrase errors', () => {
       expect(sent.length).toBe(1);
     } finally { unmount(); }
   });
+
+  it('B25: keeps creation disabled until status confirms no vault exists, offers unlock when one exists, and blocks extra passkey or initialize retries', async () => {
+    /** @type {Message[]} */ const sent = [];
+    let nextReply = /** @type {any} */ ({
+      ok: false,
+      code: 'vault-authority-channel-lost',
+      error: 'vault authority lease changed',
+    });
+    let statusReply = /** @type {any} */ ({
+      ok: true,
+      enrolled: false,
+      vault: { initialized: false, locked: true },
+    });
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), async (message) => {
+      sent.push(message);
+      if (message.type === 'vault/prfStatus') return statusReply;
+      return nextReply;
+    });
+    try {
+      if (HAVE_WEBAUTHN) {
+        const link = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Use a passphrase instead');
+        link?.click();
+        m.redraw.sync();
+      }
+      for (const id of ['#pass', '#pass2']) {
+        const field = /** @type {HTMLInputElement} */ (root.querySelector(id));
+        field.value = 'fixture passphrase';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).requestSubmit();
+      await waitFor(() => root.querySelector('#vault-error') !== null);
+      const firstErr = root.querySelector('#vault-error')?.textContent ?? '';
+      expect(firstErr).toContain('restarted before it could confirm');
+      expect(firstErr).toContain('Check status');
+      expect(firstErr.includes('Peerd reconciles')).toBe(false);
+      // Never auto-replays vault/initialize, and keeps creation disabled until status check confirms no vault exists.
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(1);
+      const createBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('button[type="submit"]'));
+      expect(createBtn?.disabled).toBe(true);
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(1);
+
+      // Explicit Check status confirms no vault exists and re-enables creation without replaying initialize.
+      const checkBtn = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Check status');
+      expect(!!checkBtn).toBe(true);
+      checkBtn?.click();
+      await waitFor(() => sent.some(({ type }) => type === 'vault/prfStatus') && createBtn?.disabled === false);
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(1);
+
+      // Next attempt returns uncertain outcome: creation is disabled again until status check runs.
+      nextReply = {
+        ok: false,
+        code: 'vault-authority-channel-lost',
+        error: 'vault authority lease changed',
+        outcomeKnown: false,
+      };
+      statusReply = {
+        ok: true,
+        enrolled: false,
+        vault: { initialized: true, locked: true, prfEnrolled: false, hasRecovery: true },
+      };
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).requestSubmit();
+      await waitFor(() => root.querySelector('#vault-error')?.textContent?.includes('did not confirm whether that finished') === true);
+      expect(root.querySelector('#vault-error')?.textContent).toContain('Check status');
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(2);
+      expect(/** @type {HTMLButtonElement | null} */ (root.querySelector('button[type="submit"]'))?.disabled).toBe(true);
+
+      // Check status discovers an existing locked vault: offers unlock (not creation), and submitting again NEVER sends a third vault/initialize.
+      const checkBtn2 = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Check status');
+      expect(!!checkBtn2).toBe(true);
+      checkBtn2?.click();
+      await waitFor(() => root.querySelector('#vault-error')?.textContent?.includes('already exists') === true);
+      expect(root.querySelector('button[type="submit"]')?.textContent).toBe('Unlock');
+      /** @type {HTMLFormElement} */ (root.querySelector('form')).requestSubmit();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(2);
+    } finally { unmount(); }
+  });
+
+  if (HAVE_WEBAUTHN) it('B25: passkey setup stays disabled until Check status confirms no vault exists, offers unlock when one exists, and never requests a second passkey', async () => {
+    /** @type {Message[]} */ const sends = [];
+    const origCreate = navigator.credentials.create;
+    let createCalls = 0;
+    navigator.credentials.create = async () => {
+      createCalls += 1;
+      return /** @type {any} */ ({
+        rawId: new Uint8Array(16).fill(7).buffer,
+        response: { getTransports: () => ['internal'] },
+        getClientExtensionResults: () => ({
+          prf: { enabled: true, results: { first: new Uint8Array(32).fill(9).buffer } },
+        }),
+      });
+    };
+    const send = async (/** @type {Message} */ message) => {
+      sends.push(message);
+      if (message.type === 'vault/initializeWithPasskey') {
+        return { ok: false, outcomeKnown: false, code: 'vault-authority-timeout' };
+      }
+      if (message.type === 'vault/prfStatus') {
+        return {
+          ok: true,
+          enrolled: true,
+          vault: { initialized: true, locked: true, prfEnrolled: true, hasRecovery: false },
+        };
+      }
+      return { ok: true };
+    };
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), send);
+    try {
+      const leadBtn = () => /** @type {HTMLButtonElement | null} */ (root.querySelector('button.primary'));
+      await waitFor(() => leadBtn() !== null && !leadBtn()?.disabled);
+      leadBtn()?.click();
+      await waitFor(() => root.querySelector('#vault-error')?.textContent?.includes('Check status') === true);
+      expect(createCalls).toBe(1);
+      expect(leadBtn()?.disabled).toBe(true);
+
+      // Clicking the disabled passkey creation button must never request a second passkey.
+      leadBtn()?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(createCalls).toBe(1);
+      expect(sends.filter(({ type }) => type === 'vault/initializeWithPasskey').length).toBe(1);
+
+      // Check status discovers an existing locked passkey vault -> offers unlock, no extra passkey requested.
+      const checkBtn = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Check status');
+      expect(!!checkBtn).toBe(true);
+      checkBtn?.click();
+      await waitFor(() => root.textContent?.includes('Unlock with passkey') === true);
+      expect(root.querySelector('#vault-error')?.textContent).toContain('already exists');
+      expect(createCalls).toBe(1);
+      expect(sends.filter(({ type }) => type === 'vault/initializeWithPasskey').length).toBe(1);
+    } finally {
+      navigator.credentials.create = origCreate;
+      unmount();
+    }
+  });
+
+  it('B25: two passphrase submits in the same frame before redraw send only one vault/initialize', async () => {
+    /** @type {Message[]} */ const sent = [];
+    /** @type {(reply: any) => void} */ let finishInit = () => {};
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), async (message) => {
+      sent.push(message);
+      if (message.type === 'vault/initialize') {
+        return new Promise((resolve) => { finishInit = resolve; });
+      }
+      return { ok: true };
+    });
+    try {
+      if (HAVE_WEBAUTHN) {
+        const link = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Use a passphrase instead');
+        link?.click();
+        m.redraw.sync();
+      }
+      for (const id of ['#pass', '#pass2']) {
+        const field = /** @type {HTMLInputElement} */ (root.querySelector(id));
+        field.value = 'fixture passphrase';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const form = /** @type {HTMLFormElement} */ (root.querySelector('form'));
+      // Submit twice synchronously before Mithril redraws with the first request still pending.
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(1);
+      finishInit({ ok: true });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sent.filter(({ type }) => type === 'vault/initialize').length).toBe(1);
+    } finally { unmount(); }
+  });
+
+  if (HAVE_WEBAUTHN) it('B25: two passkey setup clicks in the same frame before redraw call credentials.create and vault/initializeWithPasskey once', async () => {
+    /** @type {Message[]} */ const sends = [];
+    const origCreate = navigator.credentials.create;
+    let createCalls = 0;
+    /** @type {(cred: any) => void} */ let finishCreate = () => {};
+    navigator.credentials.create = async () => {
+      createCalls += 1;
+      return new Promise((resolve) => {
+        finishCreate = resolve;
+      });
+    };
+    /** @type {(reply: any) => void} */ let finishInit = () => {};
+    const send = async (/** @type {Message} */ message) => {
+      sends.push(message);
+      if (message.type === 'vault/initializeWithPasskey') {
+        return new Promise((resolve) => { finishInit = resolve; });
+      }
+      return { ok: true };
+    };
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), send);
+    try {
+      const leadBtn = () => /** @type {HTMLButtonElement | null} */ (root.querySelector('button.primary'));
+      await waitFor(() => leadBtn() !== null && !leadBtn()?.disabled);
+      const btn = /** @type {HTMLButtonElement} */ (leadBtn());
+      // Two clicks synchronously in the same frame before any redraw disables the button.
+      btn.click();
+      btn.click();
+      await waitFor(() => createCalls >= 1);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(createCalls).toBe(1);
+      finishCreate({
+        rawId: new Uint8Array(16).fill(7).buffer,
+        response: { getTransports: () => ['internal'] },
+        getClientExtensionResults: () => ({
+          prf: { enabled: true, results: { first: new Uint8Array(32).fill(9).buffer } },
+        }),
+      });
+      await waitFor(() => sends.some(({ type }) => type === 'vault/initializeWithPasskey'));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(createCalls).toBe(1);
+      expect(sends.filter(({ type }) => type === 'vault/initializeWithPasskey').length).toBe(1);
+      finishInit({ ok: true });
+      await new Promise((r) => setTimeout(r, 15));
+    } finally {
+      navigator.credentials.create = origCreate;
+      unmount();
+    }
+  });
 });
 
 if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential authority', () => {
@@ -309,7 +530,24 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
       expect(typeof commits[0].credentialId).toBe('string');
       expect(typeof commits[0].prfSalt).toBe('string');
       expect(typeof commits[0].prfOutput).toBe('string');
-      expect(root.textContent).toContain('Wait a moment while Peerd reconciles');
+      expect(root.textContent).toContain('Check status');
+      expect(root.textContent?.includes('Peerd reconciles')).toBe(false);
+      // B25: passkey creation stays disabled until Check status confirms no vault exists, so no second passkey is ever requested.
+      const origCreate = navigator.credentials.create;
+      let extraCreates = 0;
+      navigator.credentials.create = function (/** @type {CredentialCreationOptions | undefined} */ options) {
+        extraCreates += 1;
+        return origCreate.call(this, options);
+      };
+      try {
+        const retryBtn = /** @type {HTMLButtonElement | undefined} */ (platformButton());
+        expect(retryBtn?.disabled).toBe(true);
+        retryBtn?.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(extraCreates).toBe(0);
+      } finally {
+        navigator.credentials.create = origCreate;
+      }
     } finally { unmount(); }
   });
 
@@ -340,7 +578,7 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
         'did not confirm whether that finished') === true);
       expect(sends.filter(({ type }) => type === 'vault/prfStatus').length).toBe(1);
       expect(sends.filter(({ type }) => type === 'vault/unlockPrf').length).toBe(1);
-      expect(root.textContent).toContain('Wait a moment while Peerd reconciles');
+      expect(root.textContent?.includes('Peerd reconciles')).toBe(false);
     } finally { unmount(); }
   });
 });

@@ -22,6 +22,7 @@ import { TodoCard } from './todo-card.js';
 import { ActorFabric } from './actor-fabric.js';
 import { ContextInspector } from './context-inspector.js';
 import { VaultGate } from './vault-gate-lazy.js';
+import { ModalDialog } from '/shared/ui/dialog.js';
 import { composerForState, composerUnavailableCopy } from '../provider-readiness.js';
 
 // The transfer section's Blob + anchor pattern — the panel document is a
@@ -411,10 +412,21 @@ export const ChatView = {
 
       ui.unlockPromptOpen && vaultLocked ? (() => {
         const promptDraft = ui.lockedPromptDraft;
-        return m('.vault-prompt-backdrop', {
-          role: 'dialog',
-          'aria-modal': 'true',
+        const closePrompt = () => {
+          ui.unlockPromptOpen = false;
+          ui.unlockedFromThisPrompt = false;
+          ui.lockedPromptDraft = null;
+        };
+        return m(ModalDialog, {
+          class: 'vault-prompt-backdrop',
           'aria-label': state.vault?.initialized ? 'Unlock your agent' : 'Set up your agent',
+          onclose: closePrompt,
+          fallbackFocus: () => {
+            const composerEl = document.querySelector('.input-bar textarea');
+            if (composerEl instanceof HTMLElement && !/** @type {HTMLTextAreaElement} */ (composerEl).disabled) {
+              composerEl.focus({ preventScroll: true });
+            }
+          },
         }, m('.vault-prompt-card', [
           m(VaultGate, {
             state,
@@ -429,11 +441,7 @@ export const ChatView = {
           }),
           m('.vault-prompt-actions', m('button.secondary', {
             type: 'button',
-            onclick: () => {
-              ui.unlockPromptOpen = false;
-              ui.unlockedFromThisPrompt = false;
-              ui.lockedPromptDraft = null;
-            },
+            onclick: closePrompt,
           }, 'Cancel')),
         ]));
       })() : null,

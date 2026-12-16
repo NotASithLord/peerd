@@ -692,7 +692,7 @@ const APP_STATES = [
         await rec.visualPage('home-browser-find', page, { beforeShot: quiet });
         await key(page, 'Escape');
         rec.check('Escape closes the find dialog and returns focus to the search button',
-          !!await focusIs(page, '.new-search') && await evalIn(page, `!document.querySelector('dialog.find-dialog')`), await focusOf(page));
+          !!await until(page, `!document.querySelector('dialog.find-dialog') && !!document.activeElement?.matches('.new-search')`, 3_000), await focusOf(page));
 
         await press(page, '.start-tile', 'Plain app');
         rec.check('the tile opens the selected app', await checkApp(ctx, page, plain,

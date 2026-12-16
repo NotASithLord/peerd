@@ -98,4 +98,137 @@ describe('App-native actor chat route', () => {
       expect(deliveries).toHaveLength(phase === 'delivery' ? 1 : 0);
     }
   });
+
+  test('B27: checkOnly keys delivery results strictly by operationId across restarts, never matching by text or returning definite failure on miss', async () => {
+    const store = new Map<string, any>();
+    const sessionCache = {
+      sessionGet: async (key: string) => store.get(key),
+      sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+    };
+
+    let settleFirst!: (value: any) => void;
+    const deliveries: any[] = [];
+    const firstWorker = makeHarness({
+      sessionCache,
+      messageActor: async (request: any) => {
+        deliveries.push(request);
+        if (deliveries.length === 1) {
+          return new Promise((resolve) => { settleFirst = resolve; });
+        }
+        return { ok: true, content: 'Second reply for same text' };
+      },
+      timeoutMs: 5,
+    });
+
+    const timedOut = await firstWorker.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Same prompt text', operationId: 'op-b27-first',
+    }, firstWorker.sender);
+    expect(timedOut).toMatchObject({ ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' });
+    expect(deliveries).toHaveLength(1);
+
+    // While still running in-memory, checkOnly reports pending and never sends again.
+    const pendingCheck = await firstWorker.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-first', message: 'Same prompt text',
+    }, firstWorker.sender);
+    expect(pendingCheck).toMatchObject({ ok: false, outcomeKnown: false, status: 'pending', retryable: false });
+    expect(deliveries).toHaveLength(1);
+
+    // Once the first turn replies, checkOnly returns its reply and persists it by operationId.
+    settleFirst({ ok: true, content: 'First reply for same text' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const settledCheck = await firstWorker.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-first',
+    }, firstWorker.sender);
+    expect(settledCheck).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', content: 'First reply for same text' });
+    expect(deliveries).toHaveLength(1);
+
+    // A second send with the SAME text and a DIFFERENT operationId stores its own distinct receipt.
+    const secondResult = await firstWorker.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Same prompt text', operationId: 'op-b27-second',
+    }, firstWorker.sender);
+    expect(secondResult).toMatchObject({ ok: true, content: 'Second reply for same text' });
+    expect(deliveries).toHaveLength(2);
+
+    // After a worker restart (new handler instance sharing sessionCache), both operationIds
+    // resolve strictly to their own persisted results, even though both used the same text.
+    const restarted = makeHarness({
+      sessionCache,
+      sessions: {
+        get: async () => ({
+          parentSessionId: 'owner-root',
+          messages: [
+            { role: 'user', content: 'Same prompt text' },
+            { role: 'assistant', content: 'First reply for same text' },
+            { role: 'user', content: 'Same prompt text' },
+            { role: 'assistant', content: 'Second reply for same text' },
+          ],
+        }),
+      },
+    });
+    const firstAfterRestart = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-first', message: 'Same prompt text',
+    }, restarted.sender);
+    expect(firstAfterRestart).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', content: 'First reply for same text' });
+
+    const secondAfterRestart = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-second', message: 'Same prompt text',
+    }, restarted.sender);
+    expect(secondAfterRestart).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', content: 'Second reply for same text' });
+
+    // A third, unseen operationId with the SAME message text MUST NOT match the old replies by text,
+    // and MUST NOT return a definite failure (outcomeKnown: true); it must stay unknown.
+    const unmatchedSameText = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-unseen-same-text', message: 'Same prompt text',
+    }, restarted.sender);
+    expect(unmatchedSameText).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
+
+    // A missing message (not in receipts and not in session messages) MUST also stay unknown,
+    // never a definite failure that would restore the draft and allow a duplicate send.
+    const missingMessage = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-missing', message: 'Never persisted text',
+    }, restarted.sender);
+    expect(missingMessage).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
+    expect(restarted.calls).toHaveLength(0);
+  });
+
+  test('B27: rejecting messageActor after dispatch returns outcomeKnown false and keeps checkOnly unknown, while pre-dispatch failure records a matching failed receipt', async () => {
+    const store = new Map<string, any>();
+    const sessionCache = {
+      sessionGet: async (key: string) => store.get(key),
+      sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+    };
+
+    const postDispatchReject = makeHarness({
+      sessionCache,
+      messageActor: async () => { throw new Error('transport dropped after dispatch'); },
+    });
+    const immediate = await postDispatchReject.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'May have landed', operationId: 'op-b27-reject-after-dispatch',
+    }, postDispatchReject.sender);
+    expect(immediate).toMatchObject({ ok: false, outcomeKnown: false, outcomeKind: 'unknown', retryable: false });
+
+    const checkAfterReject = await postDispatchReject.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-reject-after-dispatch',
+    }, postDispatchReject.sender);
+    expect(checkAfterReject).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
+
+    const preDispatchFail = makeHarness({
+      sessionCache,
+      ensureAppActorBinding: async () => null,
+    });
+    const failed = await preDispatchFail.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Never dispatched', operationId: 'op-b27-pre-dispatch-fail',
+    }, preDispatchFail.sender);
+    expect(failed).toMatchObject({ ok: false, outcomeKnown: true });
+
+    const matchedFailReceipt = await postDispatchReject.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-pre-dispatch-fail',
+    }, postDispatchReject.sender);
+    expect(matchedFailReceipt).toMatchObject({
+      ok: false,
+      outcomeKnown: true,
+      status: 'failed',
+      operationId: 'op-b27-pre-dispatch-fail',
+    });
+  });
 });

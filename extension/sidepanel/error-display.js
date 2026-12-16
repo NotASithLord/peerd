@@ -21,7 +21,7 @@ export const mapError = (e) => {
   if (e === 'provider-key-missing') return 'No API key yet — add one in Settings.';
   if (e === 'unknown-provider') return 'The selected provider is unavailable. Choose another provider in Settings.';
   if (e === 'session-not-found') return 'This chat is unavailable. Open another chat or start a new one.';
-  if (e === 'actor-recovery-pending') return 'Actor recovery is still being recorded. Wait a moment, then send again.';
+  if (e === 'actor-recovery-pending') return 'Peerd is still finishing startup. Wait a moment, then send again.';
   if (e === 'spend-limit-reached') return 'Spend limit reached — the agent was halted. Raise the limit in Settings to continue.';
 
   // Hard account limit (out of credit / over a spend or usage cap). The SW's

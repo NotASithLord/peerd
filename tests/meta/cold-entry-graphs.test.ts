@@ -42,10 +42,11 @@ const richUiEntries = {
 // Restored original five-colour outlined wordmark (unique clipIds per placement)
 // and five-stripe icon paths in shared/peerd-logo.js and home/first-tab.js. Exact.
 // Public-route setup gate, Discover network-choice-only mount, visible Finish setup,
-// and rail deep-link activeView persistence in home.js. Exact.
+// rail deep-link activeView persistence, shared modal unlock prompts (shared/ui/dialog.js),
+// window-scoped panel visibility, and explicit known-refusal send guidance. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 63, graphBytes: 672_900 },
-  home: { modules: 68, graphBytes: 783_882 },
+  sidepanel: { modules: 64, graphBytes: 688_623 },
+  home: { modules: 69, graphBytes: 801_491 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';

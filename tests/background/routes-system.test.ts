@@ -144,9 +144,34 @@ describe('surfaces + sidepanel', () => {
     const r = makeRoutes(baseDeps());
     expect(await r['surfaces/get']()).toEqual({ ok: true, sidePanelOpen: true });
   });
-  test('sidepanel/close delegates', async () => {
+  test('B22: surfaces/get checks the caller window and sidepanel/close scopes to the caller window', async () => {
+    const closedWindows: unknown[] = [];
+    const r = makeRoutes(baseDeps({
+      uiPorts: {
+        hasNamed: (n: string) => n === 'sidepanel',
+        hasSidePanelOpen: (windowId: number | null) => windowId === 1,
+      },
+      closeSidePanel: async (windowId?: number) => {
+        closedWindows.push(windowId ?? null);
+        return { ok: true };
+      },
+    }));
+    expect(await r['surfaces/get']({ type: 'surfaces/get' }, { tab: { id: 10, windowId: 1 } }))
+      .toEqual({ ok: true, sidePanelOpen: true });
+    expect(await r['surfaces/get']({ type: 'surfaces/get' }, { tab: { id: 20, windowId: 2 } }))
+      .toEqual({ ok: true, sidePanelOpen: false });
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close' }, { tab: { id: 20, windowId: 2 } }))
+      .toEqual({ ok: true });
+    expect(closedWindows).toEqual([2]);
+
+    // Unknown window must not trigger an unscoped native close.
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close' }, {})).toEqual({ ok: true, closed: false });
+    expect(closedWindows).toEqual([2]);
+  });
+  test('sidepanel/close delegates when windowId is known and no-ops when unknown', async () => {
     const r = makeRoutes(baseDeps());
-    expect(await r['sidepanel/close']()).toEqual({ ok: true });
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close', windowId: 7 })).toEqual({ ok: true });
+    expect(await r['sidepanel/close']()).toEqual({ ok: true, closed: false });
   });
 });
 

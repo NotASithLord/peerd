@@ -77,6 +77,40 @@ test('a panel listener hears the state at once, then each change the kernel push
   } finally { scope.document = saved; }
 });
 
+test('B22: surfaces/changed ignores another window and close scopes to the caller window', async () => {
+  const scope = globalThis as { document?: unknown };
+  const saved = scope.document;
+  scope.document = { getElementById: () => null };
+  try {
+    let push: (message: unknown) => void = () => {};
+    const sent: unknown[] = [];
+    const api = new Function('browser', `'use strict';
+      ${source.replace("import browser from '/shared/browser-api.js';", '').replace(/^export const /gm, 'const ')}
+      return { resolveTabId, closePanel, onPanelOpenChange, listenForSurfaceChanges };
+    `)({
+      tabs: { getCurrent: async () => ({ id: 88, windowId: 2 }) },
+      sidePanel: { open: () => Promise.resolve() },
+      runtime: {
+        onMessage: { addListener: (listener: (message: unknown) => void) => { push = listener; } },
+        sendMessage: async (message: unknown) => { sent.push(message); return { ok: true }; },
+      },
+    });
+    api.resolveTabId();
+    await Promise.resolve();
+    const seen: boolean[] = [];
+    api.listenForSurfaceChanges();
+    api.onPanelOpenChange((open: boolean) => { seen.push(open); });
+    // Window 1 has the panel open, window 2 does not: stay closed.
+    push({ type: 'surfaces/changed', sidePanelOpen: true, sidePanelWindowIds: [1] });
+    // Window 2 opens its own panel: flip to open.
+    push({ type: 'surfaces/changed', sidePanelOpen: true, sidePanelWindowIds: [1, 2] });
+    // Closing in window 2 sends windowId: 2.
+    api.closePanel();
+    expect(seen).toEqual([false, true]);
+    expect(sent).toEqual([{ type: 'sidepanel/close', windowId: 2 }]);
+  } finally { scope.document = saved; }
+});
+
 test('the chip draws the wordmark from the same paths and tile colours as the shared logo', () => {
   const logo = readFileSync('extension/shared/peerd-logo.js', 'utf8');
   const paths = [...source.matchAll(/^const WORDMARK_[PERD] = '([^']+)';$/gm)].map(match => match[1]);

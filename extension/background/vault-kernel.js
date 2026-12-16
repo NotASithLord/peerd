@@ -1199,7 +1199,19 @@ const routes = {
   'repository/kernel-fetch': async () => ({
     ok: false, error: 'repository-private-channel-required', outcomeKnown: true,
   }),
-  'sidepanel/close': closeKernelPanel,
+  'sidepanel/close': (msg, sender) => {
+    const win = (/** @type {unknown} */ v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+    if (sender?.tab && sender.tab.windowId !== undefined && !win(sender.tab.windowId)) {
+      return { ok: true, closed: false };
+    }
+    if (msg?.windowId !== undefined && msg?.windowId !== null && !win(msg.windowId)) {
+      return { ok: true, closed: false };
+    }
+    const windowId = win(sender?.tab?.windowId)
+      ? sender.tab.windowId
+      : (win(msg?.windowId) ? msg.windowId : uiPorts.windowIdForDocument(sender?.documentId));
+    return win(windowId) ? closeKernelPanel(windowId) : { ok: true, closed: false };
+  },
   ...indexedVaultRoutes,
   ...confirmation.routes,
   ...privateTransferRoutes,
@@ -1244,10 +1256,32 @@ kernelEvents.event(
 
 const broadcastSurfaces = () => {
   const sidePanelOpen = uiPorts.hasNamed('sidepanel');
-  uiPorts.broadcast({ type: 'surfaces', sidePanelOpen });
+  const sidePanelWindowIds = uiPorts.sidePanelWindowIds();
+  uiPorts.broadcast({ type: 'surfaces', sidePanelOpen, sidePanelWindowIds });
   try {
-    void browser.runtime.sendMessage({ type: 'surfaces/changed', sidePanelOpen }).catch(noop);
+    void browser.runtime.sendMessage({
+      type: 'surfaces/changed', sidePanelOpen, sidePanelWindowIds,
+    }).catch(noop);
   } catch {}
+};
+const syncNativePanelWindow = async (/** @type {any} */ port) => {
+  if (port?.name !== 'sidepanel') return;
+  if (port.sender && typeof port.sender === 'object' && 'tab' in port.sender) return;
+  const getContexts = /** @type {any} */ (browser.runtime)?.getContexts;
+  if (typeof getContexts !== 'function') return;
+  try {
+    const contexts = await getContexts.call(browser.runtime, { contextTypes: ['SIDE_PANEL'] });
+    if (!Array.isArray(contexts) || contexts.length === 0) return;
+    const docId = typeof port.sender?.documentId === 'string' && port.sender.documentId
+      ? port.sender.documentId : null;
+    const match = docId
+      ? contexts.find((/** @type {any} */ c) => c?.documentId === docId) ?? null
+      : (contexts.length === 1 && !contexts[0]?.documentId ? contexts[0] : null);
+    if (typeof match?.windowId === 'number' && Number.isInteger(match.windowId) && match.windowId >= 0
+        && uiPorts.setSurface(port, { windowId: match.windowId })) {
+      broadcastSurfaces();
+    }
+  } catch { /* panel surface message reports the window id directly */ }
 };
 const uiPortOwner = createKernelUiPortOwner({
   uiPorts,
@@ -1265,6 +1299,7 @@ const uiPortOwner = createKernelUiPortOwner({
     return Array.isArray(states) ? states : [];
   },
   onUiConnect: async (/** @type {any} */ port, /** @type {Promise<unknown>} */ hydrated) => {
+    void syncNativePanelWindow(port);
     const replay = controllerRelays()?.onUiConnect?.(port, hydrated);
     await kernelUpdateCustody?.onUiConnect();
     await replay;

@@ -167,6 +167,27 @@
 
 .dweb-home-links { display: flex; flex-wrap: wrap; gap: 18px; padding: 10px 2px 4px; }
 
+.options-public-list {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.options-public-list li { border-bottom: 1px solid var(--border); }
+.options-public-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 4px;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 6px;
+}
+.options-public-link:hover { background: var(--hover); }
+.options-public-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.options-public-link strong { font-size: 14px; font-weight: 600; }
+.options-public-link span { font-size: 13px; color: var(--secondary); }
+
 /* why: the two buttons of the page Discover's Try opens must not touch. */
 .starter-review > button + button { margin-inline-start: 8px; }
 .starter-review-dialog p + p { margin-top: 8px; }

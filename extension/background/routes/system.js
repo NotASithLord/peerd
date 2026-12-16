@@ -10,7 +10,7 @@ export { makeSystemReadRoutes } from './system-read.js';
 
 /**
  * @param {Record<string, any>} deps
- * @returns {Record<string, (msg?: any) => any>}
+ * @returns {Record<string, (msg?: any, sender?: any) => any>}
  *   why any (not Promise): most handlers are async, but sidepanel/close and
  *   surfaces/get answer synchronously; the dispatcher awaits either.
  */
@@ -44,7 +44,13 @@ export const makeSystemRoutes = (deps) => {
     // DESIGN-12) — home's "bring chat home", the panel's close button, the
     // engine-tab toggle, and the Alt+Shift+P toggle all route through here. Now
     // works on Firefox too (sidebarAction.close); see closeSidePanel.
-    'sidepanel/close': () => closeSidePanel(),
+    'sidepanel/close': (/** @type {any} */ msg, /** @type {any} */ sender) => {
+      const windowId = typeof sender?.tab?.windowId === 'number' && Number.isInteger(sender.tab.windowId) && sender.tab.windowId >= 0
+        ? sender.tab.windowId
+        : (typeof msg?.windowId === 'number' && Number.isInteger(msg.windowId) && msg.windowId >= 0 ? msg.windowId : null);
+      if (windowId === null) return { ok: true, closed: false };
+      return closeSidePanel(windowId);
+    },
     // --- transfer: explicit settings import (dual-distribution §10) ---
     //
     // The ONLY migration path between installs (store ↔ preview). transfer/export

@@ -212,16 +212,17 @@ const OptionsApp = {
     }
     const vaultLocked = !state.vault?.initialized || state.vault.locked === true;
     if (vaultLocked) ui.suggestionsCount = null;
-    const gateSection = vaultLocked && LOCKED_SECTIONS.has(section);
+    const activeSection = section || (vaultLocked ? '' : 'providers');
+    const gateSection = vaultLocked && activeSection !== '' && LOCKED_SECTIONS.has(activeSection);
 
     const count = ui.suggestionsCount ?? 0;
     /** @param {[string, string]} entry */
     const navItem = ([id, label]) => m('a.options-nav-item', {
       href: `#!/${id}`,
-      class: section === id ? 'is-active' : '',
+      class: activeSection === id ? 'is-active' : '',
       // why aria-current: the class alone marks the active entry visually;
       // a screen reader needs the programmatic current-page state.
-      'aria-current': section === id ? 'page' : undefined,
+      'aria-current': activeSection === id ? 'page' : undefined,
     }, [
       label,
       // Memory carries the pending-suggestions badge so proposals are
@@ -231,6 +232,24 @@ const OptionsApp = {
             title: `${count} suggested note${count === 1 ? '' : 's'} awaiting review`,
           }, count)
         : null,
+    ]);
+
+    const publicLanding = () => m('.options-public-landing', [
+      m('p', 'Public settings are ready right now without unlocking. Choose a private section from the list on the left whenever you want to unlock or set up Peerd.'),
+      m('ul.options-public-list', [
+        m('li', m('a.options-public-link', { href: '#!/transfer?target=file-import' }, [
+          m('strong', 'Import an app from a file'),
+          m('span', 'Add a local app file to your library.'),
+        ])),
+        m('li', m('a.options-public-link', { href: '#!/transfer' }, [
+          m('strong', 'Backup & restore'),
+          m('span', 'Import an app file, or unlock to export and restore your settings.'),
+        ])),
+        DWEB_ENABLED ? m('li', m('a.options-public-link', { href: '#!/dweb' }, [
+          m('strong', 'Decentralized web'),
+          m('span', 'Choose whether to turn on the decentralized web and view shared apps.'),
+        ])) : null,
+      ]),
     ]);
 
     return m('.options-shell', [
@@ -250,19 +269,22 @@ const OptionsApp = {
           disabled: ui.lockBusy === true,
           onclick: () => OptionsApp.lock(vnode),
         }, [icon('lock', 16), 'Lock']) : null,
-        m('h2', SECTION_TITLES[section] ?? 'Settings'),
+        m('h2', SECTION_TITLES[activeSection] ?? 'Settings'),
         ui.lockFailed ? m('p.error', { role: 'alert' }, 'Peerd could not lock the vault. Try again.') : null,
         !vaultLocked ? m(ActorIsolationBanner, { capability: state.capabilities?.actorExecution, send }) : null,
-        gateSection
-          ? m('.vault-inline-section', m(VaultGate, { state, send, promptScope: 'agent' }))
-          : OptionsApp.section(vnode),
+        activeSection === ''
+          ? publicLanding()
+          : gateSection
+            ? m('.vault-inline-section', m(VaultGate, { state, send, promptScope: 'agent' }))
+            : OptionsApp.section(vnode, activeSection),
       ])),
     ]);
   },
 
-  /** @param {{ attrs: { state: any, send: Send, section: string, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} vnode */
-  section(vnode) {
-    const { state, send, section, target, getVaultSnapshot } = vnode.attrs;
+  /** @param {{ attrs: { state: any, send: Send, section: string, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} vnode @param {string} [resolvedSection] */
+  section(vnode, resolvedSection) {
+    const { state, send, target, getVaultSnapshot } = vnode.attrs;
+    const section = resolvedSection || vnode.attrs.section || 'providers';
     switch (section) {
       case 'providers': return m(ProvidersSection, { state, send });
       case 'behavior':  return m(BehaviorSection, { state, send });

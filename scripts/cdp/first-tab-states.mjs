@@ -213,7 +213,7 @@ export const FIRST_TAB_STATES = [
           { budgetMs: 8_000, pollMs: 80 });
         rec.check('the side panel closes', !!gone);
       } finally {
-        try { page?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
         const panelAlive = await evalIn(ctx.page, 'true').then(() => true, () => false);
         if (!panelAlive) {
           await ctx.reopenNativePanel();
@@ -282,8 +282,8 @@ export const FIRST_TAB_STATES = [
       } finally {
         releasePresence();
         for (const front of fronts) await front.close();
-        try { home?.close(); } catch { /* */ }
-        try { other?.close(); } catch { /* */ }
+        try { await home?.close(); } catch { /* */ }
+        try { await other?.close(); } catch { /* */ }
         await restorePanel(ctx, panelUrl);
       }
     },
@@ -329,7 +329,7 @@ export const FIRST_TAB_STATES = [
         rec.check('each state has its own icon, and every icon draws',
           icons?.drawn === true && new Set(icons.rows).size === 3, JSON.stringify(icons?.rows?.map((href) => href.slice(0, 40))));
         await rec.visualPage('home-tab-presence-icons', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -416,7 +416,7 @@ export const FIRST_TAB_STATES = [
           { budgetMs: 5_000, pollMs: 80 });
         rec.check('once no first-run prompt is left, the voice card shows', !!voice);
       } finally {
-        try { page?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
         await restorePanel(ctx, panelUrl).catch(() => {});
         await rpc(ctx.page, { type: 'settings/update', patch: { voiceOnboardingDismissed: voiceDismissed } }).catch(() => {});
         await resetFirstTab(ctx.page).catch(() => {});
@@ -454,7 +454,7 @@ export const FIRST_TAB_STATES = [
         rec.check('a refused "Keep it" says what failed, then what to do',
           shown === `${PRODUCT} could not turn this on. Try again, or turn it on in Settings.`, String(shown));
         await rec.visualPage('home-first-tab-offer-error', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -552,8 +552,8 @@ export const FIRST_TAB_STATES = [
         await rec.visualPage('home-first-tab-beside-panel', page);
         if (process.env.PEERD_BROWSER_WINDOW_EVIDENCE === '1') await rec.browserWindow('pinned-home-beside-panel', ctx, page);
       } finally {
-        try { page?.close(); } catch { /* */ }
-        try { second?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
+        try { await second?.close(); } catch { /* */ }
         if (!panelBack) await restorePanel(ctx, panelUrl).catch(() => {});
         await evalIn(ctx.page, `localStorage.removeItem(${JSON.stringify(HINT_KEY)})`).catch(() => {});
         await evalIn(ctx.page, storedView === null

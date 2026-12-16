@@ -2830,6 +2830,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       isVaultLocked: () => deps.vault.isLocked(),
       isTrustedSender: deps.isTrustedSender, appTabTracker: engine.appTabTracker,
       ensureAppActorBinding, sessions: shared.sessions,
+      sessionCache: deps.sessionCache,
       messageActor: actorMessaging.messageActor,
     });
     const networkCustody = deps.networkCustody;
@@ -2924,9 +2925,9 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
           || !network.tabs?.includes(tabId)) return refuseAppNetwork(appId, tabId);
       try {
         const actorSessionId = await ensureAppActorBinding(appId, ownerSessionId);
-        if (!actorSessionId) throw new Error('manifest-defined App actor could not be attached');
+        if (!actorSessionId) throw new Error('This app could not connect to Peerd.');
         const actor = await shared.sessions.get(actorSessionId);
-        if (!actor?.parentSessionId) throw new Error('manifest-defined App actor has no owner root');
+        if (!actor?.parentSessionId) throw new Error('This app could not connect to Peerd.');
         if (!attachCurrent()) return { ok: false, error: 'stale-app-attach' };
         if (engine.appTabTracker.onTabReady(
           appId, tabId, ownerSessionId, actor.parentSessionId,
@@ -2939,7 +2940,10 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         await failAppTab(appId, error, tabId);
         await syncNetworkCustody();
         return {
-          ok: false, error: error.message, actorRequired: true, retryable: true,
+          ok: false,
+          error: 'This app could not connect to Peerd. Try again.',
+          actorRequired: true,
+          retryable: true,
         };
       }
     };

@@ -244,7 +244,7 @@ const Root = {
   view: () => {
     const rawRoute = m.route.get().replace(/^\//, '');
     const [pathPart, queryPart = ''] = rawRoute.split('?');
-    const section = pathPart.split('/')[0] || 'providers';
+    const section = pathPart.split('/')[0] || '';
     const target = queryPart ? new URLSearchParams(queryPart).get('target') : null;
     return m(OptionsApp, {
       state: currentState,
@@ -258,15 +258,15 @@ const Root = {
   },
 };
 /** @type {Record<string, typeof Root>} */
-const routes = {};
+const routes = { '/': Root };
 for (const id of SECTIONS) routes[`/${id}`] = Root;
 // Contributor Metrics is deliberately preview/dev-only until the separate
 // store go/no-go. Omitting the route makes a guessed store hash fall back to
-// Providers instead of mounting a hidden consent surface.
+// bare entry instead of mounting a hidden consent surface.
 if (CHANNEL === 'preview' || CHANNEL === 'dev') routes['/contributor-metrics'] = Root;
 // Build-time literal: the store artifact has DWEB_ENABLED=false, so this route
 // (like the nav entry) is structurally dead code there.
 // codeql[js/trivial-conditional]
 if (DWEB_ENABLED) routes['/dweb'] = Root;
 
-m.route(root, '/providers', routes);
+m.route(root, '/', routes);

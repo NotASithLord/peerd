@@ -124,3 +124,21 @@ export const pageRegionLabel = (view, browser) =>
  */
 export const contentFocusStep = ({ placedByPage, hasTarget, loading }) =>
   (placedByPage ? 'keep' : hasTarget ? 'focus' : loading ? 'wait' : 'stop');
+
+/**
+ * Decide whether the native side panel owns chat in Home's own browser window.
+ * @param {{ sidePanelOpen?: unknown, sidePanelWindowIds?: unknown } | null | undefined} surface
+ * @param {number | null | undefined} homeWindowId
+ * @param {{ hasWindowLookup?: boolean }} [options]
+ * @returns {boolean}
+ */
+export const sidePanelOpenForWindow = (surface, homeWindowId, { hasWindowLookup = false } = {}) => {
+  if (!surface || typeof surface !== 'object') return false;
+  if (Array.isArray(surface.sidePanelWindowIds)) {
+    if (typeof homeWindowId === 'number' && Number.isInteger(homeWindowId)) {
+      return surface.sidePanelWindowIds.includes(homeWindowId);
+    }
+    if (hasWindowLookup) return false;
+  }
+  return Boolean(surface.sidePanelOpen);
+};

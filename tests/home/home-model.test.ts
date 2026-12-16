@@ -220,6 +220,7 @@ test('locked Home hides chat title on first vault/state signal before full snaps
       ChatListPanel: 'ChatListPanel',
       ChatView: 'ChatView',
       VaultGate: 'VaultGate',
+      ModalDialog: 'ModalDialog',
       sidePanelApi: () => null,
       peerNotifications: { list: () => [] },
       notifBanner: () => null,
@@ -503,4 +504,24 @@ test('B03: home.js renders only PeerNetworkStep on Discover with declined networ
   const manageAfter = manage.render();
   expect(walk(manageAfter, (v) => v.tag === 'LibrarySection')?.attrs?.manageId).toBe('app-42');
   expect(walk(manageAfter, (v) => v.attrs?.['data-home-action'] === 'finish-setup')).toBeNull();
+});
+
+test('B22: Home tracks side panel visibility per window and passes windowId on Bring it here', async () => {
+  const model: any = await import('../../extension/home/home-model.js');
+  expect(typeof model.sidePanelOpenForWindow).toBe('function');
+
+  // Panel open in window 1 does NOT hide Chats for Home in window 2.
+  expect(model.sidePanelOpenForWindow({ sidePanelOpen: true, sidePanelWindowIds: [1] }, 2, { hasWindowLookup: true })).toBe(false);
+  // Panel open in window 1 DOES apply to Home in window 1.
+  expect(model.sidePanelOpenForWindow({ sidePanelOpen: true, sidePanelWindowIds: [1] }, 1, { hasWindowLookup: true })).toBe(true);
+  // Before Home's own windowId resolves, another window's panel must not prematurely hide Chats.
+  expect(model.sidePanelOpenForWindow({ sidePanelOpen: true, sidePanelWindowIds: [1] }, null, { hasWindowLookup: true })).toBe(false);
+  // Without a tabs lookup API, falls back to the surface flag.
+  expect(model.sidePanelOpenForWindow({ sidePanelOpen: true, sidePanelWindowIds: [1] }, null, { hasWindowLookup: false })).toBe(true);
+
+  const homeSrc = await Bun.file('./extension/home/home.js').text();
+  expect(homeSrc).toContain('sidePanelOpenForWindow');
+  expect(homeSrc).not.toContain('applySidePanelOpen(!!msg.sidePanelOpen)');
+  expect(homeSrc).toMatch(/closeLocalPanelMessage[\s\S]{0,260}windowId:\s*homeTab\.windowId/);
+  expect(homeSrc).toMatch(/bringChatHome[\s\S]{0,120}closeLocalPanelMessage\(\)/);
 });
