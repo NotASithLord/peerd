@@ -745,6 +745,363 @@ test('B01: isolated maker at 60m05s renews local claim when started, or returns 
   }
 });
 
+test('B01 race 1: delayed empty GET_PROVIDERS reply after re-share re-checks maker and returns null (two peers and nine readers)', async () => {
+  const { toHex, utf8, fromHex } = await import('../../extension/shared/bundle/bytes.js');
+  const { byDistanceTo } = await import('../../extension/peerd-distributed/dht/distance.js');
+
+  // 1) Two-peer reproduction: held empty GET_PROVIDERS reply + delayed announcement.
+  {
+    let clock = 1000;
+    const maker = await spawn('r1-two-maker', { now: () => clock });
+    const reader = await spawn('r1-two-reader', { now: () => clock });
+    try {
+      maker.base.start();
+      reader.base.start();
+      await link(maker, reader);
+      const publishOpts = { name: 'Delayed empty reply', entry: 'index.html', files: { 'index.html': 'v1-two' } };
+      const app = await maker.base.publishApp(publishOpts);
+      await maker.base.announceProvider(app.uri);
+      expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+
+      await maker.base.unshareApp({ publisher: maker.identity.did, hash: app.hash });
+
+      // Prepare the empty GET_PROVIDERS reply first, then hold delivery.
+      const origHandle = maker.base.node.dht.handle;
+      let prepared!: () => void;
+      let releaseReply!: () => void;
+      const replyPrepared = new Promise<void>((resolve) => { prepared = resolve; });
+      const replyGate = new Promise<void>((resolve) => { releaseReply = resolve; });
+      let heldOnce = false;
+      maker.base.node.dht.handle = async (from: string, msg: any) => {
+        const resp = await origHandle(from, msg);
+        if (!heldOnce && msg?.t === 'GET_PROVIDERS') {
+          heldOnce = true;
+          prepared();
+          await replyGate;
+        }
+        return resp;
+      };
+
+      const countPromise = reader.base.knownSeederCounts([app]);
+      await replyPrepared;
+
+      // Delay the new provider announcement until after the count settles.
+      const origAnnounce = maker.base.node.dht.announceProvider;
+      let releaseAnnounce!: () => void;
+      const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
+      maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
+        await announceGate;
+        return origAnnounce(key, entry, opts);
+      };
+
+      clock += 1_000;
+      const reshared = await maker.base.publishApp({ ...publishOpts, created: app.created, expectedHash: app.hash });
+      expect(reshared.uri).toBe(app.uri);
+      const beforeDl = await reader.base.fetchApp(app.uri, { timeoutMs: 500 });
+      expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
+
+      // Release the empty reply: reader must re-check maker and return null, never 0.
+      releaseReply();
+      maker.base.node.dht.handle = origHandle;
+      expect(await countPromise).toEqual([null]);
+
+      const afterDl = await reader.base.fetchApp(app.uri, { timeoutMs: 500 });
+      expect(afterDl.manifest.publisher).toBe(maker.identity.did);
+
+      releaseAnnounce();
+      maker.base.node.dht.announceProvider = origAnnounce;
+      await maker.base.announceProvider(reshared.uri);
+      expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+    } finally {
+      for (const peer of [maker, reader]) peer.base.close();
+    }
+  }
+
+  // 2) Nine-reader reproduction: eighth prepared empty GET_PROVIDERS reply held while maker re-shares to k=8 closest.
+  {
+    let clock = 1000;
+    const maker = await spawn('r1-nine-maker', { now: () => clock });
+    const readers = await Promise.all(Array.from({ length: 9 }, (_, i) => spawn(`r1-nine-reader-${i}`, { now: () => clock })));
+    try {
+      maker.base.start();
+      for (const reader of readers) reader.base.start();
+      const publishOpts = { name: 'Nine reader delayed reply', entry: 'index.html', files: { 'index.html': 'v1-nine' } };
+      const app = await maker.base.publishApp(publishOpts);
+      await maker.base.announceProvider(app.uri);
+      const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+
+      const all = [maker, ...readers];
+      for (let i = 0; i < all.length; i++) {
+        for (let j = i + 1; j < all.length; j++) await link(all[i], all[j]);
+      }
+      for (const reader of readers) {
+        expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+      }
+
+      await maker.base.unshareApp({ publisher: maker.identity.did, hash: app.hash });
+
+      // Pick the reader farthest from appKey so announceProvider (k=8) skips it deterministically.
+      const ordered = byDistanceTo(
+        fromHex(appKey),
+        readers.map((reader) => ({ reader, id: reader.base.node.selfId })),
+      ).map((item: any) => item.reader);
+      const closestEight = ordered.slice(0, 8);
+      const ninth = ordered[8];
+
+      // Eight closest confirm 0; ninth still holds its old claim.
+      for (const reader of closestEight) {
+        expect(await reader.base.knownSeederCounts([app])).toEqual([0]);
+      }
+      expect(ninth.base.dht.cachedProviders(appKey)).toEqual([maker.identity.did]);
+
+      // Hold the 8th prepared empty GET_PROVIDERS reply to ninth.
+      let preparedCount = 0;
+      let eighthPrepared!: () => void;
+      let releaseEighth!: () => void;
+      const eighthReady = new Promise<void>((resolve) => { eighthPrepared = resolve; });
+      const eighthGate = new Promise<void>((resolve) => { releaseEighth = resolve; });
+      const restores: Array<() => void> = [];
+      for (const peer of [maker, ...closestEight]) {
+        const origHandle = peer.base.node.dht.handle;
+        restores.push(() => { peer.base.node.dht.handle = origHandle; });
+        peer.base.node.dht.handle = async (from: string, msg: any) => {
+          const resp = await origHandle(from, msg);
+          if (from === ninth.identity.did && msg?.t === 'GET_PROVIDERS' && msg.key === appKey) {
+            preparedCount += 1;
+            if (preparedCount === 8) {
+              eighthPrepared();
+              await eighthGate;
+            }
+          }
+          return resp;
+        };
+      }
+
+      const countPromise = ninth.base.knownSeederCounts([app]);
+      await eighthReady;
+
+      // Maker re-shares the same URI; the 8 closest receive ADD_PROVIDER, ninth does not.
+      clock += 1_000;
+      const reshared = await maker.base.publishApp({ ...publishOpts, created: app.created, expectedHash: app.hash });
+      expect(reshared.uri).toBe(app.uri);
+      await maker.base.announceProvider(reshared.uri);
+      for (const reader of closestEight) {
+        expect(reader.base.dht.cachedProviders(appKey)).toEqual([maker.identity.did]);
+      }
+      expect(ninth.base.dht.cachedProviders(appKey)).toBeNull();
+      const beforeDl = await ninth.base.fetchApp(app.uri, { timeoutMs: 500 });
+      expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
+
+      // Release the held empty reply: ninth must re-check maker and return null, never 0.
+      releaseEighth();
+      for (const restore of restores) restore();
+      expect(await countPromise).toEqual([null]);
+
+      const afterDl = await ninth.base.fetchApp(app.uri, { timeoutMs: 500 });
+      expect(afterDl.manifest.publisher).toBe(maker.identity.did);
+      expect(await ninth.base.knownSeederCounts([app])).toEqual([1]);
+    } finally {
+      for (const peer of [maker, ...readers]) peer.base.close();
+    }
+  }
+});
+
+test('B01 race 2: slow third release in a batch re-checks earlier results before returning', async () => {
+  const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+
+  for (const delayAnnounce of [false, true]) {
+    let clock = 1000;
+    const maker = await spawn(`r2-maker-${delayAnnounce}`, { now: () => clock });
+    const reader = await spawn(`r2-reader-${delayAnnounce}`, { now: () => clock });
+    try {
+      await link(maker, reader);
+      const app1Opts = { name: 'Batch first', entry: 'index.html', files: { 'index.html': 'batch-1' } };
+      const app1 = await maker.base.publishApp(app1Opts);
+      const app2 = await maker.base.publishApp({ name: 'Batch second', entry: 'index.html', files: { 'index.html': 'batch-2' } });
+      await maker.base.announceProvider(app1.uri);
+      await maker.base.announceProvider(app2.uri);
+
+      // Publish app3 30 s later so its claim stays live when app2 expires.
+      clock += 30_000;
+      const app3 = await maker.base.publishApp({ name: 'Batch third', entry: 'index.html', files: { 'index.html': 'batch-3' } });
+      await maker.base.announceProvider(app3.uri);
+
+      const key1 = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app1.uri))));
+      const key2 = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app2.uri))));
+      const key3 = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app3.uri))));
+
+      // Prime reader with app1 and app2, withdraw app1, and drop app3 from reader's cache so app3 runs GET_PROVIDERS.
+      expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, 1]);
+      await maker.base.unshareApp({ publisher: maker.identity.did, hash: app1.hash });
+      expect(await reader.base.knownSeederCounts([app1])).toEqual([0]);
+      reader.base.dht.forgetProvider(key3, maker.identity.did);
+
+      // Advance clock to 1 ms before app2 expires.
+      clock = 1000 + 60 * 60_000 - 1;
+      expect(reader.base.dht.cachedProviders(key2)).toEqual([maker.identity.did]);
+      expect(maker.base.dht.cachedProviders(key3)).toEqual([maker.identity.did]);
+
+      // Pause GET_PROVIDERS for app3 and observe app1/app2 manifest checks finish early.
+      let key3Paused!: () => void;
+      let releaseKey3!: () => void;
+      let app1Checked!: () => void;
+      let app2Checked!: () => void;
+      const key3PausedPromise = new Promise<void>((resolve) => { key3Paused = resolve; });
+      const key3Gate = new Promise<void>((resolve) => { releaseKey3 = resolve; });
+      const app1CheckedPromise = new Promise<void>((resolve) => { app1Checked = resolve; });
+      const app2CheckedPromise = new Promise<void>((resolve) => { app2Checked = resolve; });
+
+      const origHandle = maker.base.node.dht.handle;
+      let paused3 = false;
+      maker.base.node.dht.handle = async (from: string, msg: any) => {
+        if (!paused3 && msg?.t === 'GET_PROVIDERS' && msg.key === key3) {
+          paused3 = true;
+          key3Paused();
+          await key3Gate;
+        }
+        return origHandle(from, msg);
+      };
+
+      const origGetManifest = maker.base.node.content.getManifest;
+      let seen1 = false;
+      let seen2 = false;
+      maker.base.node.content.getManifest = (hash: string) => {
+        const res = origGetManifest(hash);
+        if (!seen1 && hash === app1.hash) { seen1 = true; app1Checked(); }
+        if (!seen2 && hash === app2.hash) { seen2 = true; app2Checked(); }
+        return res;
+      };
+
+      const batchPromise = reader.base.knownSeederCounts([app1, app2, app3]);
+      await Promise.all([key3PausedPromise, app1CheckedPromise, app2CheckedPromise]);
+      // Let app1 and app2 settle their inner promises while app3 remains paused.
+      await tick(30);
+
+      // Advance across app2 expiry (+2 ms -> 1 ms past expiry) and re-share app1.
+      clock += 2;
+      expect(maker.base.dht.cachedProviders(key2)).toBeNull();
+      expect(reader.base.dht.cachedProviders(key2)).toBeNull();
+
+      const origAnnounce = maker.base.node.dht.announceProvider;
+      let releaseAnnounce = () => {};
+      if (delayAnnounce) {
+        const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
+        maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
+          await announceGate;
+          return origAnnounce(key, entry, opts);
+        };
+      }
+
+      const reshared1 = await maker.base.publishApp({ ...app1Opts, created: app1.created, expectedHash: app1.hash });
+      expect(reshared1.uri).toBe(app1.uri);
+      if (!delayAnnounce) {
+        await maker.base.announceProvider(reshared1.uri);
+        expect(reader.base.dht.cachedProviders(key1)).toEqual([maker.identity.did]);
+      }
+
+      const beforeDl = await reader.base.fetchApp(app1.uri, { timeoutMs: 500 });
+      expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
+
+      // Release app3: batch must re-check earlier results -> [null, null, 1], never [0, 1, 1].
+      releaseKey3();
+      maker.base.node.dht.handle = origHandle;
+      maker.base.node.content.getManifest = origGetManifest;
+
+      const batch = await batchPromise;
+      expect(batch).toEqual([null, null, 1]);
+
+      const afterDl = await reader.base.fetchApp(app1.uri, { timeoutMs: 500 });
+      expect(afterDl.manifest.publisher).toBe(maker.identity.did);
+
+      if (delayAnnounce) {
+        releaseAnnounce();
+        maker.base.node.dht.announceProvider = origAnnounce;
+        await maker.base.announceProvider(reshared1.uri);
+      }
+      expect(await reader.base.knownSeederCounts([app1, app2, app3])).toEqual([1, null, 1]);
+    } finally {
+      for (const peer of [maker, reader]) peer.base.close();
+    }
+  }
+});
+
+test('B01 race 3: claim in transit subtracts elapsed request time before caching and counting', async () => {
+  const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+
+  // 1) 10 ms left at maker, 100 ms in transit -> reader must not cache or count 1.
+  {
+    let clock = 1000;
+    const maker = await spawn('r3-expired-maker', { now: () => clock });
+    const reader = await spawn('r3-expired-reader', { now: () => clock });
+    try {
+      const app = await maker.base.publishApp({ name: 'Transit expired', entry: 'index.html', files: { 'index.html': 'transit-exp' } });
+      await maker.base.announceProvider(app.uri);
+      const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      await link(maker, reader);
+
+      // Advance to 10 ms before the 60 m expiry.
+      clock = 1000 + 60 * 60_000 - 10;
+      expect(maker.base.dht.cachedProviders(appKey)).toEqual([maker.identity.did]);
+
+      const origHandle = maker.base.node.dht.handle;
+      let delayedOnce = false;
+      maker.base.node.dht.handle = async (from: string, msg: any) => {
+        const resp = await origHandle(from, msg);
+        if (!delayedOnce && msg?.t === 'GET_PROVIDERS' && msg.key === appKey) {
+          delayedOnce = true;
+          clock += 100;
+        }
+        return resp;
+      };
+
+      const count = await reader.base.knownSeederCounts([app]);
+      maker.base.node.dht.handle = origHandle;
+      expect(delayedOnce).toBe(true);
+      expect(maker.base.dht.cachedProviders(appKey)).toBeNull();
+      expect(reader.base.dht.cachedProviders(appKey)).toBeNull();
+      expect(count).toEqual([null]);
+    } finally {
+      for (const peer of [maker, reader]) peer.base.close();
+    }
+  }
+
+  // 2) 10 ms left at maker, 4 ms in transit -> 6 ms left on reader (1 at +5 ms, null at +6 ms).
+  {
+    let clock = 1000;
+    const maker = await spawn('r3-partial-maker', { now: () => clock });
+    const reader = await spawn('r3-partial-reader', { now: () => clock });
+    try {
+      const app = await maker.base.publishApp({ name: 'Transit partial', entry: 'index.html', files: { 'index.html': 'transit-part' } });
+      await maker.base.announceProvider(app.uri);
+      const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      await link(maker, reader);
+
+      clock = 1000 + 60 * 60_000 - 10;
+      const origHandle = maker.base.node.dht.handle;
+      let delayedOnce = false;
+      maker.base.node.dht.handle = async (from: string, msg: any) => {
+        const resp = await origHandle(from, msg);
+        if (!delayedOnce && msg?.t === 'GET_PROVIDERS' && msg.key === appKey) {
+          delayedOnce = true;
+          clock += 4;
+        }
+        return resp;
+      };
+
+      expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+      maker.base.node.dht.handle = origHandle;
+      expect(delayedOnce).toBe(true);
+      clock += 5; // 1 ms left
+      expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+      clock += 1; // 0 ms left -> expired
+      expect(reader.base.dht.cachedProviders(appKey)).toBeNull();
+      expect(await reader.base.knownSeederCounts([app])).toEqual([null]);
+    } finally {
+      for (const peer of [maker, reader]) peer.base.close();
+    }
+  }
+});
+
 describe('provider reachability and leases', () => {
   test('an unlinked newcomer fetches from a surviving seeder across publisher lease expiry', async () => {
     let clock = 1000;

@@ -175,6 +175,7 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
         if (!batch.length || queried.size >= 64) break;
         await Promise.all(batch.map(async (c) => {
           queried.add(c.did);
+          const startedAt = now();
           let resp;
           try { resp = await rpc(c, { t: 'GET_PROVIDERS', key }, { signal, traversal }); }
           catch { queryFailed = true; onQueryFailure?.(); if (!signal?.aborted) rt.remove(c.did); return; }
@@ -189,8 +190,9 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
             for (const item of resp.claims.slice(0, 64)) {
               if (signal?.aborted) break;
               const claim = item?.entry ?? item;
-              const ageMs = typeof item?.ageMs === 'number' ? item.ageMs : 0;
-              if (claim?.key === key) await providers.add(claim, { ageMs });
+              const ageMs = item?.ageMs === undefined ? 0 : item.ageMs;
+              const elapsedMs = Math.max(0, now() - startedAt);
+              if (claim?.key === key) await providers.add(claim, { ageMs, elapsedMs });
             }
           }
           // why: a provider identity alone is not a route. Retain the peer

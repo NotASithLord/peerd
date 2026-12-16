@@ -203,3 +203,84 @@ test('B01: provider store remove with maxTs/maxSeq never deletes a newer signed 
   expect(store.lookup(KEY)).toBeNull();
   expect(store.claims(KEY)).toBeNull();
 });
+
+test('B01: GET_PROVIDERS subtracts elapsed request time from a claim remaining lifetime', async () => {
+  const maker = await generateIdentity();
+  const reader = await generateIdentity();
+
+  // Case 1: 10 ms left at responder, 100 ms in transit -> expired on arrival.
+  {
+    let clock = 1000;
+    const makerStore = createProviderStore({ now: () => clock, ttl: 1000 });
+    const readerStore = createProviderStore({ now: () => clock, ttl: 1000 });
+    const claim = await signProvider({ key: KEY, ts: clock }, maker);
+    await makerStore.add(claim);
+    const makerNode = createDhtNode({
+      identity: maker,
+      selfId: await nodeIdOf(maker.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: makerStore,
+      rpc: async () => ({ t: 'ERR' }),
+      now: () => clock,
+    });
+    const readerNode = createDhtNode({
+      identity: reader,
+      selfId: await nodeIdOf(reader.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: readerStore,
+      rpc: async (_contact, msg) => {
+        const resp = await makerNode.handle(reader.did, msg);
+        clock += 100;
+        return resp;
+      },
+      now: () => clock,
+    });
+    await readerNode.learn(maker.did);
+
+    clock = 1990; // 10 ms left
+    let unresolved = 0;
+    await readerNode.findProviderContacts(KEY, { onUnresolvedReferral: () => { unresolved += 1; } });
+    expect(makerStore.lookup(KEY)).toBeNull();
+    expect(readerStore.lookup(KEY)).toBeNull();
+    expect(unresolved).toBe(1);
+  }
+
+  // Case 2: 10 ms left at responder, 4 ms in transit -> 6 ms left on arrival.
+  {
+    let clock = 1000;
+    const makerStore = createProviderStore({ now: () => clock, ttl: 1000 });
+    const readerStore = createProviderStore({ now: () => clock, ttl: 1000 });
+    const claim = await signProvider({ key: KEY, ts: clock }, maker);
+    await makerStore.add(claim);
+    const makerNode = createDhtNode({
+      identity: maker,
+      selfId: await nodeIdOf(maker.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: makerStore,
+      rpc: async () => ({ t: 'ERR' }),
+      now: () => clock,
+    });
+    const readerNode = createDhtNode({
+      identity: reader,
+      selfId: await nodeIdOf(reader.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: readerStore,
+      rpc: async (_contact, msg) => {
+        const resp = await makerNode.handle(reader.did, msg);
+        clock += 4;
+        return resp;
+      },
+      now: () => clock,
+    });
+    await readerNode.learn(maker.did);
+
+    clock = 1990; // 10 ms left
+    await readerNode.findProviderContacts(KEY);
+    expect(readerStore.lookup(KEY)).toEqual([maker.did]);
+    expect(readerStore.entries(KEY)).toEqual([{ entry: claim, ageMs: 994 }]);
+    clock += 5; // 1 ms left (t = 1999)
+    expect(readerStore.lookup(KEY)).toEqual([maker.did]);
+    clock += 1; // 0 ms left (t = 2000)
+    expect(readerStore.lookup(KEY)).toBeNull();
+  }
+});

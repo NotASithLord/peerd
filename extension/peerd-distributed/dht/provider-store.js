@@ -32,7 +32,7 @@ export const createProviderStore = ({
   const live = (bucket) => {
     const t = now();
     for (const [did, v] of bucket) {
-      if (t - v.addedAt > ttl) bucket.delete(did);
+      if (t - v.addedAt >= ttl) bucket.delete(did);
     }
     return bucket;
   };
@@ -56,15 +56,20 @@ export const createProviderStore = ({
     /**
      * Apply an ADD_PROVIDER. Verifies the self-signature; TTL + caps enforced.
      * @param {unknown} entry - a wire-decoded provider claim (verified below)
-     * @param {{ ageMs?: number }} [opts]
+     * @param {{ ageMs?: number, elapsedMs?: number }} [opts]
      */
-    async add(entry, { ageMs = 0 } = {}) {
+    async add(entry, { ageMs = 0, elapsedMs = 0 } = {}) {
+      const receivedAt = now();
       // why narrow after the await: an async type predicate doesn't flow
       // through `await`, but verifyProvider has now confirmed the shape.
       if (!(await verifyProvider(entry))) return { ok: false, reason: 'bad-signature' };
       const claim = /** @type {import('./records.js').ProviderEntry} */ (entry);
-      const age = typeof ageMs === 'number' && Number.isFinite(ageMs) && ageMs > 0 ? ageMs : 0;
-      if (age > ttl) return { ok: false, reason: 'expired' };
+      if (typeof ageMs !== 'number' || !Number.isFinite(ageMs) || typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs)) {
+        return { ok: false, reason: 'expired' };
+      }
+      const verifyElapsed = Math.max(0, now() - receivedAt);
+      const age = Math.max(0, ageMs) + Math.max(0, elapsedMs) + verifyElapsed;
+      if (age >= ttl) return { ok: false, reason: 'expired' };
       let bucket = byKey.get(claim.key);
       if (!bucket) {
         if (byKey.size >= maxKeys) return { ok: false, reason: 'full' };

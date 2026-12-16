@@ -861,8 +861,10 @@ export const createBaseNetwork = async ({
         providerChecks.set(reqKey, pending);
         return pending;
       };
-      const counts = await Promise.allSettled(apps.map(async ({ uri, publisher }) => {
-        if (closed) return null;
+      let finishedCount = 0;
+      const settled = await Promise.allSettled(apps.map(async ({ uri, publisher }) => {
+        try {
+          if (closed) return null;
         const { hash, did } = parsePeerdUri(uri);
         const maker = did ?? publisher ?? undefined;
         const key = await contentKey(formatPeerdUri({ did: maker, hash }));
@@ -994,21 +996,35 @@ export const createBaseNetwork = async ({
         const liveRemoteClaims = new Set(remoteCandidates(node.dht.cachedProviders(key), liveOnline));
         const liveVerified = [...verified].filter((peer) => liveRemoteClaims.has(peer));
         if (liveLocalClaim || liveVerified.length > 0) {
-          return liveVerified.length + Number(liveLocalClaim);
+          return {
+            kind: /** @type {'positive'} */ ('positive'),
+            recheck: () => {
+              if (closed) return null;
+              const nowOnline = readOnline();
+              const nowCached = node.dht.cachedProviders(key);
+              const nowLocalClaim = isLocalServing() && (nowCached?.includes(identity.did) ?? false);
+              const nowRemoteClaims = new Set(remoteCandidates(nowCached, nowOnline));
+              const stillVerified = liveVerified.filter((peer) => nowRemoteClaims.has(peer));
+              const count = stillVerified.length + Number(nowLocalClaim);
+              return count > 0 ? count : null;
+            },
+          };
         }
         if (verified.size > 0 || liveLocalServing || unverified.size > 0) return null;
 
         const finalOnline = readOnline();
+        const epochAtServiceCheck = peerSetEpoch;
         if (finalOnline.size === 0 || !didLookup || !lookupClean) return null;
         const remainingRemoteClaims = (node.dht.cachedProviders(key) ?? [])
           .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
         if (remainingRemoteClaims.length > 0) return null;
 
-        // Fresh service check across every candidate peer before reporting zero.
+        // Fresh service check across every candidate peer after the lookup before
+        // reporting zero, including peers that answered absent before the lookup.
         const servicePeers = [...new Set([
           ...[...finalOnline].filter((peer) => peer !== identity.did),
           ...(maker && maker !== identity.did && !isBlocked(maker) && dial?.retrieval ? [maker] : []),
-        ])].filter((peer) => !confirmedAbsent.has(peer));
+        ])];
 
         if (servicePeers.length > 0) {
           const verdicts = await probePeers(servicePeers);
@@ -1018,18 +1034,62 @@ export const createBaseNetwork = async ({
         if (closed) return null;
         if (isLocalServing()) {
           if (started && !hasLocalClaim()) await ensureLocalProvider(key);
-          return !closed && hasLocalClaim() ? 1 : null;
+          if (!closed && hasLocalClaim()) {
+            return {
+              kind: /** @type {'positive'} */ ('positive'),
+              recheck: () => (!closed && hasLocalClaim() ? 1 : null),
+            };
+          }
+          return null;
         }
         const settledOnline = readOnline();
         const settledClaims = (node.dht.cachedProviders(key) ?? [])
           .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
-        if (settledOnline.size > 0 && samePeerSet(finalOnline, settledOnline) && settledClaims.length === 0) {
-          return 0;
+        if (settledOnline.size > 0 && peerSetEpoch === epochAtServiceCheck && samePeerSet(finalOnline, settledOnline) && settledClaims.length === 0) {
+          const settledOrder = finishedCount + 1;
+          const recheckZero = () => {
+            if (closed || isLocalServing()) return null;
+            const nowOnline = readOnline();
+            const nowClaims = (node.dht.cachedProviders(key) ?? [])
+              .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
+            if (nowOnline.size > 0 && peerSetEpoch === epochAtServiceCheck && samePeerSet(finalOnline, nowOnline) && nowClaims.length === 0) {
+              return 0;
+            }
+            return null;
+          };
+          return {
+            kind: /** @type {'zero'} */ ('zero'),
+            settledOrder,
+            recheck: recheckZero,
+            reprobe: async () => {
+              if (recheckZero() !== 0) return false;
+              if (servicePeers.length === 0) return true;
+              const verdicts = await probePeers(servicePeers);
+              return verdicts.every(({ status }) => status === 'absent');
+            },
+          };
         }
         return null;
+        } finally {
+          finishedCount += 1;
+        }
       }));
-      // why: One unreadable address must not hide the other counts.
-      return counts.map(result => result.status === 'fulfilled' ? result.value : null);
+      /** @type {Set<number>} */
+      const cleared = new Set();
+      if (apps.length > 1) {
+        await Promise.all(settled.map(async (result, index) => {
+          if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
+          if (result.value.settledOrder >= finishedCount) return;
+          if (!(await result.value.reprobe())) cleared.add(index);
+        }));
+      }
+      // why: One unreadable address must not hide the other counts; re-check
+      // every settled result's claims when the batch returns so a slow release
+      // cannot return stale counts for earlier completions.
+      return settled.map((result, index) => {
+        if (cleared.has(index) || result.status !== 'fulfilled' || !result.value) return null;
+        return result.value.recheck();
+      });
     },
     seedApp,
 
