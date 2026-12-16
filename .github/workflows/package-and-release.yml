@@ -63,6 +63,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # why these pins: two constraints at once.
 #   1. Node-24 runtime — every action below is the first major of its line
 #      that targets node24 (clears GitHub's Node-20 deprecation warnings; no
