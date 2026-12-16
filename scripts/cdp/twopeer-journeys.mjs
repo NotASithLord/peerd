@@ -57,6 +57,7 @@ import {
   clickButton,
   clickSelector,
   setInputValue,
+  typeInputText,
   pressKey,
   listAppTabs,
 } from './twopeer-harness.mjs';
@@ -240,38 +241,153 @@ async function importAppFiles(peer, spec) {
 }
 
 async function flushPaint(page) {
-  await evalIn(page, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`).catch(() => {});
+  const painted = await evalIn(
+    page,
+    `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`,
+    true,
+  );
+  if (painted !== true) {
+    throw new Error(`flushPaint did not complete (${JSON.stringify(painted)})`);
+  }
 }
 
+const ELEMENT_VISIBLE_FN = `const isVisible = (el) => {
+  if (!el || !el.isConnected) return false;
+  if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+  if (typeof el.checkVisibility === 'function'
+      && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+    return false;
+  }
+  for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+    const cs = getComputedStyle(cur);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+    if (parseFloat(cs.opacity) === 0) return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width >= 2 && rect.height >= 2;
+};`;
+
 /**
- * Parse visible `<dt>` / `<dd>` label-value pairs from `#disc-tech-facts` so
- * `Made by` and `Version` are asserted independently of `Share link`.
+ * Read the Discover app detail header and verify that the title, maker button,
+ * and byline actually render visibly on screen (never accept hidden text).
  */
-async function readTechFacts(page) {
+async function readDiscoverHeader(page) {
   return evalIn(page, `(() => {
-    const dl = document.getElementById('disc-tech-facts');
-    if (!dl || dl.hidden) return { visible: false, facts: {} };
-    const facts = {};
-    const children = [...dl.children];
-    for (let i = 0; i < children.length; i += 1) {
-      if (children[i].tagName !== 'DT') continue;
-      const label = children[i].textContent?.trim() ?? '';
-      const dd = children[i + 1];
-      if (!label || !dd || dd.tagName !== 'DD') continue;
-      const code = dd.querySelector('.type-code');
-      const value = (code ? code.textContent : dd.textContent)?.trim() ?? '';
-      facts[label] = value;
+    ${ELEMENT_VISIBLE_FN}
+    const pageEl = document.querySelector('.disc-page');
+    if (!pageEl || !isVisible(pageEl)) {
+      return { visible: false, title: '', titleVisible: false, maker: '', makerVisible: false, byline: '', bylineVisible: false, stats: '' };
     }
-    return { visible: true, facts };
+    const titleEl = pageEl.querySelector('.disc-app-title');
+    const makerEl = pageEl.querySelector('.disc-app-maker');
+    const bylineEl = pageEl.querySelector('.disc-byline');
+    const statsEl = pageEl.querySelector('.disc-stats');
+    const titleVisible = isVisible(titleEl);
+    const makerVisible = isVisible(makerEl);
+    const bylineVisible = isVisible(bylineEl);
+    return {
+      visible: true,
+      title: titleVisible ? (titleEl?.textContent?.trim() ?? '') : '',
+      titleVisible,
+      maker: makerVisible ? (makerEl?.textContent?.trim() ?? '') : '',
+      makerVisible,
+      byline: bylineVisible ? (bylineEl?.textContent?.trim() ?? '') : '',
+      bylineVisible,
+      stats: isVisible(statsEl) ? (statsEl?.textContent?.trim() ?? '') : '',
+    };
   })()`);
 }
 
 /**
+ * Parse visible `<dt>` / `<dd>` label-value pairs from `#disc-tech-facts` so
+ * `Made by` and `Version` are asserted independently of `Share link` AND
+ * confirmed rendered on screen (not hidden in the DOM).
+ */
+async function readTechFacts(page) {
+  return evalIn(page, `(() => {
+    ${ELEMENT_VISIBLE_FN}
+    const dl = document.getElementById('disc-tech-facts');
+    if (!dl || !isVisible(dl)) return { visible: false, facts: {}, rowVisibility: {} };
+    dl.scrollIntoView({ block: 'nearest' });
+    const facts = {};
+    const rowVisibility = {};
+    const children = [...dl.children];
+    for (let i = 0; i < children.length; i += 1) {
+      if (children[i].tagName !== 'DT') continue;
+      const dt = children[i];
+      const dd = children[i + 1];
+      if (!dd || dd.tagName !== 'DD') continue;
+      const label = dt.textContent?.trim() ?? '';
+      if (!label) continue;
+      const code = dd.querySelector('.type-code');
+      const valueEl = code || dd;
+      const rowVisible = isVisible(dt) && isVisible(dd) && isVisible(valueEl);
+      rowVisibility[label] = rowVisible;
+      if (rowVisible) {
+        facts[label] = valueEl.textContent?.trim() ?? '';
+      }
+    }
+    return { visible: true, facts, rowVisibility };
+  })()`);
+}
+
+/**
+ * Verify a Discover detail page's visible title, visible maker byline, and
+ * visible Technical details `Made by` (DID) and `Version` (hash).
+ */
+async function verifyDiscoverDetailIdentity(discPage, {
+  expectedTitle,
+  expectedMakerText,
+  expectedDid,
+  expectedHash,
+  label,
+}) {
+  const expanded = await evalIn(discPage,
+    `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`);
+  if (!expanded) {
+    await clickButton(discPage, 'Technical details', '.disc-page');
+    await until(`${label}: Technical details expanded`, () => evalIn(discPage,
+      `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`), 10_000);
+  }
+  await flushPaint(discPage);
+  const header = await readDiscoverHeader(discPage);
+  const tech = await readTechFacts(discPage);
+  const ok = header.visible === true
+    && header.titleVisible === true
+    && header.title === expectedTitle
+    && header.makerVisible === true
+    && header.maker === expectedMakerText
+    && tech.visible === true
+    && tech.rowVisibility['Made by'] === true
+    && tech.rowVisibility['Version'] === true
+    && tech.facts['Made by'] === expectedDid
+    && tech.facts['Version'] === expectedHash;
+  if (!ok) {
+    throw new Error(`${label}: detail identity mismatch (${JSON.stringify({
+      expectedTitle,
+      expectedMakerText,
+      expectedDid,
+      expectedHash,
+      header,
+      tech,
+    })})`);
+  }
+  return { header, tech };
+}
+
+/**
  * Wait until a new `sendMessage({ type })` started after `afterIndex` finishes.
+ * When `docId` is provided, only RPCs started by that exact document match.
+ * When `rpcIds` is provided, only RPCs whose ID is in `rpcIds` match.
  * Fails immediately if the matching RPC throws or returns `ok !== true` (or
  * fails `validate(doneEvent)`).
  */
-async function waitForObservedRpc(page, type, afterIndex, label, { timeoutMs = 20_000, validate = null } = {}) {
+async function waitForObservedRpc(page, type, afterIndex, label, {
+  timeoutMs = 20_000,
+  validate = null,
+  docId = null,
+  rpcIds = null,
+} = {}) {
   const obs = page.observer;
   if (!obs) throw new Error(`${label}: page observer missing`);
   const hookErrors = obs.getRpcHookErrors();
@@ -283,6 +399,8 @@ async function waitForObservedRpc(page, type, afterIndex, label, { timeoutMs = 2
     for (let i = afterIndex; i < obs.rpcEvents.length; i += 1) {
       const ev = obs.rpcEvents[i];
       if (ev.type !== type) continue;
+      if (docId && ev.docId !== docId) continue;
+      if (rpcIds && !rpcIds.has(ev.id)) continue;
       if (ev.kind === 'rpc-start') startedIds.add(ev.id);
       if ((ev.kind === 'rpc-done' || ev.kind === 'rpc-throw') && startedIds.has(ev.id)) {
         if (ev.kind === 'rpc-throw' || ev.ok !== true) {
@@ -299,12 +417,14 @@ async function waitForObservedRpc(page, type, afterIndex, label, { timeoutMs = 2
 }
 
 /**
- * Open Discover in browser shell with DOM and runtime message observers
- * installed BEFORE navigation so List and detail values are captured from
- * first paint and preserved across refreshes.
+ * Open Discover with DOM and runtime message observers installed BEFORE
+ * navigation so List and detail values are captured from first paint and
+ * preserved across refreshes. Pass `shell: null` for plain Home mode where
+ * `.disc-refresh` renders.
  */
-async function openDiscover(peer, { layout = 'pictures' } = {}) {
+async function openDiscover(peer, { layout = 'pictures', shell = 'browser' } = {}) {
   const page = await peer.openShellPage('discover', '.disc-home', {
+    shell,
     beforeNavigate: (p) => installPageObserver(p, {
       observeDiscover: true,
       observeRuntimeMessages: true,
@@ -312,11 +432,12 @@ async function openDiscover(peer, { layout = 'pictures' } = {}) {
     }),
   });
   if (layout === 'list') {
-    await until('List view button ready', () => evalIn(page, `!!document.querySelector('button[aria-label="List view"]')`), 15_000);
-    const pressed = await evalIn(page, `document.querySelector('button[aria-label="List view"]')?.getAttribute('aria-pressed') === 'true'`);
+    const listLabel = shell === 'browser' ? 'List view' : 'List';
+    await until('List view button ready', () => evalIn(page, `!!document.querySelector('button[aria-label="${listLabel}"]')`), 15_000);
+    const pressed = await evalIn(page, `document.querySelector('button[aria-label="${listLabel}"]')?.getAttribute('aria-pressed') === 'true'`);
     if (!pressed) {
-      await clickSelector(page, 'button[aria-label="List view"]');
-      await until('List view active', () => evalIn(page, `document.querySelector('button[aria-label="List view"]')?.getAttribute('aria-pressed') === 'true'`), 10_000);
+      await clickSelector(page, `button[aria-label="${listLabel}"]`);
+      await until('List view active', () => evalIn(page, `document.querySelector('button[aria-label="${listLabel}"]')?.getAttribute('aria-pressed') === 'true'`), 10_000);
     }
   }
   return page;
@@ -325,17 +446,56 @@ async function openDiscover(peer, { layout = 'pictures' } = {}) {
 /**
  * Trigger a real Discover refresh and verify that a NEW `dweb/base/heard` read
  * actually executes and succeeds (`ok: true`, array `apps`) before returning.
- * Fails if `.disc-refresh` does nothing or if a reload suffers a failed read.
+ * - When `.disc-refresh` is present, requires the click itself (not focus or
+ *   the 4s poll) to start a `dweb/base/heard` read and fails immediately on a
+ *   dead handler even while polling is active.
+ * - When reloading (browser shell), requires the read to belong to the NEW
+ *   document ID, never the pre-reload document.
  */
 async function refreshDiscover(page) {
   await page.send('Page.bringToFront');
-  const beforeIdx = page.observer.rpcEvents.length;
+  await flushPaint(page);
   const hasRefreshBtn = await evalIn(page, `!!document.querySelector('.disc-refresh')`);
   if (hasRefreshBtn) {
-    await until('Discover refresh button enabled before click', () => evalIn(page,
-      `!!document.querySelector('.disc-refresh:not(:disabled):not(.is-spinning)')`), 15_000);
-    await clickSelector(page, '.disc-refresh');
-    await waitForObservedRpc(page, 'dweb/base/heard', beforeIdx, 'Discover refresh heard read succeeded', {
+    let beforeClickIdx = 0;
+    const clickResult = await until('Discover refresh button click started dweb/base/heard', async () => {
+      const ready = await evalIn(page, `(() => {
+        const btn = document.querySelector('.disc-refresh');
+        if (!btn || btn.disabled || btn.classList.contains('is-spinning')) return false;
+        return (globalThis.__peerdObsInFlightHeard ?? 0) === 0;
+      })()`);
+      if (!ready) return null;
+      beforeClickIdx = page.observer.rpcEvents.length;
+      const tag = `disc-refresh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await invoke(page, `async function(tag) {
+        const btn = document.querySelector('.disc-refresh');
+        if (!btn || btn.disabled || btn.classList.contains('is-spinning')) return { busy: true };
+        if ((globalThis.__peerdObsInFlightHeard ?? 0) > 0) return { busy: true };
+        globalThis.__peerdObsClickTag = tag;
+        globalThis.__peerdObsClickHeardIds = [];
+        try {
+          btn.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        } finally {
+          globalThis.__peerdObsClickTag = null;
+        }
+        return {
+          busy: false,
+          docId: globalThis.__peerdObsDocId ?? null,
+          startedIds: [...(globalThis.__peerdObsClickHeardIds ?? [])],
+        };
+      }`, [tag], 15_000, { userGesture: true });
+      if (res.busy) return null;
+      if (!res.startedIds || res.startedIds.length === 0) {
+        throw new Error('Discover refresh button click did not start a dweb/base/heard read');
+      }
+      return res;
+    }, 15_000);
+    await waitForObservedRpc(page, 'dweb/base/heard', beforeClickIdx, 'Discover refresh click heard read succeeded', {
+      docId: clickResult.docId,
+      rpcIds: new Set(clickResult.startedIds),
       timeoutMs: 20_000,
       validate: (ev) => ev.hasApps === true,
     });
@@ -344,14 +504,21 @@ async function refreshDiscover(page) {
     await flushPaint(page);
     return;
   }
-  await evalIn(page, `globalThis.__peerdDiscReloadMarker = true`);
+  const prevDocId = await evalIn(page, `globalThis.__peerdObsDocId ?? null`);
+  if (!prevDocId) throw new Error('refreshDiscover: missing observer document id before reload');
+  const beforeIdx = page.observer.rpcEvents.length;
   await page.send('Page.reload');
+  const newDocId = await until('Discover reload started new document', () => evalIn(page, `(() => {
+    const id = globalThis.__peerdObsDocId ?? null;
+    return id && id !== ${JSON.stringify(prevDocId)} ? id : null;
+  })()`).catch(() => null), 20_000);
   await waitForObservedRpc(page, 'dweb/base/heard', beforeIdx, 'Discover reload heard read succeeded', {
+    docId: newDocId,
     timeoutMs: 25_000,
     validate: (ev) => ev.hasApps === true,
   });
   await until('Discover reload rendered after successful heard read', () => evalIn(page, `(() => {
-    if (globalThis.__peerdDiscReloadMarker !== undefined) return false;
+    if (globalThis.__peerdObsDocId !== ${JSON.stringify(newDocId)}) return false;
     if (document.readyState !== 'complete') return false;
     if (!document.querySelector('.disc-home')) return false;
     if (document.querySelector('.disc-home .home-status')) return false;
@@ -373,8 +540,10 @@ async function refreshDiscover(page) {
  * `dweb/base/heard` read without navigating away from the current view.
  */
 async function waitForFreshHeardOnPage(page, label, { timeoutMs = 15_000 } = {}) {
+  const docId = await evalIn(page, `globalThis.__peerdObsDocId ?? null`);
   const beforeIdx = page.observer.rpcEvents.length;
   await waitForObservedRpc(page, 'dweb/base/heard', beforeIdx, label, {
+    docId,
     timeoutMs,
     validate: (ev) => ev.hasApps === true,
   });
@@ -394,23 +563,41 @@ async function openLibrary(peer) {
 
 async function refreshLibraryPage(page, { waitForUpdates = false } = {}) {
   await page.send('Page.bringToFront');
+  const prevDocId = await evalIn(page, `globalThis.__peerdObsDocId ?? null`);
+  if (!prevDocId) throw new Error('refreshLibraryPage: missing observer document id before reload');
   const beforeIdx = page.observer.rpcEvents.length;
-  await evalIn(page, `globalThis.__peerdReloadMarker = true`);
   await page.send('Page.reload');
-  await until('Library reloaded', () => evalIn(page,
-    `globalThis.__peerdReloadMarker === undefined && document.readyState === 'complete' && !!document.querySelector('.library-page')`).catch(() => false), 20_000);
+  const newDocId = await until('Library reloaded new document', () => evalIn(page, `(() => {
+    const id = globalThis.__peerdObsDocId ?? null;
+    return id && id !== ${JSON.stringify(prevDocId)} && document.readyState === 'complete' && !!document.querySelector('.library-page')
+      ? id : null;
+  })()`).catch(() => null), 20_000);
   await waitForObservedRpc(page, 'apps/list', beforeIdx, 'Library reload apps/list succeeded', {
+    docId: newDocId,
     timeoutMs: 20_000,
     validate: (ev) => ev.hasApps === true,
   });
   let updatesEvent = null;
   if (waitForUpdates) {
     updatesEvent = await waitForObservedRpc(page, 'dweb/base/updates', beforeIdx, 'Library reload update check succeeded', {
+      docId: newDocId,
       timeoutMs: 20_000,
       validate: (ev) => ev.hasUpdates === true,
     });
   }
   await flushPaint(page);
+  if (waitForUpdates && Array.isArray(updatesEvent?.updateKeys) && updatesEvent.updateKeys.length > 0) {
+    await until('Library rendered Update ready for reported update keys', () => invoke(page, `function(keys) {
+      for (const appId of keys) {
+        const card = document.querySelector('.library-card[data-app-id="' + appId + '"]');
+        if (!card) continue;
+        const btn = card.querySelector('.library-update');
+        if (!btn || btn.textContent?.trim() !== 'Update ready') return false;
+      }
+      return true;
+    }`, [updatesEvent.updateKeys]), 10_000);
+    await flushPaint(page);
+  }
   return { updatesEvent };
 }
 
@@ -453,7 +640,20 @@ async function waitForCountProbeValue(appTab, label) {
 function isZeroSharingText(text) {
   const s = String(text ?? '').trim();
   if (!s) return false;
-  return s === '0' || /nobody sharing/i.test(s) || /\b0\s+people\s+sharing\b/i.test(s);
+  return s === '0'
+    || /nobody sharing/i.test(s)
+    || /\b0\s+people\s+sharing\b/i.test(s)
+    || /\bno one is sharing\b/i.test(s);
+}
+
+/**
+ * True if visible Discover detail text displays ANY sharing count (0 or positive),
+ * which must never appear while a release's sharing count is unknown/unverified.
+ */
+function hasAnySharingCountText(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  return isZeroSharingText(s) || /\b\d+\s+pe(rson|ople)\s+sharing\b/i.test(s);
 }
 
 /**
@@ -669,17 +869,19 @@ async function runT07(tree) {
   await clickButton(discB, 'Technical details', '.disc-page');
   await until('Technical details expanded on A original page', () => evalIn(discB,
     `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`), 10_000);
-  const origDetailOnB = await evalIn(discB, `({
-    title: document.querySelector('.disc-page .disc-app-title')?.textContent?.trim() ?? '',
-    maker: document.querySelector('.disc-page .disc-app-maker')?.textContent?.trim() ?? '',
-    stats: document.querySelector('.disc-page .disc-stats')?.textContent?.trim() ?? '',
-  })`);
+  const origDetailOnB = await readDiscoverHeader(discB);
   const origTechOnB = await readTechFacts(discB);
-  check('B sees A as maker, 1 person sharing, and separate Made by / Version facts on original app page before installing',
-    origDetailOnB.title === 'Trail notes'
+  check('B sees visible A maker, 1 person sharing, and visible separate Made by / Version facts on original app page before installing',
+    origDetailOnB.visible === true
+    && origDetailOnB.titleVisible === true
+    && origDetailOnB.title === 'Trail notes'
+    && origDetailOnB.makerVisible === true
+    && origDetailOnB.bylineVisible === true
     && origDetailOnB.maker === 'Original by Maker Alice'
     && statParts(origDetailOnB.stats).includes('1 person sharing')
     && origTechOnB.visible === true
+    && origTechOnB.rowVisibility['Made by'] === true
+    && origTechOnB.rowVisibility['Version'] === true
     && origTechOnB.facts['Made by'] === didA
     && origTechOnB.facts['Version'] === origHash,
     { origDetailOnB, origTechOnB });
@@ -842,15 +1044,12 @@ async function runT07(tree) {
       && shareDialogCheck.disabledWhenBlank === true,
       shareDialogCheck);
 
-    // Enter a DIFFERENT draft name than the Library name ("Trail notes plus") and the 280-char note.
-    await invoke(libB, `function(name, note) {
-      const inputs = [...document.querySelectorAll('dialog.library-share[open] input[type="text"]')];
-      if (inputs.length < 2) throw new Error('expected name and note inputs in share dialog');
-      inputs[0].value = name;
-      inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
-      inputs[1].value = note;
-      inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
-    }`, [draftShareName, changeNote]);
+    // Type a DIFFERENT draft name and the 280-char note through real browser input so maxlength applies.
+    const typedName = await typeInputText(libB, 'dialog.library-share[open] input[type="text"]', draftShareName, { index: 0 });
+    const typedNote = await typeInputText(libB, 'dialog.library-share[open] input[type="text"]', changeNote, { index: 1 });
+    check('Real browser input accepts draft name and all 280 characters of change note under maxlength',
+      typedName === draftShareName && typedNote === changeNote && typedNote.length === 280,
+      { typedName, typedNoteLen: typedNote?.length });
     await until('Share my version enabled with different draft name and 280-char note', () => evalIn(libB,
       `!!document.querySelector('dialog.library-share[open] button[type="submit"]:not(:disabled)')`), 10_000);
 
@@ -1009,8 +1208,8 @@ async function runT07(tree) {
     await until('Technical details expanded on B version page', () => evalIn(discA,
       `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`), 10_000);
 
-    // Assert exact values in the selected Compare row AND the scoped details header/stats/tech-facts (not whole page).
-    const selectedDetails = await evalIn(discA, `(() => {
+    // Assert exact visible values in the selected Compare row AND the scoped details header/stats/tech-facts (not whole page).
+    const selectedCompare = await evalIn(discA, `(() => {
       const selectedRows = [...document.querySelectorAll('.disc-versions .disc-version[aria-current="true"]')];
       const sel = selectedRows[0];
       return {
@@ -1018,43 +1217,51 @@ async function runT07(tree) {
         selectedStrong: sel?.querySelector('strong')?.textContent?.trim() ?? '',
         selectedDesc: sel?.querySelector('.disc-version-desc')?.textContent?.trim() ?? '',
         selectedSharing: sel?.querySelector('.disc-muted')?.textContent?.trim() ?? '',
-        pageTitle: document.querySelector('.disc-page .disc-app-title')?.textContent?.trim() ?? '',
-        pageMaker: document.querySelector('.disc-page .disc-app-maker')?.textContent?.trim() ?? '',
-        pageByline: document.querySelector('.disc-page .disc-byline')?.textContent?.trim() ?? '',
-        pageStats: document.querySelector('.disc-page .disc-stats')?.textContent?.trim() ?? '',
       };
     })()`);
+    const selectedHeader = await readDiscoverHeader(discA);
     const selectedTech = await readTechFacts(discA);
-    check('Selected row and scoped details match B version draft name, Maker Bob, 280-char note, 1 person sharing, and separate Made by / Version facts',
-      selectedDetails.selectedRowCount === 1
-      && selectedDetails.selectedStrong === 'Maker Bob’s version'
-      && selectedDetails.selectedDesc === changeNote
-      && selectedDetails.selectedSharing === '1 person sharing'
-      && selectedDetails.pageTitle === draftShareName
-      && selectedDetails.pageMaker === 'Maker Bob’s version'
-      && selectedDetails.pageByline.includes('based on the app by you')
-      && statParts(selectedDetails.pageStats).includes('1 person sharing')
+    check('Selected row and visible scoped details match B version draft name, Maker Bob, 280-char note, 1 person sharing, and visible separate Made by / Version facts',
+      selectedCompare.selectedRowCount === 1
+      && selectedCompare.selectedStrong === 'Maker Bob’s version'
+      && selectedCompare.selectedDesc === changeNote
+      && selectedCompare.selectedSharing === '1 person sharing'
+      && selectedHeader.visible === true
+      && selectedHeader.titleVisible === true
+      && selectedHeader.title === draftShareName
+      && selectedHeader.makerVisible === true
+      && selectedHeader.bylineVisible === true
+      && selectedHeader.maker === 'Maker Bob’s version'
+      && selectedHeader.byline.includes('based on the app by you')
+      && statParts(selectedHeader.stats).includes('1 person sharing')
       && selectedTech.visible === true
+      && selectedTech.rowVisibility['Made by'] === true
+      && selectedTech.rowVisibility['Version'] === true
       && selectedTech.facts['Made by'] === didB
       && selectedTech.facts['Version'] === versionHash
       && selectedTech.facts['Version'] !== origHash,
-      { selectedDetails, selectedTech });
+      { selectedCompare, selectedHeader, selectedTech });
 
     // A adds B's version alongside A's original.
     await clickButton(discA, 'Add to Library', '.disc-page .disc-panel');
     await until('A installed B version and sees Open', () => evalIn(discA,
       `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Open'`), 30_000);
 
-    // Wait for a successful `dweb/base/updates` check and its resulting Library display BEFORE counting cards.
+    // Wait for a successful `dweb/base/updates` check and its resulting Library paint BEFORE counting cards.
     const { updatesEvent } = await refreshLibraryPage(libA, { waitForUpdates: true });
-    check('Library update check completed cleanly before verifying cards',
-      updatesEvent?.ok === true && updatesEvent?.hasUpdates === true, updatesEvent);
+    check('Library update check completed cleanly and excludes original app from updateKeys',
+      updatesEvent?.ok === true
+      && updatesEvent?.hasUpdates === true
+      && Array.isArray(updatesEvent?.updateKeys)
+      && !updatesEvent.updateKeys.includes(origAppId),
+      updatesEvent);
     const aLibraryState = await until('A Library shows both original and B version with no false update', () => evalIn(libA, `(() => {
       const cards = [...document.querySelectorAll('.library-card')];
       const origCard = document.querySelector('.library-card[data-app-id="${origAppId}"]');
       return cards.length === 2 && origCard ? {
         count: cards.length,
-        origHasUpdate: !!origCard.querySelector('.library-update'),
+        origHasUpdate: !!origCard.querySelector('.library-update')
+          || [...origCard.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Update ready'),
         names: cards.map((c) => c.querySelector('.library-name')?.textContent?.trim()),
       } : null;
     })()`), 15_000);
@@ -1188,6 +1395,7 @@ async function runT08(tree) {
   }
 
   // Share Count probe on A BEFORE B enables the peer network (0 peers at publish).
+  const didA = peerA.getDid();
   const aInfoAtPublish = await requireDistributedInfo(peerA.ctx.page, 'A info at publish');
   const aPeersAtPublish = aInfoAtPublish.peers?.length ?? -1;
   const { app: sharedProbe } = await timeStep('a-publishes-before-b-joins', () =>
@@ -1195,14 +1403,73 @@ async function runT08(tree) {
   const probeDwappId = sharedProbe.dweb.dwapp_id;
   const probeHash = sharedProbe.dweb.hash;
   check('A published Count probe while 0 peers were connected',
-    aPeersAtPublish === 0 && Boolean(probeDwappId && probeHash), { aPeersAtPublish, probeDwappId, probeHash });
+    aPeersAtPublish === 0 && Boolean(didA && probeDwappId && probeHash), { didA, aPeersAtPublish, probeDwappId, probeHash });
 
-  // 2. B enables the peer network and opens Discover List view with DOM recording
-  //    armed BEFORE first paint (no reload before sampling; fail on any 0).
+  // 2. B enables the peer network and BOTH A and B check the initial count 1
+  //    (with matching maker and version hash) BEFORE B installs Count probe.
   await timeStep('b-joins-network', () => peerB.enablePeerNetwork());
+  const discA = await openDiscover(peerA, { layout: 'list' });
   const discB = await openDiscover(peerB, { layout: 'list' });
   await waitForMutualLink(peerA, peerB, onStage, evidence);
 
+  // Also verify the manual `.disc-refresh` button (plain Home Discover) starts
+  // a `dweb/base/heard` read from the click itself, not focus or the 4s poll.
+  const discRefreshBtnPage = await openDiscover(peerB, { layout: 'list', shell: null });
+  try {
+    const refreshBtnVisible = await until('Plain Home Discover renders .disc-refresh button', () => evalIn(discRefreshBtnPage,
+      `!!document.querySelector('.disc-refresh:not(:disabled)')`), 15_000);
+    check('Plain Home Discover renders manual Refresh button', Boolean(refreshBtnVisible));
+    await refreshDiscover(discRefreshBtnPage);
+    check('Manual Refresh button click initiates a fresh dweb/base/heard read', true);
+  } finally {
+    await discRefreshBtnPage.close();
+  }
+
+  const expectedAMakerOnA = 'Original by you';
+  const expectedAMakerOnB = `Original by ${didA.slice(-8)}`;
+  const measuredCycle = [];
+
+  // Check initial count 1 on A BEFORE B installs (List + details + maker & version hash).
+  await discA.send('Page.bringToFront');
+  const aInitialList = await observeListCountUntil(
+    discA, probeDwappId, '1', 'A List view initial count 1 before B installs',
+    { sinceIndex: 0, timeoutMs: 30_000, refreshIntervalMs: 3000 },
+  );
+  const aInitialDetailSince = discA.observer.discoverDetailEvents.length;
+  await clickSelector(discA, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
+  const aInitialDetail = await observeDetailStatsUntil(
+    discA,
+    (stats) => statParts(stats).includes('1 person sharing'),
+    'A detail page initial count 1 before B installs',
+    { sinceIndex: aInitialDetailSince },
+  );
+  const aInitialIdentity = await verifyDiscoverDetailIdentity(discA, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnA,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'A initial detail identity before B installs',
+  });
+  check('A shows initial count 1 on List and details with matching maker and version hash before B installs',
+    aInitialList.cell === '1'
+    && !aInitialList.samples.some(isZeroSharingText)
+    && statParts(aInitialDetail.stats).includes('1 person sharing')
+    && !aInitialDetail.samples.some(isZeroSharingText)
+    && aInitialIdentity.tech.facts['Made by'] === didA
+    && aInitialIdentity.tech.facts['Version'] === probeHash,
+    { list: aInitialList, detail: aInitialDetail, identity: aInitialIdentity });
+  measuredCycle.push({
+    step: 'initial-before-b-install',
+    listCount: Number(aInitialList.cell),
+    detailCount: 1,
+    did: aInitialIdentity.tech.facts['Made by'],
+    hash: aInitialIdentity.tech.facts['Version'],
+  });
+  await clickSelector(discA, '.disc-back');
+  await until('A returned to Discover List view after initial 1 check', () => evalIn(discA, `!!document.querySelector('.disc-table')`), 10_000);
+
+  // Check initial count 1 on B from first display BEFORE B installs (List + details + maker & version hash).
+  await discB.send('Page.bringToFront');
   const listBeforeAdd = await observeListCountUntil(
     discB, probeDwappId, '1', 'B List view first-display count for Count probe',
     { sinceIndex: 0, timeoutMs: 30_000, refreshIntervalMs: 4500 },
@@ -1219,14 +1486,23 @@ async function runT08(tree) {
     'B detail page first-display count for Count probe',
     { sinceIndex: detailBeforeAddSince },
   );
+  const bInitialIdentity = await verifyDiscoverDetailIdentity(discB, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnB,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'B initial detail identity before installing',
+  });
   const addEnabledBefore = await until('Add to Library enabled on Count probe details', () => evalIn(discB,
     `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Add to Library'`), 15_000);
   evidence.preJoinDetailSamples = detailBeforeAdd.samples;
-  check('B detail page from first display never shows 0/Nobody sharing and shows 1 person sharing + Add to Library',
+  check('B detail page from first display never shows 0/Nobody sharing and shows 1 person sharing, matching maker/hash, and Add to Library',
     statParts(detailBeforeAdd.stats).includes('1 person sharing')
     && !detailBeforeAdd.samples.some(isZeroSharingText)
+    && bInitialIdentity.tech.facts['Made by'] === didA
+    && bInitialIdentity.tech.facts['Version'] === probeHash
     && addEnabledBefore === true,
-    detailBeforeAdd);
+    { detailBeforeAdd, bInitialIdentity });
 
   // Copy link twice while connected -> verify "Link copied." before closing each time,
   // then wait for a fresh heard read and re-check BOTH visible and background counts stay 1.
@@ -1256,8 +1532,10 @@ async function runT08(tree) {
     { sinceIndex: detailAfterCopySince, timeoutMs: 15_000 },
   );
   const heardAfterLinks = await requireHeardApps(peerB.ctx.page, 'B heard after link copies');
-  const countAfterLinks = heardAfterLinks.find((r) => r.dwapp_id === probeDwappId)?.peopleSharing;
-  check('Opening/copying link twice confirms "Link copied." each time and keeps visible and background sharing count at 1',
+  const heardRowAfterLinks = heardAfterLinks.find((r) =>
+    r.dwapp_id === probeDwappId && r.publisher === didA && r.version_id === probeHash);
+  const countAfterLinks = heardRowAfterLinks?.peopleSharing;
+  check('Opening/copying link twice confirms "Link copied." each time and keeps visible and background sharing count at 1 for the same release',
     copyStatuses.length === 2
     && copyStatuses.every((s) => s === 'Link copied.')
     && statParts(visibleAfterLinks.stats).includes('1 person sharing')
@@ -1265,14 +1543,18 @@ async function runT08(tree) {
     && countAfterLinks === 1,
     { copyStatuses, visibleAfterLinks, countAfterLinks });
 
-  // 3. B adds Count probe, verifies default saved data, and verifies 1 -> 2 on BOTH A and B.
+  // 3. B adds Count probe, verifies installed hash + default saved data, and verifies 1 -> 2 on BOTH A and B.
   await clickButton(discB, 'Add to Library', '.disc-page .disc-panel');
   await until('B installed Count probe and sees Open', () => evalIn(discB,
     `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Open'`), 30_000);
   const bAppsAfterProbe = await requireAppsList(peerB.ctx.page, 'B apps after installing Count probe');
   const bProbeMatches = bAppsAfterProbe.filter((a) => a.dweb?.dwapp_id === probeDwappId);
-  check('B has exactly one installed copy of Count probe', bProbeMatches.length === 1, { count: bProbeMatches.length });
   const bProbeRecord = bProbeMatches[0];
+  check('B has exactly one installed copy of Count probe matching A maker and exact version hash',
+    bProbeMatches.length === 1
+    && bProbeRecord?.dweb?.hash === probeHash
+    && bProbeRecord?.dweb?.publisher === didA,
+    { count: bProbeMatches.length, installedHash: bProbeRecord?.dweb?.hash, expectedHash: probeHash, publisher: bProbeRecord?.dweb?.publisher });
 
   const bProbeTab = await openAppTabWithFrameMonitor(
     peerB.ctx,
@@ -1287,15 +1569,34 @@ async function runT08(tree) {
     await bProbeTab.close();
   }
 
-  const discA = await openDiscover(peerA, { layout: 'list' });
+  await discA.send('Page.bringToFront');
+  const aCount2Since = discA.observer.discoverListEvents.length;
   const aCount2 = await observeListCountUntil(discA, probeDwappId, '2', 'A List view reaches 2 after B installs',
-    { sinceIndex: 0, refreshIntervalMs: 3000 });
+    { sinceIndex: aCount2Since, refreshIntervalMs: 3000 });
   check('A List view shows 2 people sharing after B installs', aCount2.cell === '2', aCount2);
   const aDetail2Since = discA.observer.discoverDetailEvents.length;
   await clickSelector(discA, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
   const aDetail2 = await observeDetailStatsUntil(discA, (s) => statParts(s).includes('2 people sharing'),
     'A details shows 2 people sharing', { sinceIndex: aDetail2Since });
-  check('A detail page shows "2 people sharing"', statParts(aDetail2.stats).includes('2 people sharing'), aDetail2);
+  const aDetail2Identity = await verifyDiscoverDetailIdentity(discA, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnA,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'A detail identity at count 2 after B installs',
+  });
+  check('A detail page shows "2 people sharing" with matching maker and version hash',
+    statParts(aDetail2.stats).includes('2 people sharing')
+    && aDetail2Identity.tech.facts['Made by'] === didA
+    && aDetail2Identity.tech.facts['Version'] === probeHash,
+    { aDetail2, aDetail2Identity });
+  measuredCycle.push({
+    step: 'after-b-install',
+    listCount: Number(aCount2.cell),
+    detailCount: 2,
+    did: aDetail2Identity.tech.facts['Made by'],
+    hash: aDetail2Identity.tech.facts['Version'],
+  });
   await clickSelector(discA, '.disc-back');
   await until('A returned to Discover List view', () => evalIn(discA, `!!document.querySelector('.disc-table')`), 10_000);
 
@@ -1310,15 +1611,27 @@ async function runT08(tree) {
   await clickSelector(discB, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
   const bDetail2 = await observeDetailStatsUntil(discB, (s) => statParts(s).includes('2 people sharing'),
     'B details shows 2 people sharing', { sinceIndex: bDetail2Since });
-  check('B detail page shows "2 people sharing"', statParts(bDetail2.stats).includes('2 people sharing'), bDetail2);
+  const bDetail2Identity = await verifyDiscoverDetailIdentity(discB, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnB,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'B detail identity at count 2 after B installs',
+  });
+  check('B detail page shows "2 people sharing" with matching maker and version hash',
+    statParts(bDetail2.stats).includes('2 people sharing')
+    && bDetail2Identity.tech.facts['Made by'] === didA
+    && bDetail2Identity.tech.facts['Version'] === probeHash,
+    { bDetail2, bDetail2Identity });
 
   // 3b. J18: Check 1 -> 2 -> 1 -> 2 on the SAME release (Count probe) with B STILL INSTALLED,
   //     using B stopping and resuming sharing via Network controls (NOT removal).
   const aDropSince = discA.observer.discoverListEvents.length;
   await timeStep('j18-b-stop-sharing', () => peerB.stopPeerNetwork());
   const bAppsWhileStopped = await requireAppsList(peerB.ctx.page, 'B apps while sharing stopped');
-  check('B still has Count probe installed after stopping peer network',
-    bAppsWhileStopped.filter((a) => a.dweb?.dwapp_id === probeDwappId).length === 1);
+  check('B still has Count probe installed with same version hash after stopping peer network',
+    bAppsWhileStopped.filter((a) =>
+      a.id === bProbeRecord.id && a.dweb?.dwapp_id === probeDwappId && a.dweb?.hash === probeHash).length === 1);
 
   await discA.send('Page.bringToFront');
   const aDropTo1 = await observeListCountUntil(discA, probeDwappId, '1', 'A List view drops 2 -> 1 after B stops sharing',
@@ -1327,9 +1640,26 @@ async function runT08(tree) {
   await clickSelector(discA, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
   const aDetailDropTo1 = await observeDetailStatsUntil(discA, (s) => statParts(s).includes('1 person sharing'),
     'A details drops to 1 person sharing after B stops sharing', { sinceIndex: aDetailDropSince });
-  check('On same release with B still installed, stopping sharing drops A count 2 -> 1 on List and details',
-    aDropTo1.cell === '1' && statParts(aDetailDropTo1.stats).includes('1 person sharing'),
-    { list: aDropTo1, detail: aDetailDropTo1 });
+  const aDetailDropIdentity = await verifyDiscoverDetailIdentity(discA, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnA,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'A detail identity at count 1 after B stops sharing',
+  });
+  check('On same release with B still installed, stopping sharing drops A count 2 -> 1 on List and details with matching maker/hash',
+    aDropTo1.cell === '1'
+    && statParts(aDetailDropTo1.stats).includes('1 person sharing')
+    && aDetailDropIdentity.tech.facts['Made by'] === didA
+    && aDetailDropIdentity.tech.facts['Version'] === probeHash,
+    { list: aDropTo1, detail: aDetailDropTo1, identity: aDetailDropIdentity });
+  measuredCycle.push({
+    step: 'after-b-stop-sharing',
+    listCount: Number(aDropTo1.cell),
+    detailCount: 1,
+    did: aDetailDropIdentity.tech.facts['Made by'],
+    hash: aDetailDropIdentity.tech.facts['Version'],
+  });
   await clickSelector(discA, '.disc-back');
   await until('A returned to List view before B resumes', () => evalIn(discA, `!!document.querySelector('.disc-table')`), 10_000);
 
@@ -1339,8 +1669,9 @@ async function runT08(tree) {
     await waitForMutualLink(peerA, peerB, onStage, evidence);
   });
   const bAppsAfterResume = await requireAppsList(peerB.ctx.page, 'B apps after resuming sharing');
-  check('B still holds the same single installed copy of Count probe after resuming sharing',
-    bAppsAfterResume.filter((a) => a.dweb?.dwapp_id === probeDwappId && a.id === bProbeRecord.id).length === 1);
+  check('B still holds the same single installed copy and hash of Count probe after resuming sharing',
+    bAppsAfterResume.filter((a) =>
+      a.id === bProbeRecord.id && a.dweb?.dwapp_id === probeDwappId && a.dweb?.hash === probeHash).length === 1);
 
   await discA.send('Page.bringToFront');
   const aBackTo2 = await observeListCountUntil(discA, probeDwappId, '2', 'A List view returns 1 -> 2 after B resumes sharing',
@@ -1349,15 +1680,49 @@ async function runT08(tree) {
   await clickSelector(discA, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
   const aDetailBackTo2 = await observeDetailStatsUntil(discA, (s) => statParts(s).includes('2 people sharing'),
     'A details returns to 2 people sharing after B resumes sharing', { sinceIndex: aDetailBackSince });
-  check('On same release with B still installed, resuming sharing returns A count 1 -> 2 on List and details',
-    aBackTo2.cell === '2' && statParts(aDetailBackTo2.stats).includes('2 people sharing'),
-    { list: aBackTo2, detail: aDetailBackTo2 });
+  const aDetailBackIdentity = await verifyDiscoverDetailIdentity(discA, {
+    expectedTitle: 'Count probe',
+    expectedMakerText: expectedAMakerOnA,
+    expectedDid: didA,
+    expectedHash: probeHash,
+    label: 'A detail identity at count 2 after B resumes sharing',
+  });
+  check('On same release with B still installed, resuming sharing returns A count 1 -> 2 on List and details with matching maker/hash',
+    aBackTo2.cell === '2'
+    && statParts(aDetailBackTo2.stats).includes('2 people sharing')
+    && aDetailBackIdentity.tech.facts['Made by'] === didA
+    && aDetailBackIdentity.tech.facts['Version'] === probeHash,
+    { list: aBackTo2, detail: aDetailBackTo2, identity: aDetailBackIdentity });
+  measuredCycle.push({
+    step: 'after-b-resume-sharing',
+    listCount: Number(aBackTo2.cell),
+    detailCount: 2,
+    did: aDetailBackIdentity.tech.facts['Made by'],
+    hash: aDetailBackIdentity.tech.facts['Version'],
+  });
   await clickSelector(discA, '.disc-back');
   await until('A returned to List view after 1-2-1-2 check', () => evalIn(discA, `!!document.querySelector('.disc-table')`), 10_000);
-  evidence.sameReleaseCycle = { dwappId: probeDwappId, sequence: [1, 2, 1, 2], bStillInstalled: true };
+  const measuredListSeq = measuredCycle.map((s) => s.listCount);
+  const measuredDetailSeq = measuredCycle.map((s) => s.detailCount);
+  evidence.sameReleaseCycle = {
+    dwappId: probeDwappId,
+    did: didA,
+    hash: probeHash,
+    bInstalledHash: bProbeRecord.dweb.hash,
+    measuredListSeq,
+    measuredDetailSeq,
+    steps: measuredCycle,
+    bStillInstalled: true,
+  };
+  check('Measured same-release cycle sequence is 1 -> 2 -> 1 -> 2 with matching maker and version hash at every step',
+    JSON.stringify(measuredListSeq) === JSON.stringify([1, 2, 1, 2])
+    && JSON.stringify(measuredDetailSeq) === JSON.stringify([1, 2, 1, 2])
+    && measuredCycle.every((s) => s.did === didA && s.hash === probeHash),
+    evidence.sameReleaseCycle);
 
   // 3c. Verify "unknown while unverified" on BOTH List view AND details from FIRST DISPLAY
-  //     (no reload before sampling; recording armed before opening List and details).
+  //     (no reload before sampling; recording armed on `document` immediately before navigation;
+  //     EVERY recorded unverified count must be unknown; reject 0 and any wrong positive count like 1).
   const coldCheckId = await importAppFiles(peerA, {
     name: 'Cold unverified check',
     files: { 'index.html': '<!doctype html><title>Cold unverified check</title><h1>Cold</h1>' },
@@ -1381,7 +1746,7 @@ async function runT08(tree) {
     const unverifiedDetailSamples = [];
     try {
       // Open a fresh Discover List page while A is ALREADY paused, with DOM observer
-      // installed BEFORE navigation so the very first rendered cell is recorded (no reload!).
+      // observing `document` immediately BEFORE navigation so the very first rendered cell is recorded.
       discBCold = await openDiscover(peerB, { layout: 'list' });
       let coldListCursor = 0;
       const drainColdList = () => {
@@ -1393,8 +1758,8 @@ async function runT08(tree) {
           if (unverifiedListSamples.length === 0 || unverifiedListSamples[unverifiedListSamples.length - 1] !== ev.cell) {
             unverifiedListSamples.push(ev.cell);
           }
-          if (isZeroSharingText(ev.cell)) {
-            throw new Error(`False zero in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
+          if (ev.cell !== '') {
+            throw new Error(`Non-unknown count in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
           }
         }
       };
@@ -1405,8 +1770,8 @@ async function runT08(tree) {
           if (unverifiedListSamples.length === 0 || unverifiedListSamples[unverifiedListSamples.length - 1] !== cell) {
             unverifiedListSamples.push(cell);
           }
-          if (isZeroSharingText(cell)) {
-            throw new Error(`False zero in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
+          if (cell !== '') {
+            throw new Error(`Non-unknown count in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
           }
         }
         if (cell !== '') return null;
@@ -1415,8 +1780,11 @@ async function runT08(tree) {
         return row?.peopleSharing === null ? { cell, count: row.peopleSharing } : null;
       }, 20_000);
       drainColdList();
-      check('Unverified release renders blank (unknown) from first display in List view, never 0 or Nobody sharing',
-        unverifiedList.count === null && unverifiedList.cell === '' && !unverifiedListSamples.some(isZeroSharingText),
+      check('Every recorded unverified List cell from first display is blank (unknown), rejecting 0 and wrong positive counts',
+        unverifiedList.count === null
+        && unverifiedList.cell === ''
+        && unverifiedListSamples.length >= 1
+        && unverifiedListSamples.every((s) => s === ''),
         { unverifiedList, unverifiedListSamples });
 
       // ALSO open details while A's offscreen host is STILL paused (observer already active BEFORE click!).
@@ -1430,24 +1798,26 @@ async function runT08(tree) {
           offer: document.querySelector('.disc-page .disc-offer')?.textContent?.trim() ?? '',
         })`);
         if (unverifiedDetailSamples.length === 0
-            || unverifiedDetailSamples[unverifiedDetailSamples.length - 1].stats !== detailSnap.stats) {
+            || unverifiedDetailSamples[unverifiedDetailSamples.length - 1].stats !== detailSnap.stats
+            || unverifiedDetailSamples[unverifiedDetailSamples.length - 1].offer !== detailSnap.offer) {
           unverifiedDetailSamples.push(detailSnap);
         }
-        if (isZeroSharingText(detailSnap.stats) || isZeroSharingText(detailSnap.offer)) {
-          throw new Error(`False zero in details while unverified: ${JSON.stringify(detailSnap)}`);
+        if (hasAnySharingCountText(detailSnap.stats) || hasAnySharingCountText(detailSnap.offer)) {
+          throw new Error(`Non-unknown count in details while unverified: ${JSON.stringify(detailSnap)}`);
         }
         await sleep(120);
       }
       const observedColdDetails = discBCold.observer.discoverDetailEvents.slice(coldDetailStartIdx);
       for (const ev of observedColdDetails) {
-        if (isZeroSharingText(ev.stats) || isZeroSharingText(ev.offer)) {
-          throw new Error(`False zero observed by DOM observer in details while unverified: ${JSON.stringify(ev)}`);
+        if (hasAnySharingCountText(ev.stats) || hasAnySharingCountText(ev.offer)) {
+          throw new Error(`Non-unknown count observed by DOM observer in details while unverified: ${JSON.stringify(ev)}`);
         }
       }
-      check('Unverified release detail page from first display never shows 0 or Nobody sharing while unverified',
-        !unverifiedDetailSamples.some((s) => isZeroSharingText(s.stats) || isZeroSharingText(s.offer))
-        && !unverifiedDetailSamples.some((s) => /\b\d+\s+pe(rson|ople)\s+sharing\b/i.test(s.stats))
-        && !observedColdDetails.some((s) => isZeroSharingText(s.stats) || isZeroSharingText(s.offer)),
+      check('Every recorded unverified detail sample (observer + timed polls) shows unknown count only, rejecting 0 and wrong positive counts',
+        unverifiedDetailSamples.length >= 1
+        && observedColdDetails.length >= 1
+        && unverifiedDetailSamples.every((s) => !hasAnySharingCountText(s.stats) && !hasAnySharingCountText(s.offer))
+        && observedColdDetails.every((s) => !hasAnySharingCountText(s.stats) && !hasAnySharingCountText(s.offer)),
         { unverifiedDetailSamples, observedColdDetails });
       await clickSelector(discBCold, '.disc-back');
       await until('B returned to List view after unverified details check', () => evalIn(discBCold, `!!document.querySelector('.disc-table')`), 10_000);
@@ -1648,6 +2018,7 @@ async function runT08(tree) {
     const sharedRecMatches = appsAfterShare.filter((a) => a.id === midflightShareId);
     const sharedRec = sharedRecMatches[0];
     const midflightDwappId = sharedRec?.dweb?.dwapp_id ?? null;
+    const midflightHash = sharedRec?.dweb?.hash ?? null;
     const midflightSeqAtCompletion = sharedRec?.dweb?.seq;
 
     // Confirm B hears the mid-flight shared app (exact count 1), THEN check completion count === 1.
@@ -1756,7 +2127,7 @@ async function runT08(tree) {
     await until('Remove confirm button visible', () => evalIn(libA,
       `[...document.querySelectorAll('dialog.library-remove[open] button')].some((b) => b.textContent.trim() === 'Remove' && !b.disabled)`), 10_000);
 
-    const unshareLogPrefix = 'unshared app "Count probe"';
+    const unshareLogPrefix = 'unshared app "Count probe"; unserved:true';
     const unshareLogsBefore = countAOffscreen(unshareLogPrefix);
     const removeRpcBefore = libA.observer.rpcEvents.length;
 
@@ -1813,16 +2184,33 @@ async function runT08(tree) {
     });
     const cardRemovedUi = await until('Count probe card removed from A Library UI', () => evalIn(libA,
       `!document.querySelector('.library-card[data-app-id="${probeAppId}"]')`), 45_000);
-    const [stAfterRemove, appsAfterRemove] = await Promise.all([
+    const [stAfterRemove, appsAfterRemove, aInfoAfterRemove, bInfoAfterRemove] = await Promise.all([
       requireState(peerA.ctx.page, 'A state after midflight remove'),
       requireAppsList(peerA.ctx.page, 'A apps after midflight remove'),
+      requireDistributedInfo(peerA.ctx.page, 'A info after midflight remove'),
+      requireDistributedInfo(peerB.ctx.page, 'B info after A midflight remove'),
     ]);
-    check('Accepted withdrawal/removal finishes with visible card removal while vault stays locked',
+    const aRunningWithoutProbe = aInfoAfterRemove.running === true
+      && Array.isArray(aInfoAfterRemove.announcedHashes)
+      && !aInfoAfterRemove.announcedHashes.includes(probeHash);
+    const bStillAnnouncingProbe = bInfoAfterRemove.running === true
+      && Array.isArray(bInfoAfterRemove.announcedHashes)
+      && bInfoAfterRemove.announcedHashes.includes(probeHash);
+    check('Accepted withdrawal/removal finishes with visible card removal while vault stays locked, stops A announcing probeHash, and leaves B announcing probeHash',
       stAfterRemove.vault?.locked === true
       && cardRemovedUi === true
       && !appsAfterRemove.some((a) => a.id === probeAppId)
-      && !appsAfterRemove.some((a) => a.dweb?.dwapp_id === beaconShared.dweb.dwapp_id),
-      { cardRemovedUi });
+      && !appsAfterRemove.some((a) => a.dweb?.dwapp_id === beaconShared.dweb.dwapp_id)
+      && aRunningWithoutProbe === true
+      && bStillAnnouncingProbe === true,
+      {
+        cardRemovedUi,
+        aRunning: aInfoAfterRemove.running,
+        aAnnouncedHashes: aInfoAfterRemove.announcedHashes,
+        bRunning: bInfoAfterRemove.running,
+        bAnnouncedHashes: bInfoAfterRemove.announcedHashes,
+        probeHash,
+      });
 
     // Reopen A's Library to confirm Count probe stays gone.
     await refreshLibraryPage(libA);
@@ -1842,11 +2230,36 @@ async function runT08(tree) {
     await clickSelector(discB, `tr[data-key="${probeDwappId}"] .disc-tile-open`);
     const bDetailAfterWithdraw = await observeDetailStatsUntil(discB, (s) => statParts(s).includes('1 person sharing'),
       'B detail page shows 1 person sharing after A withdraws', { sinceIndex: bDetailWithdrawSince });
+    const bWithdrawIdentity = await verifyDiscoverDetailIdentity(discB, {
+      expectedTitle: 'Count probe',
+      expectedMakerText: expectedAMakerOnB,
+      expectedDid: didA,
+      expectedHash: probeHash,
+      label: 'B detail identity after A withdraws Count probe',
+    });
     const bOpenAfterWithdraw = await until('B detail page shows enabled Open after A withdraws', () => evalIn(discB,
       `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Open'`), 15_000);
-    check('B keeps its copy and sees "1 person sharing" with Open after A withdraws',
-      statParts(bDetailAfterWithdraw.stats).includes('1 person sharing') && bOpenAfterWithdraw === true,
-      bDetailAfterWithdraw);
+    const [aInfoPostWithdraw, bInfoPostWithdraw] = await Promise.all([
+      requireDistributedInfo(peerA.ctx.page, 'A info post-withdraw verification'),
+      requireDistributedInfo(peerB.ctx.page, 'B info post-withdraw verification'),
+    ]);
+    check('B keeps its copy, remains the sole announced supplier of probeHash, and sees "1 person sharing" with Open after A withdraws',
+      statParts(bDetailAfterWithdraw.stats).includes('1 person sharing')
+      && bOpenAfterWithdraw === true
+      && bWithdrawIdentity.tech.facts['Made by'] === didA
+      && bWithdrawIdentity.tech.facts['Version'] === probeHash
+      && aInfoPostWithdraw.running === true
+      && Array.isArray(aInfoPostWithdraw.announcedHashes)
+      && !aInfoPostWithdraw.announcedHashes.includes(probeHash)
+      && bInfoPostWithdraw.running === true
+      && Array.isArray(bInfoPostWithdraw.announcedHashes)
+      && bInfoPostWithdraw.announcedHashes.includes(probeHash),
+      {
+        bDetailAfterWithdraw,
+        aAnnouncedHashes: aInfoPostWithdraw.announcedHashes,
+        bAnnouncedHashes: bInfoPostWithdraw.announcedHashes,
+        probeHash,
+      });
 
     // Confirm B can still run its copy after A's withdrawal (waiting past "loading").
     const bSurvivingTab = await openAppTabWithFrameMonitor(
@@ -1898,29 +2311,59 @@ async function runT08(tree) {
     await clickSelector(discA, `tr[data-key="${midflightDwappId}"] .disc-tile-open`);
     const aMidflightDetail1 = await observeDetailStatsUntil(discA, (s) => statParts(s).includes('1 person sharing'),
       'Separate removal case: A detail page drops to 1 person sharing', { sinceIndex: aMidDetail1Since });
-    check('Separate removal case: A sees count drop 2 -> 1 on List and details after B removes copy',
-      aMidflightBackTo1.cell === '1' && statParts(aMidflightDetail1.stats).includes('1 person sharing'),
-      { list: aMidflightBackTo1, detail: aMidflightDetail1 });
+    const [aInfoAfterMidRemove, bInfoAfterMidRemove] = await Promise.all([
+      requireDistributedInfo(peerA.ctx.page, 'A info after B removes Midflight share'),
+      requireDistributedInfo(peerB.ctx.page, 'B info after B removes Midflight share'),
+    ]);
+    check('Separate removal case: A sees count drop 2 -> 1 on List and details, B stops announcing Midflight share, and A still announces it',
+      aMidflightBackTo1.cell === '1'
+      && statParts(aMidflightDetail1.stats).includes('1 person sharing')
+      && aInfoAfterMidRemove.running === true
+      && Array.isArray(aInfoAfterMidRemove.announcedHashes)
+      && aInfoAfterMidRemove.announcedHashes.includes(midflightHash)
+      && bInfoAfterMidRemove.running === true
+      && Array.isArray(bInfoAfterMidRemove.announcedHashes)
+      && !bInfoAfterMidRemove.announcedHashes.includes(midflightHash),
+      {
+        list: aMidflightBackTo1,
+        detail: aMidflightDetail1,
+        aAnnouncedHashes: aInfoAfterMidRemove.announcedHashes,
+        bAnnouncedHashes: bInfoAfterMidRemove.announcedHashes,
+        midflightHash,
+      });
 
     // Final completion counts verified AFTER all peer checks have fully settled.
-    const finalAppsA = await requireAppsList(peerA.ctx.page, 'A apps final settle check');
+    const [finalAppsA, finalInfoA, finalInfoB] = await Promise.all([
+      requireAppsList(peerA.ctx.page, 'A apps final settle check'),
+      requireDistributedInfo(peerA.ctx.page, 'A info final settle check'),
+      requireDistributedInfo(peerB.ctx.page, 'B info final settle check'),
+    ]);
     const finalMidflightRec = finalAppsA.find((a) => a.id === midflightShareId);
     const finalMidflightCompletions = countAOffscreen(shareLogPrefix) - midflightShareLogsBefore;
     const finalPostLockCompletions = countAOffscreen(`shared app "${postLockDraftName}"`) - postLockLogsBefore;
     const finalUnshareCompletions = countAOffscreen(unshareLogPrefix) - unshareLogsBefore;
     evidence.midflightShareCompletions = finalMidflightCompletions;
     evidence.midflightRemoveCompletions = finalUnshareCompletions;
-    check('Midflight Share, Post-lock Share, and Midflight Remove each completed exactly once through final peer checks',
+    check('Midflight Share, Post-lock Share, and Midflight Remove (with unserved:true) each completed exactly once and final supplier hashes match',
       finalMidflightCompletions === 1
       && finalMidflightRec?.dweb?.seq === midflightSeqAtCompletion
       && finalPostLockCompletions === 1
-      && finalUnshareCompletions === 1,
+      && finalUnshareCompletions === 1
+      && finalInfoA.running === true
+      && Array.isArray(finalInfoA.announcedHashes)
+      && !finalInfoA.announcedHashes.includes(probeHash)
+      && finalInfoB.running === true
+      && Array.isArray(finalInfoB.announcedHashes)
+      && finalInfoB.announcedHashes.includes(probeHash),
       {
         finalMidflightCompletions,
         midflightSeqAtCompletion,
         finalMidflightSeq: finalMidflightRec?.dweb?.seq,
         finalPostLockCompletions,
         finalUnshareCompletions,
+        finalAAnnounced: finalInfoA.announcedHashes,
+        finalBAnnounced: finalInfoB.announcedHashes,
+        probeHash,
       });
   } finally {
     offA.close();
@@ -2302,18 +2745,24 @@ async function runT09(tree) {
     await until(`B sees Add to Library for ${item.name}`, () => evalIn(discB,
       `document.querySelector('.disc-page .disc-panel .disc-primary:enabled')?.textContent?.trim() === 'Add to Library'`), 25_000);
 
-    const visibleMaker = await evalIn(discB, `document.querySelector('.disc-page .disc-app-maker')?.textContent?.trim() ?? ''`);
     const expectedMaker = `Original by ${didA.slice(-8)}`;
     await clickButton(discB, 'Technical details', '.disc-page');
     await until(`Technical details open for ${item.name}`, () => evalIn(discB,
       `document.querySelector('.disc-page .disc-tech-toggle')?.getAttribute('aria-expanded') === 'true'`), 10_000);
+    await flushPaint(discB);
+    const detailHeader = await readDiscoverHeader(discB);
     const tech = await readTechFacts(discB);
-    check(`Discover details for ${item.name} show visible maker and separate Made by / Version facts`,
-      visibleMaker === expectedMaker
+    check(`Discover details for ${item.name} render visible maker and visible separate Made by / Version facts`,
+      detailHeader.visible === true
+      && detailHeader.makerVisible === true
+      && detailHeader.bylineVisible === true
+      && detailHeader.maker === expectedMaker
       && tech.visible === true
+      && tech.rowVisibility['Made by'] === true
+      && tech.rowVisibility['Version'] === true
       && tech.facts['Made by'] === didA
       && tech.facts['Version'] === item.hash,
-      { name: item.name, visibleMaker, expectedMaker, tech, didA, hash: item.hash });
+      { name: item.name, detailHeader, expectedMaker, tech, didA, hash: item.hash });
 
     if (item.isInterruptTarget) {
       interruptedOnce = true;

@@ -248,6 +248,11 @@ export async function installPageObserver(page, {
     }
     if (${JSON.stringify(Boolean(observeRuntimeMessages))}) {
       let rpcSeq = 0;
+      const docId = 'd' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      globalThis.__peerdObsDocId = docId;
+      globalThis.__peerdObsInFlightHeard = 0;
+      globalThis.__peerdObsClickTag = null;
+      globalThis.__peerdObsClickHeardIds = [];
       const wrapRuntime = (rt) => {
         if (!rt || typeof rt.sendMessage !== 'function' || rt.__peerdObsWrapped) return;
         const orig = rt.sendMessage.bind(rt);
@@ -255,34 +260,57 @@ export async function installPageObserver(page, {
           const msg = args[0];
           const type = msg && typeof msg === 'object' && typeof msg.type === 'string' ? msg.type : null;
           const id = type ? ('r' + (++rpcSeq) + '-' + Date.now()) : null;
-          if (id) emit({ kind: 'rpc-start', id, type, at: Date.now() });
+          const tag = globalThis.__peerdObsClickTag ?? null;
           try {
             const ret = orig(...args);
             if (id && ret && typeof ret.then === 'function') {
+              if (type === 'dweb/base/heard') {
+                globalThis.__peerdObsInFlightHeard += 1;
+                if (tag) globalThis.__peerdObsClickHeardIds.push(id);
+              }
+              emit({ kind: 'rpc-start', id, type, docId, tag, at: Date.now() });
+              const doneHeard = () => {
+                if (type === 'dweb/base/heard' && globalThis.__peerdObsInFlightHeard > 0) {
+                  globalThis.__peerdObsInFlightHeard -= 1;
+                }
+              };
               ret.then(
-                (reply) => emit({
-                  kind: 'rpc-done',
-                  id,
-                  type,
-                  ok: reply?.ok === true,
-                  error: typeof reply?.error === 'string' ? reply.error : null,
-                  hasApps: Array.isArray(reply?.apps),
-                  hasUpdates: Boolean(reply?.updates && typeof reply.updates === 'object'),
-                  updateKeys: reply?.updates && typeof reply.updates === 'object' ? Object.keys(reply.updates) : [],
-                  at: Date.now(),
-                }),
-                (err) => emit({
-                  kind: 'rpc-throw',
-                  id,
-                  type,
-                  error: String(err?.message ?? err),
-                  at: Date.now(),
-                }),
+                (reply) => {
+                  doneHeard();
+                  emit({
+                    kind: 'rpc-done',
+                    id,
+                    type,
+                    docId,
+                    tag,
+                    ok: reply?.ok === true,
+                    error: typeof reply?.error === 'string' ? reply.error : null,
+                    hasApps: Array.isArray(reply?.apps),
+                    hasUpdates: Boolean(reply?.updates && typeof reply.updates === 'object'),
+                    updateKeys: reply?.updates && typeof reply.updates === 'object' ? Object.keys(reply.updates) : [],
+                    at: Date.now(),
+                  });
+                },
+                (err) => {
+                  doneHeard();
+                  emit({
+                    kind: 'rpc-throw',
+                    id,
+                    type,
+                    docId,
+                    tag,
+                    error: String(err?.message ?? err),
+                    at: Date.now(),
+                  });
+                },
               );
             }
             return ret;
           } catch (err) {
-            if (id) emit({ kind: 'rpc-throw', id, type, error: String(err?.message ?? err), at: Date.now() });
+            if (id) {
+              emit({ kind: 'rpc-start', id, type, docId, tag, at: Date.now() });
+              emit({ kind: 'rpc-throw', id, type, docId, tag, error: String(err?.message ?? err), at: Date.now() });
+            }
             throw err;
           }
         };
@@ -333,15 +361,9 @@ export async function installPageObserver(page, {
           lastDetailSig = null;
         }
       };
-      const startObserver = () => {
-        const root = document.documentElement || document;
-        if (!root) return;
-        const mo = new MutationObserver(() => scan());
-        mo.observe(root, { childList: true, subtree: true, characterData: true });
-        scan();
-      };
-      if (document.documentElement) startObserver();
-      else document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+      const mo = new MutationObserver(() => scan());
+      mo.observe(document, { childList: true, subtree: true, characterData: true });
+      scan();
     }
   })();`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
@@ -373,6 +395,36 @@ export const setInputValue = (page, selector, value) => invoke(page, `function(s
   input.dispatchEvent(new Event('change', { bubbles: true }));
   return input.value;
 }`, [selector, value]);
+
+/**
+ * Type text into an input through real Chromium CDP keyboard input so HTML
+ * constraints such as `maxlength` are genuinely enforced by the browser.
+ */
+export async function typeInputText(page, selector, text, { index = 0 } = {}) {
+  await page.send('Page.bringToFront');
+  const existingLen = await invoke(page, `function(selector, index) {
+    const inputs = [...document.querySelectorAll(selector)];
+    const input = inputs[index];
+    if (!input) throw new Error('missing input: ' + selector + '[' + index + ']');
+    if (input.disabled || input.readOnly) throw new Error('input not editable: ' + selector + '[' + index + ']');
+    input.focus();
+    input.select();
+    if (document.activeElement !== input) throw new Error('failed to focus input: ' + selector + '[' + index + ']');
+    return input.value.length;
+  }`, [selector, index]);
+  if (existingLen > 0) {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+  }
+  for (const ch of String(text)) {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, unmodifiedText: ch });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+  }
+  return invoke(page, `function(selector, index) {
+    const input = [...document.querySelectorAll(selector)][index];
+    return input ? input.value : null;
+  }`, [selector, index]);
+}
 
 const KEY_CODES = Object.freeze({ Enter: 13, Escape: 27, Tab: 9, Space: 32 });
 export const pressKey = async (page, key, code = key) => {
@@ -444,10 +496,11 @@ export async function launchPeerProfile({
   await bounded(`viewport (${name})`, () => ctx.page.send('Emulation.setDeviceMetricsOverride', SHELL_METRICS), 10_000, onStage);
 
   let did = null;
-  const openShellPage = async (view, readySelector = null, { beforeNavigate = null } = {}) => {
-    const page = await openWidePage(ctx, `home/home.html?shell=browser#${view}`, {
+  const openShellPage = async (view, readySelector = null, { beforeNavigate = null, shell = 'browser' } = {}) => {
+    const query = shell ? `?shell=${shell}` : '';
+    const page = await openWidePage(ctx, `home/home.html${query}#${view}`, {
       metrics: SHELL_METRICS,
-      ready: readySelector ?? '.home-shell--browser',
+      ready: readySelector ?? (shell === 'browser' ? '.home-shell--browser' : '.home-shell'),
       deferNavigation: Boolean(beforeNavigate),
     });
     if (beforeNavigate) {
