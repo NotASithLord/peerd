@@ -193,9 +193,6 @@
 .options-public-link strong { font-size: 14px; font-weight: 600; }
 .options-public-link span { font-size: 13px; color: var(--secondary); }
 
-/* why: the two buttons of the page Discover's Try opens must not touch. */
-.starter-review > button + button { margin-inline-start: 8px; }
-.starter-review-dialog p + p { margin-top: 8px; }
 .sr-only {
   position: absolute;
   width: 1px;

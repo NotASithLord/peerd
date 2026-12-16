@@ -3,7 +3,6 @@
 
 import { forkApp } from '../app-client.js';
 import { APP_DATA_PATH_RE, appReleaseDescriptorMatches } from '/shared/app-dweb-identity.js';
-import { loadPackagedStarter, starterKeys } from '/shared/starter-catalog.js';
 import { withAppSize } from '../kernel-app-catalog.js';
 
 /**
@@ -51,7 +50,6 @@ export const makeEngineRoutes = (deps) => {
     settingsStore, DWEB_ENABLED, applyWebExtract, withDwebPublication, withAppLifecycle,
     listOffscreenContexts, scriptRuns, isOffscreenSender, awaitDenylistPolicy, assertOpfsWritable,
     repositories, parseAppManifest, podGitRemoteOperation, getCurrentSessionId, onAppDeleted,
-    loadStarter = loadPackagedStarter,
   } = deps;
   const {
     buildAppExport, buildNotebookExport, buildVmRecipeExport,
@@ -80,30 +78,6 @@ export const makeEngineRoutes = (deps) => {
     || (typeof ErrorClass?.name === 'string'
       && /** @type {{name?:unknown}} */ (error)?.name === ErrorClass.name);
 
-  /** @type {Map<string, Promise<{envelope:any, hash:string}>>} */
-  const packagedStarters = new Map();
-  // why lazy: a packaged app is read and hashed on first need, not at start.
-  /** @param {string} key */
-  const packagedStarter = (key) => {
-    let pending = packagedStarters.get(key);
-    if (!pending) {
-      pending = Promise.resolve().then(() => loadStarter(key))
-        .then(async (envelope) => ({ envelope, hash: (await openEnvelope(envelope)).hash }));
-      pending.catch(() => packagedStarters.delete(key));
-      packagedStarters.set(key, pending);
-    }
-    return pending;
-  };
-  // why by digest: a message can not claim that its app is a built-in app.
-  /** @param {unknown} hash @returns {Promise<string|null>} */
-  const starterKeyFor = async (hash) => {
-    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return null;
-    for (const key of starterKeys) {
-      try { if ((await packagedStarter(key)).hash === hash) return key; }
-      catch { /* a packaged app that can not be read matches nothing */ }
-    }
-    return null;
-  };
   /** @param {unknown} error */
   const envelopeRefusal = (error) => (isArtifactError(error, EnvelopeFormatError)
       || isArtifactError(error, EnvelopeIntegrityError)
@@ -134,7 +108,6 @@ export const makeEngineRoutes = (deps) => {
     if (kind === 'app') {
       let record;
       try {
-        const starterKey = await starterKeyFor(opened.hash);
         record = await appClient.create({
           name,
           files,
@@ -143,7 +116,6 @@ export const makeEngineRoutes = (deps) => {
           entryFile: entry,
           source: 'imported',
           allowDweb: DWEB_ENABLED,
-          ...(starterKey ? { starterKey } : {}),
         });
       } catch (e) {
         return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
@@ -989,32 +961,5 @@ export const makeEngineRoutes = (deps) => {
     'import/inspect': async ({ envelope }) => inspectEnvelope(envelope),
 
     'import/apply': async ({ envelope }) => applyEnvelope(envelope),
-
-    // why key only: Home never sends an envelope. The background reads the
-    // packaged file itself and runs the same checks as an import.
-    'starters/inspect': async ({ key } = {}) => {
-      if (!starterKeys.includes(key)) return { ok: false, error: 'starter-unknown' };
-      try {
-        return await inspectEnvelope((await packagedStarter(key)).envelope);
-      } catch (e) {
-        return envelopeRefusal(e)
-          ?? { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
-      }
-    },
-    'starters/add': async ({ key } = {}) => {
-      if (!starterKeys.includes(key)) return { ok: false, error: 'starter-unknown' };
-      let envelope;
-      try {
-        // why: a second add returns the app that is there and makes no copy.
-        const existing = (await appRegistry.list())
-          .find((/** @type {{starterKey?:unknown}} */ app) => app.starterKey === key);
-        if (existing) return { ok: true, kind: 'app', id: existing.id, existing: true };
-        ({ envelope } = await packagedStarter(key));
-      } catch (e) {
-        return envelopeRefusal(e)
-          ?? { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
-      }
-      return applyEnvelope(envelope);
-    },
   };
 };

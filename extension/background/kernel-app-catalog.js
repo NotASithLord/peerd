@@ -64,10 +64,7 @@ export const createKernelAppCatalog = ({
     const state = parseKernelAppCatalogRow(await read());
     const current = state?.apps[appId];
     if (!state || !current) return null;
-    // why: starterKey is set at create only. A patch can not add or change it.
-    const fields = { ...patch };
-    delete fields.starterKey;
-    state.apps[appId] = { ...current, ...fields, updatedAt: now() };
+    state.apps[appId] = { ...current, ...patch, updatedAt: now() };
     await idb.put('apps', { key: KERNEL_APP_CATALOG_KEY, value: state });
     return state.apps[appId];
   }, (registry) => registry.update(appId, patch));

@@ -126,7 +126,6 @@ describe('kernel executable owner', () => {
       ['pod/web-fetch', 'pod'], ['sw/web-fetch', 'webFetch'],
       ['sw/web-fetch-abort', 'webFetch'], ['export/artifact', 'artifactExport'],
       ['import/inspect', 'options'], ['import/apply', 'options'], ['apps/delete', 'home'], ['apps/make-version', 'home'],
-      ['starters/inspect', 'home'], ['starters/add', 'home'],
       ['app/actor-chat', 'app'], ['actors/call', 'relay'],
       ['site-fetch/call', 'relay'], ['script/model-call', 'relay'],
       ['script-run/abort', 'relay'], ['a2a/call', 'relay'],
@@ -153,15 +152,10 @@ describe('kernel executable owner', () => {
     for (const message of [{ appIds: ['app-2'] }, { appIds: ['app-1', 'app-2'] }, { appIds: [] }, { appIds: 'app-1' }, { appId: 'app-1' }, {}]) {
       expect(tabOnly('apps/art', message, sender)).toBe(false);
     }
-    // Only the Home page reaches the key-only starter routes.
-    const notHome = makeKernelExecutableAdmission({
-      pod: gate('pod'), webFetch: gate('webFetch'), artifactExport: gate('artifactExport'),
-      options: gate('options'), home: () => false, app: gate('app'), relay: gate('relay'),
-      engine: gate('engine'),
-    });
+    // Removed starter routes are refused for every sender, including Home.
     for (const route of ['starters/inspect', 'starters/add']) {
       called.length = 0;
-      expect(notHome(route, { key: 'csv-lab' }, sender)).toBe(false);
+      expect(admit(route, { key: 'csv-lab' }, sender)).toBe(false);
       expect(called).toEqual([]);
     }
     expect(admit('legacy/semantic-route', {}, sender)).toBe(false);

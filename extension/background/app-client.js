@@ -542,11 +542,11 @@ export const createAppClient = ({
    * @param {{ appId?: string, name?: string, files?: Record<string, unknown>, html?: string,
    *   tags?: string[], entryFile?: string, sessionId?: string,
    *   dweb?: import('/peerd-engine/app-registry.js').AppDwebMeta, allowDweb?: boolean, source?: string,
-   *   fileKinds?: Record<string, unknown>, syncContentHash?: string, starterKey?: string }} [opts]
+   *   fileKinds?: Record<string, unknown>, syncContentHash?: string }} [opts]
    */
   const create = async ({
     appId, name, files, html, tags, entryFile, sessionId, dweb, source, fileKinds, syncContentHash,
-    starterKey, allowDweb = false,
+    allowDweb = false,
   } = {}) => {
     if (typeof name !== 'string' || !name.trim()) throw new Error('name required');
 
@@ -589,7 +589,6 @@ export const createAppClient = ({
       dweb: dweb ?? (allowDweb && contract.capabilities.includes('dweb')
         ? { uri: null, publisher: null, hash: null, local: true } : undefined),
       syncContentHash,
-      starterKey,
       fileKinds: normalized.fileKinds,
     });
 

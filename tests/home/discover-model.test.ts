@@ -448,19 +448,18 @@ describe('filters and contacts', () => {
       { id: 'new', name: 'New app', createdAt: 300 },
       { id: 'peer', name: 'Peer app', createdAt: 200, dweb: { uri: 'peerd://p/1', dwapp_id: 'peer-app' } },
       { id: 'commons', name: 'Chat rooms', createdAt: 50, dweb: { seed: 'commons' } },
-      { id: 'csv', name: 'Renamed', starterKey: 'csv-lab', createdAt: 500 },
-      { id: 'image', name: 'Desaturator', starterKey: 'wasm-image' },
+      { id: 'legacy-starter', name: 'Renamed', source: 'imported', starterKey: 'csv-lab', createdAt: 500 },
       { id: 'shared', name: 'Chat rooms', createdAt: 50, dweb: { uri: 'peerd://p/2' } },
       { id: 'linked', name: '  ', dweb: { uri: 'peerd://l/2' } },
       { name: 'No id', createdAt: 999 },
       { id: 'bad-time', name: 'Bad time', createdAt: Number.NaN },
     ];
     const all = yourApps(records, 10);
-    expect(all.total).toBe(8);
-    expect(all.apps.map(app => app.id)).toEqual(['new', 'peer', 'tie', 'old', 'shared', 'undated', 'linked', 'bad-time']);
+    expect(all.total).toBe(9);
+    expect(all.apps.map(app => app.id)).toEqual(['legacy-starter', 'new', 'peer', 'tie', 'old', 'shared', 'undated', 'linked', 'bad-time']);
     expect(all.apps.find(app => app.id === 'linked')?.name).toBe('Unnamed app');
     const few = yourApps(records, 2);
-    expect([few.apps.map(app => app.id), few.total]).toEqual([['new', 'peer'], 8]);
+    expect([few.apps.map(app => app.id), few.total]).toEqual([['legacy-starter', 'new'], 9]);
     expect(yourApps([], 6)).toEqual({ apps: [], total: 0 });
   });
 

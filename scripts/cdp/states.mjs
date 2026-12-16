@@ -40,7 +40,7 @@ import { recordNetworkFloorVector, recordPrivateChildFloor, ordinaryProbeReached
 import { NOTEBOOK_FETCH_STATE } from './notebook-fetch-state.mjs';
 import { WEBVM_TERMINAL_STATE } from './webvm-terminal-state.mjs';
 import { WASMER_STATE } from './wasmer-state.mjs';
-import { STARTER_VISUAL_STATES, discoverSurface } from './starter-visuals.mjs';
+import { DISCOVER_VISUAL_STATES, discoverSurface } from './discover-visuals.mjs';
 import { APP_RUNTIME_STATES } from './app-runtime-state.mjs';
 import { PERF_CHAT_NOTEBOOK_STATES } from './perf-chat-notebook-state.mjs';
 import { CHAT_ONBOARDING_STATES } from './chat-onboarding-state.mjs';
@@ -765,7 +765,7 @@ let pacingActorCalled = false;
 export const STATES = [
   ...CONSENT_LOCK_VISUAL_STATES,
   ...IMMUTABLE_ADDRESS_VISUAL_STATES,
-  ...STARTER_VISUAL_STATES,
+  ...DISCOVER_VISUAL_STATES,
   ...PEER_NETWORK_STATUS_STATES,
   ...APP_RUNTIME_STATES,
   ...PERF_CHAT_NOTEBOOK_STATES,
@@ -1025,30 +1025,37 @@ export const STATES = [
     responder: null,
     async run(ctx, rec) {
       if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
-      let starterId = null;
+      let importedId = null;
       let userAppId = null;
       let page = null;
       try {
         const posture = await rpc(ctx.page, { type: 'state/get' });
         rec.check('vault is locked before New tab opens', posture?.state?.vault?.locked === true, JSON.stringify(posture?.state?.vault));
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let added;
+        try {
+          added = await rpc(importPage, { type: 'import/apply', envelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
+        importedId = added?.id ?? null;
+        rec.check('baseline fixture app imports while vault is locked', added?.ok === true && !!importedId, JSON.stringify(added));
         page = await openWidePage(ctx, 'home/home.html?shell=browser#start', { ready: '.home-shell' });
-        const added = await rpc(page, { type: 'starters/add', key: 'csv-lab' });
-        starterId = added?.id ?? null;
-        rec.check('starter app adds while vault is locked', added?.ok === true && !!starterId, JSON.stringify(added));
-        const forked = await rpc(page, { type: 'apps/make-version', appId: starterId, name: 'My Tables' });
+        const forked = await rpc(page, { type: 'apps/make-version', appId: importedId, name: 'My Focus' });
         userAppId = forked?.app?.id ?? null;
         rec.check('making a user version works while vault is locked', forked?.ok === true && !!userAppId, JSON.stringify(forked));
         // Reload New tab so the tile grid renders the newly created app while still locked.
         await page.send('Page.reload');
         const ready = await waitFor(() => evalIn(page, `(() => {
           const text = document.body.innerText || '';
-          return !document.querySelector('.gate-card') && text.includes('My Tables') ? text.slice(0, 200) : null;
+          return !document.querySelector('.gate-card') && text.includes('My Focus') ? text.slice(0, 200) : null;
         })()`), { budgetMs: 15_000, pollMs: 100 });
         rec.check('New tab shows installed apps without a passcode gate', !!ready, String(ready));
         await rec.visualPage('locked-vault-new-tab', page);
       } finally {
         if (userAppId && page) await rpc(page, { type: 'apps/delete', appId: userAppId }).catch(() => {});
-        if (starterId && page) await rpc(page, { type: 'apps/delete', appId: starterId }).catch(() => {});
+        if (importedId && page) await rpc(page, { type: 'apps/delete', appId: importedId }).catch(() => {});
         try { page?.close(); } catch { /* */ }
       }
     },
@@ -1064,14 +1071,20 @@ export const STATES = [
       let page = null;
       let appTab = null;
       try {
-        page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { ready: '.home-shell' });
-        const added = await rpc(page, { type: 'starters/add', key: 'csv-lab' });
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let added;
+        try {
+          added = await rpc(importPage, { type: 'import/apply', envelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
         appId = added?.id ?? null;
-        rec.check('Library test app adds while locked', added?.ok === true && !!appId, JSON.stringify(added));
-        await page.send('Page.reload');
+        rec.check('Library test app imports while locked', added?.ok === true && !!appId, JSON.stringify(added));
+        page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { ready: '.home-shell' });
         const ready = await waitFor(() => evalIn(page, `(() => {
           const text = document.body.innerText || '';
-          return !document.querySelector('.gate-card') && text.includes('Tables and charts') ? true : null;
+          return !document.querySelector('.gate-card') && text.includes('Focus timer') ? true : null;
         })()`), { budgetMs: 15_000, pollMs: 100 });
         rec.check('Library lists apps without unlocking', !!ready);
         await rec.visualPage('locked-vault-library', page);
@@ -5783,11 +5796,10 @@ export const STATES = [
     responder: null,
     async run(ctx, rec) {
       const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
-      const extension = process.argv.find(argument => argument.startsWith('--extension='))?.slice('--extension='.length);
-      const files = Object.fromEntries(await Promise.all(['index.html', 'app.js'].map(async name => [name,
-        await readFile(extension ? join(extension, 'peerd-engine/starters/csv-lab', name)
-          : new URL(`../../extension/peerd-engine/starters/csv-lab/${name}`, import.meta.url), 'utf8'),
-      ])));
+      const files = {
+        'index.html': '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sample app</title><main id="app">Ready</main><script type="module" src="./app.js"></script></html>',
+        'app.js': 'document.getElementById("app").textContent = "Loaded";\n',
+      };
       const inspect = async () => {
         const current = await rpc(ctx.page, { type: 'state/get' });
         const listed = await rpc(ctx.page, { type: 'apps/list' });
@@ -5893,7 +5905,7 @@ export const STATES = [
         }
         const name = `Pending permission ${mode}`;
         const args = { kind: 'app', name, files };
-        const sentText = `Create the packaged Tables and charts App named ${name}.`;
+        const sentText = `Create the sample App named ${name}.`;
         const replyText = `PENDING-PERMISSION-${mode.toUpperCase()}-SETTLED`;
         let modelCalls = 0;
         ctx.setModelResponder(index => {
@@ -7126,15 +7138,10 @@ export const STATES = [
   },
 
   {
-    name: 'starter-unknown-warning', kind: 'visual', phase: 'post-unlock',
+    name: 'confirm-script-exception', kind: 'visual', phase: 'post-unlock',
     responder: null,
     async run(ctx, rec) {
       const base = process.env.PEERD_VISUAL_BASE_RENDER === '1';
-      const phase2 = discoverSurface().phase2;
-      const applyLabel = phase2 ? 'Add to Library' : 'Apply: add local copy';
-      const warning = phase2
-        ? 'Peerd is not sure the app was added. Check your Library before you add it again.'
-        : 'Peerd could not confirm whether the starter was added. Check your Library before reviewing another copy.';
       const title = 'Confirm actions: ON - asks when required. Reads and quick compute can run without asking.';
       const modelCallsBefore = ctx.modelCallCount();
       await chooseFixtureNetwork(ctx, false);
@@ -7146,37 +7153,6 @@ export const STATES = [
       }
       const appsBefore = await rpc(ctx.page, { type: 'apps/list' });
       if (appsBefore?.ok !== true || !Array.isArray(appsBefore.apps)) throw new Error('The Library did not load');
-      const page = await openWidePage(ctx, 'tests/fixtures/starters.html?starter=csv-lab');
-      try {
-        const ready = await waitFor(() => evalIn(page, `(() => {
-          'use strict';
-          const apply = document.querySelector('.starter-review > button:first-of-type');
-          return apply?.textContent === ${JSON.stringify(applyLabel)} && !apply.disabled
-            && JSON.stringify(window.__starterFixtureCalls) === '["import/inspect"]';
-        })()`), { budgetMs: 8_000, pollMs: 80 });
-        if (!ready) throw new Error('The packaged starter inspection did not settle');
-        if (!await clickAndSyncRedraw(page, '.starter-review > button:first-of-type')) {
-          throw new Error('The starter Apply control is missing');
-        }
-        const unknown = await waitFor(() => evalIn(page, `(() => {
-          'use strict';
-          const alert = document.querySelector(${JSON.stringify(`.starter-review [role="${phase2 ? 'status' : 'alert'}"]`)});
-          if (!alert) return null;
-          return { text: alert.textContent, calls: window.__starterFixtureCalls,
-            apply: [...document.querySelectorAll('.starter-review button')]
-              .some(button => button.textContent === ${JSON.stringify(applyLabel)}) };
-        })()`), { budgetMs: 8_000, pollMs: 80 });
-        rec.observe('actual starter warning', unknown);
-        rec.check('one real inspection and one refused Apply leave no Apply control',
-          unknown?.apply === false
-            && JSON.stringify(unknown.calls) === '["import/inspect","import/apply"]', JSON.stringify(unknown));
-        rec.check('the starter outcome remains unconfirmed',
-          unknown?.text?.includes(phase2 ? 'not sure the app was added' : 'could not confirm') === true
-            && !unknown.text.includes('starter was not added'), JSON.stringify(unknown));
-        if (!base) rec.check('the starter warning gives no Refresh or replay assurance', unknown?.text === warning);
-        // why: this existing fixture inspects real packaged bytes but has no mutation authority.
-        await rec.visualPage('starter-unknown-warning', page);
-      } finally { await page.close(); }
       await ctx.page.send('Page.bringToFront');
       try {
         if (permission.mode !== 'act') await clickAndSyncRedraw(ctx.page, '.planact-mode:last-child');
@@ -11063,18 +11039,15 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       let captured;
       try {
         options = await openWidePage(ctx, 'options/options.html#!/transfer', { ready: '#exppass' });
-        const starterName = discoverSurface().names ? 'Tables and charts' : 'CSV Lab';
-        const installed = await evalIn(options, `(async () => {
-          const { loadPackagedStarter } = await import('/shared/starter-catalog.js');
-          const envelope = await loadPackagedStarter('csv-lab');
-          const check = await chrome.runtime.sendMessage({ type: 'import/inspect', envelope });
-          if (!check.ok || check.summary?.kind !== 'app') throw new Error('App inspection failed');
-          return chrome.runtime.sendMessage({ type: 'import/apply', envelope });
-        })()`, true);
-        rec.check(`the real packaged ${starterName} copy is installed`, installed?.ok && installed.kind === 'app' && !!installed.id);
-        if (!installed?.ok) throw new Error(`The ${starterName} import failed`);
+        const appName = 'Focus timer';
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const checked = await rpc(options, { type: 'import/inspect', envelope });
+        if (!checked?.ok || checked.summary?.kind !== 'app') throw new Error(`App inspection failed: ${JSON.stringify(checked)}`);
+        const installed = await rpc(options, { type: 'import/apply', envelope });
+        rec.check(`the real baseline ${appName} copy is installed`, installed?.ok && installed.kind === 'app' && !!installed.id);
+        if (!installed?.ok) throw new Error(`The ${appName} import failed`);
         const listed = await rpc(ctx.page, { type: 'apps/list' });
-        const added = listed?.apps?.filter((row) => !previousIds.has(row.id) && row.name === starterName) ?? [];
+        const added = listed?.apps?.filter((row) => !previousIds.has(row.id) && row.name === appName) ?? [];
         rec.check('the catalog contains one new durable App ID', listed?.ok === true && added.length === 1 && added[0].id === installed.id);
         if (added.length !== 1) throw new Error('The installed App ID is not unique');
         appId = added[0].id;
@@ -11125,11 +11098,12 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         const sealed = await waitFor(() => evalIn(runner, `(() => {
           'use strict';
           const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'peerd');
-          return globalThis.origin === 'null' && document.title === ${JSON.stringify(starterName)}
-            && !!document.querySelector('#csv') && typeof document.querySelector('#analyze')?.onclick === 'function'
+          return globalThis.origin === 'null' && document.title === ${JSON.stringify(appName)}
+            && document.querySelector('#clock')?.textContent?.trim() === '25:00'
+            && !!document.querySelector('#toggle')
             && descriptor?.writable === false && descriptor.configurable === false && Object.isFrozen(descriptor.value);
         })()`));
-        rec.check(`the exact opaque ${starterName} sandbox is initialized`, sealed === true);
+        rec.check(`the exact opaque ${appName} sandbox is initialized`, sealed === true);
         if (!sealed) throw new Error('The App sandbox identity is not qualified');
         const identities = [];
         for (const [target, page] of [[original, app], [sandbox, runner]]) {

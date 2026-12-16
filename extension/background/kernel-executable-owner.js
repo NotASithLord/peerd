@@ -79,8 +79,6 @@ export const makeKernelExecutableAdmission = (gates) => (
     return gates.options?.(sender, message) === true;
   }
   if (route === 'apps/delete' || route === 'apps/make-version') return gates.home?.(sender, message) === true;
-  // why Home only: these routes take a key and read the packaged file themselves.
-  if (route === 'starters/inspect' || route === 'starters/add') return gates.home?.(sender, message) === true;
   // why: Home reads art for the apps it lists. An app tab reads only its own.
   if (route === 'apps/art') {
     const ids = message?.appIds;

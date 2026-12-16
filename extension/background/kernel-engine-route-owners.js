@@ -61,7 +61,7 @@ export const makeKernelArtifactRoutes = (deps) => {
   );
   const load = makeKernelLazyOwner(deps, (live) => live);
   const write = makeSerialLane();
-  const apply = (/** @type {'import/apply'|'starters/add'} */ name) => async (
+  const apply = (/** @type {'import/apply'} */ name) => async (
     /** @type {any} */ message = {}, /** @type {any} */ sender = undefined,
   ) => {
     if (!deps.isAllowed(name, message, sender)) {
@@ -115,7 +115,7 @@ export const makeKernelArtifactRoutes = (deps) => {
     });
   };
   return Object.freeze({
-    ...read, 'import/apply': apply('import/apply'), 'starters/add': apply('starters/add'),
+    ...read, 'import/apply': apply('import/apply'),
   });
 };
 

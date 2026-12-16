@@ -151,21 +151,10 @@ export const COLD_SOURCE_TARGETS = Object.freeze({
 // clients, 1,256 for the 'apps/art' route, 44 for the browserShell key. The
 // Firefox kernels carry only the route name and the stamped key: 30 bytes.
 // Co-op 06 app data and browser shell, measured once on the combined tree.
-// One module in each kernel, because a service worker cannot load on demand:
-// - Chrome: shared/starter-catalog.js (1,247 bytes). The 'starters/inspect' and
-//   'starters/add' routes read the packaged starter by key in the background,
-//   so no page supplies starter bytes or a starter key.
 // - Firefox: shared/channel-config.js (2,017 bytes). open-home.js reads the
 //   browserShell flag from the generated channel config.
-// Source bytes in existing Chrome kernel leaves, net 5,816: the starter routes
-// and the make-version route 3,301 (routes/engine.js, the route owners, the
-// route inventory), lastOpenedAt, starterKey and size in 'apps/list' 1,598
-// (kernel-app-catalog.js, app-registry.js), the browser-shell Home URL and
-// same-view tab pick 1,377 (open-home.js), app tab focus and groups 1,059
-// (tab-tracker.js), 47 in the app client and page activity. The shorter
-// pull-in hint, activity overlay and tab affordances give back 1,566.
-// The Firefox kernels gain 1,407 in existing leaves: open-home.js and the
-// route names.
+// Built-in starter apps and their catalog/routes were removed; Chrome cold
+// kernels drop 1 module (shared/starter-catalog.js) and tighten below. Exact.
 // why: app pictures are now connected, and a service worker cannot load on
 // demand. Three modules join each Chrome kernel: background/app-art-client.js
 // (2,467 bytes, the relay to the keyless decode context),
@@ -192,8 +181,8 @@ export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // Window-scoped side panel visibility/close, in-drawer app chat status checks,
   // verified release byte-count handoff, and Settings read-only network status
   // admission grow existing kernel leaves without adding cold modules. Exact, no reserve.
-  shared: Object.freeze({ modules: 413, graphBytes: 4_196_446 }),
-  target: Object.freeze({ modules: 417, graphBytes: 4_307_097 }),
+  shared: Object.freeze({ modules: 412, graphBytes: 4_191_849 }),
+  target: Object.freeze({ modules: 416, graphBytes: 4_302_500 }),
   // Preview-exclusive update, dweb custody and contributor consent remain
   // fixed authority. This is the exact achieved preview-only closure.
   exclusive: Object.freeze({ modules: 5, graphBytes: 119_156 }),
@@ -203,10 +192,10 @@ export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
 export const FIREFOX_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // Exact shared authority closure including synchronous session revocation,
   // session lock epoch, startup cleanup retry, and per-window panel tracking.
-  modules: 92, graphBytes: 709_267, entryBytes: 239, directImports: 3,
+  modules: 92, graphBytes: 709_237, entryBytes: 239, directImports: 3,
 });
 export const PREVIEW_FIREFOX_KERNEL_SOURCE_CONTRACT = Object.freeze({
-  modules: 94, graphBytes: 716_898, entryBytes: 250, directImports: 2,
+  modules: 94, graphBytes: 716_868, entryBytes: 250, directImports: 2,
 });
 
 // The offscreen entry is a broker/supervisor, not a feature host. Its former
@@ -240,14 +229,13 @@ export const COLD_SOURCE_RATCHETS = Object.freeze({
   // The opt-in first tab owns windows.onCreated in one small module. Exact.
   // It also knows a reopened window by its tabs. Same module. Exact.
   // App art fields, digests and the 'apps/art' route grow existing leaves. Exact.
-  // The starter catalog joins it as one module; the starter routes, the app
-  // list fields and the browser-shell Home URL grow existing leaves. Exact.
   // Remeasured after the Co-op 06 cleanup: 4 bytes smaller. Exact.
   // why: the art relay, store and checks join it as three modules. Exact.
   // Window-scoped panel visibility/close, app chat delivery status checks,
   // verified release byte-count handoff, and Settings read-only network status
   // admission grow existing leaves only; no new cold module. Exact.
-  kernel: Object.freeze({ modules: 413, graphBytes: 4_196_446, entryBytes: 200, directImports: 2 }),
+  // Removing the built-in starter catalog and routes removes 1 module and 4,597 bytes. Exact.
+  kernel: Object.freeze({ modules: 412, graphBytes: 4_191_849, entryBytes: 200, directImports: 2 }),
   // The 8,235-byte shared schema/provenance validator rejects partial or
   // corrupt authority state before first-install actions become clickable.
   // Both shells share the exact module; the increase is reviewed integrity
@@ -265,8 +253,7 @@ export const COLD_SOURCE_RATCHETS = Object.freeze({
   // "Opening Peerd" and failure stages. shared/icons.js (5,299 bytes) holds the
   // icon symbols that were inline markup in both pages; the gate draws its
   // lock from them before the app loads. vault-shell.js gains 557 bytes (the
-  // wordmark stages, the sprite mount, the "Peerd" text) and the runtime
-  // client 36 (the 'starters/add' name). Exact, no reserve.
+  // wordmark stages, the sprite mount, the "Peerd" text). Exact, no reserve.
   // The gate without the code stream, tagline, lock chip and version line:
   // vault-gate.js is 2,717 bytes smaller in both shells. Remeasured once. Exact.
   // Unlocked Discover, Library, and sidepanel shell pass allowLocked: true. Exact.
@@ -295,12 +282,12 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
     // The first tab owner (background/kernel-first-tab.js) joins it. Exact.
     // Its reopened-window rows add 1,700 packaged bytes and no module. Exact.
     // App art fields, digests and the 'apps/art' route: no module. Exact.
-    // The starter catalog joins it for the key-only starter routes. Exact.
     // Remeasured after the Co-op 06 cleanup: 7 bytes smaller. Exact.
     // why: the art relay, store and checks join it as three modules. Exact.
+    // Built-in starter catalog and routes removed: -1 module, -2,526 bytes. Exact.
     serviceWorker: Object.freeze({
-      modules: 409, graphBytes: 2_159_597, entryBytes: 173,
-      inputSha256: '9bbaaa823107b0b1b5bacb8659960f8b447f3d270929442e5cb5131eb8eef2a4',
+      modules: 408, graphBytes: 2_157_071, entryBytes: 173,
+      inputSha256: '7dd92bca2afcc274b3c57cc1624ea5b06bb48c07dfbe08e87245da994e11e779',
     }),
     // One shared read-only authority schema/provenance validator rejects
     // corrupt or partial state before cold human controls become actionable.
@@ -323,7 +310,7 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
   firefox: Object.freeze({
     // The stamped channel config joins it for the browser-shell flag. Exact.
     // Unlocked Discover, Library, and apps; session lock epoch and startup cleanup retry. Exact.
-    serviceWorker: Object.freeze({ modules: 92, graphBytes: 446_873, entryBytes: 210 }),
+    serviceWorker: Object.freeze({ modules: 92, graphBytes: 446_843, entryBytes: 210 }),
     sidepanel: Object.freeze({ modules: 13, graphBytes: 135_000, entryBytes: 419 }),
     home: Object.freeze({ modules: 13, graphBytes: 135_400, entryBytes: 773 }),
   }),
@@ -345,12 +332,12 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
       // The first tab owner joins it as one module. Exact.
       // Its reopened-window rows and the restart notice add 1,877 bytes. Exact.
       // App art fields, digests and the 'apps/art' route: no module. Exact.
-      // The starter catalog joins it for the key-only starter routes. Exact.
       // Remeasured after the Co-op 06 cleanup: 7 bytes smaller. Exact.
       // why: the art relay, store and checks join it as three modules. Exact.
+      // Built-in starter catalog and routes removed: -1 module, -2,526 bytes. Exact.
       serviceWorker: Object.freeze({
-        modules: 417, graphBytes: 2_286_810, entryBytes: 207,
-        inputSha256: 'ba20b883bcc584ebfb61998804077a17b85e191257e4c82a05c0b1ef20e370fb',
+        modules: 416, graphBytes: 2_284_284, entryBytes: 207,
+        inputSha256: 'a5690cedba2a4871fece8e15a82ba78d04aac6a84e5a04a69e3d2bf21b62e06d',
       }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 130_500, entryBytes: 419 }),
       home: Object.freeze({ modules: 13, graphBytes: 130_900, entryBytes: 773 }),
@@ -360,7 +347,7 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
     // generated channel policy bytes.
     firefox: Object.freeze({
       // Unlocked Discover, Library, and apps; session lock epoch and startup cleanup retry. Exact.
-      serviceWorker: Object.freeze({ modules: 94, graphBytes: 452_142, entryBytes: 81 }),
+      serviceWorker: Object.freeze({ modules: 94, graphBytes: 452_112, entryBytes: 81 }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 135_000, entryBytes: 419 }),
       home: Object.freeze({ modules: 13, graphBytes: 135_400, entryBytes: 773 }),
     }),

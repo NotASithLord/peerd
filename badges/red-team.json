@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "label": "Red Team",
-  "message": "262/262 probes, 18/18 scenarios",
+  "message": "255/255 probes, 17/17 scenarios",
   "color": "brightgreen",
   "namedLogo": "bun",
   "logoColor": "white"

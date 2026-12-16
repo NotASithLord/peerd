@@ -6,7 +6,7 @@ import { builtIn, shortKey } from './discover-model.js';
  * @typedef {{
  *   id:string, name:string, favorite?:boolean, tags?:string[], thumbnail?:string|null,
  *   lastOpenedAt?:number, updatedAt?:number, createdAt?:number, source?:string, shared?:boolean,
- *   starterKey?:string, size?:number, art?:unknown,
+ *   size?:number, art?:unknown,
  *   dweb?:{ local?:boolean, seed?:string, hash?:string|null, uri?:string|null, slug?:string,
  *     publisher?:string|null, dwapp_id?:string, version_id?:string, seq?:number, size?:number,
  *     based_on?:Original, changes?:string }

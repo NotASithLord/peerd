@@ -318,40 +318,14 @@ html, body, #app {
 .first-visit .onboarding-actions { margin-top: 0; }
 .first-visit .onboarding-actions button { height: 43px; max-width: 100%; padding: 0 17px; }
 .first-visit .network-note { margin: 12px 0 0; }
-.first-visit-apps h2 { margin: 32px 0 16px; font-size: 20px; }
-.first-visit-app-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 42px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.first-visit-app {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 70px;
-  padding: 14px 0;
-  border-top: 1px solid var(--border);
-}
-.first-visit-app-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.first-visit-app-text b { font-size: 15px; font-weight: 700; line-height: 1.36; letter-spacing: -0.027em; }
-.first-visit-app-text small { font-size: 12.5px; color: var(--secondary); }
-.first-visit-app-text b,
-.first-visit-app-text small:not([role]) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.first-visit-app button { flex: none; height: 32px; padding: 0 13px; border-radius: 9px; font-size: 13px; }
 @container (max-width: 890px) {
   .first-visit h1 { font-size: 32px; }
-  .first-visit-app-list { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 540px) {
   .first-visit h1 { font-size: 28px; }
   .first-visit .network-lead { margin: 14px 0; font-size: 16px; }
   .first-visit .onboarding-actions button { width: 100%; }
   .first-visit-intro { padding-bottom: 0; }
-  .first-visit-apps h2 { font-size: 19px; }
-  .first-visit-app-text small:not([role]) { white-space: normal; }
 }
 /* The blinking cursor that trails typed text in the chat (chat-view.js).
  * Decorative. */

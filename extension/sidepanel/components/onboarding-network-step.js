@@ -1,9 +1,5 @@
 // @ts-check
 import m from '/vendor/mithril/mithril.js';
-import { packagedStarter, starterKeys } from '/shared/starter-catalog.js';
-import { primeAppArt } from '/shared/app-art-cache.js';
-import { appMark } from '/shared/ui/app-mark.js';
-import { StarterReviewDialog } from '/options/sections/starter-review.js';
 
 /** @typedef {(message:any)=>Promise<any>} Send */
 /**
@@ -82,77 +78,6 @@ export const PeerNetworkStatus = () => {
  */
 export const networkChoiceIsPage = (attrs) => attrs?.page === true
   || document.documentElement.dataset.shell === 'browser';
-
-/** The packaged apps, each with "Open" or "Add to Library". */
-export const BuiltInApps = () => {
-  let removed = false;
-  let opening = false;
-  /** @type {Array<{id?:unknown, name?:unknown, starterKey?:unknown}>} */ let records = [];
-  /** @type {string|null} */ let reviewing = null;
-  /** @type {string|null} */ let openError = null;
-  /** @param {Send} send */
-  const load = async (send) => {
-    try {
-      const reply = await send({ type: 'apps/list' });
-      if (!removed && reply?.ok && Array.isArray(reply.apps)) {
-        records = reply.apps;
-        m.redraw();
-        void primeAppArt(send, records);
-      }
-    } catch { /* every row keeps "Add to Library"; the add returns the record that exists */ }
-  };
-  /** @param {Send} send @param {string} key @param {unknown} appId */
-  const open = async (send, key, appId) => {
-    if (opening) return;
-    opening = true; openError = null;
-    try {
-      const reply = await send({ type: 'apps/open', appId });
-      if (!reply?.ok) openError = key;
-    } catch { openError = key; }
-    finally { opening = false; if (!removed) m.redraw(); }
-  };
-  return {
-    /** @param {{attrs:{send:Send}}} vnode */
-    oninit({ attrs }) { void load(attrs.send); },
-    onremove() { removed = true; },
-    /** @param {{attrs:{send:Send}}} vnode */
-    view({ attrs: { send } }) {
-      return m('section.first-visit-apps', [
-        m('h2', 'Built-in apps'),
-        m('ul.first-visit-app-list', starterKeys.map((key) => {
-          const starter = packagedStarter(key);
-          const record = records.find((row) => row?.starterKey === key && typeof row.id === 'string' && row.id);
-          return m('li.first-visit-app', { key }, [
-            appMark({ ...record, name: starter?.name }, 38),
-            m('span.first-visit-app-text', [
-              m('b', starter?.name),
-              m('small', starter?.description),
-              openError === key ? m('small', { role: 'alert' }, 'Peerd could not open this app. Check your tabs before you try again.') : null,
-            ]),
-            record
-              ? m('button', { type: 'button', disabled: opening, 'aria-label': `Open: ${starter?.name}`,
-                  onclick: () => open(send, key, record.id) }, 'Open')
-              : m('button', { type: 'button', 'aria-label': `Add to Library: ${starter?.name}`,
-                  onclick: () => { reviewing = key; } }, 'Add to Library'),
-          ]);
-        })),
-        reviewing ? m(StarterReviewDialog, {
-          starterKey: reviewing, send,
-          onDone: (/** @type {any} */ added) => {
-            const key = reviewing;
-            reviewing = null;
-            if (typeof added?.id === 'string') {
-              records = [...records.filter((row) => row?.id !== added.id), { ...added, starterKey: key }];
-              void primeAppArt(send, records);
-            }
-            m.redraw();
-          },
-          onClose: () => { reviewing = null; },
-        }) : null,
-      ]);
-    },
-  };
-};
 
 export const PeerNetworkStep = () => {
   let removed = false;

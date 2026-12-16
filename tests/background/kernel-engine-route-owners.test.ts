@@ -131,33 +131,11 @@ describe('kernel engine route owners', () => {
     });
   });
 
-  test('starter routes pass admission by their own names and fence an uncertain add', async () => {
-    const asked: string[] = [];
-    const routes = makeKernelArtifactRoutes(deps({
-      isAllowed: (route: string, _message: any, sender: any) => { asked.push(route); return sender?.url === 'home'; },
-    }));
-    for (const route of ['starters/inspect', 'starters/add']) {
-      expect(await routes[route]({ key: 'csv-lab' }, { url: 'options' }))
-        .toEqual({ ok: false, error: 'artifact-route-unauthorized', outcomeKnown: true });
-    }
-    expect(asked).toEqual(['starters/inspect', 'starters/add']);
-    expect(await routes['starters/add']({ key: 'unknown' }, { url: 'home' }))
-      .toEqual({ ok: false, error: 'starter-unknown' });
-
-    const lost = makeKernelArtifactRoutes(deps({
-      loadStarter: async () => ({}),
-      appClient: { create: async () => { throw new Error('commit reply lost'); } },
-    }));
-    expect(await lost['starters/add']({ key: 'csv-lab' }, {})).toMatchObject({
-      ok: false, code: 'artifact-import-outcome-unknown', outcomeKnown: false,
-    });
-    const present = makeKernelArtifactRoutes(deps({
-      loadStarter: async () => { throw new Error('must not read'); },
-      appRegistry: { list: async () => [{ id: 'app-1', starterKey: 'csv-lab' }] },
-      appClient: { create: async () => { throw new Error('must not create'); } },
-    }));
-    expect(await present['starters/add']({ key: 'csv-lab' }, {}))
-      .toEqual({ ok: true, kind: 'app', id: 'app-1', existing: true });
+  test('removed starter routes are not exposed by artifact route owners', () => {
+    const routes = makeKernelArtifactRoutes(deps());
+    expect(Object.keys(routes).sort()).toEqual(['export/artifact', 'import/apply', 'import/inspect']);
+    expect('starters/inspect' in routes).toBe(false);
+    expect('starters/add' in routes).toBe(false);
   });
 
   test('artifact write refusal is known and app deletion loss cannot be replayed blindly', async () => {

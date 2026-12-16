@@ -113,7 +113,7 @@ const materialiseBase = () => {
     // executable fixtures from the head. Re-read Git even for a reused worktree.
     const fixtureSources = {};
     const fixtureFiles = git('ls-tree', '-r', '--name-only', baseRef, '--', 'extension/tests/fixtures').split('\n');
-    for (const name of ['starters.js', 'explore.js', 'contacts.js']) {
+    for (const name of ['explore.js', 'contacts.js']) {
       const path = `extension/tests/fixtures/${name}`;
       fixtureSources[name] = fixtureFiles.includes(path) ? git('show', `${baseRef}:${path}`) : '';
     }

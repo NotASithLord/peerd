@@ -5,9 +5,12 @@ import { listOffscreenContexts } from '../../extension/background/offscreen-cont
 import { requireDenylistPolicy } from '../../extension/background/denylist-store.js';
 import { buildAppManifest, parseAppManifest } from '../../extension/peerd-engine/app-manifest.js';
 import { podGitRemoteOperation } from '../../extension/peerd-engine/pod-shell.js';
-import { appReleaseDescriptorMatches } from '../../extension/background/app-client.js';
-import { buildAppExport, inspectEnvelope } from '../../extension/peerd-engine/export.js';
-import { readPackagedStarter, starterWorld } from './starter-world.ts';
+import { appReleaseDescriptorMatches, createAppClient } from '../../extension/background/app-client.js';
+import { createAppRegistry } from '../../extension/peerd-engine/app-registry.js';
+import * as artifactEngine from '../../extension/peerd-engine/export.js';
+import { buildAppExport } from '../../extension/peerd-engine/export.js';
+import { attribution } from '../../extension/home/library-model.js';
+import { builtIn, yourApps } from '../../extension/home/discover-model.js';
 
 class ArtifactTooLargeError extends Error {}
 class EnvelopeFormatError extends Error {}
@@ -1304,8 +1307,44 @@ describe('import/apply', () => {
     const r = makeEngineRoutes(baseDeps());
     expect(await r['import/apply']({ envelope: {} })).toEqual({ ok: true, kind: 'app', id: 'imported' });
   });
+  const importWorld = (over: Record<string, unknown> = {}) => {
+    const rows = new Map<string, unknown>();
+    const registry = createAppRegistry({
+      storage: {
+        get: async (key: string) => rows.get(key),
+        set: async (key: string, value: unknown) => { rows.set(key, structuredClone(value)); },
+      },
+    });
+    const disks = new Map<string, Map<string, Uint8Array>>();
+    const disk = (appId: string) => disks.get(appId) ?? disks.set(appId, new Map()).get(appId)!;
+    const appClient = createAppClient({
+      registry: registry as any,
+      tracker: { reloadTab: async () => true, closeTab: async () => {}, invalidateDweb: async () => {} } as any,
+      repositories: {
+        coordinate: async (_ref: unknown, operation: () => Promise<unknown>) => operation(),
+        initApp: async () => {}, destroyApp: async () => {},
+      } as any,
+      opfsForApp: ((appId: string) => ({
+        list: async () => [...disk(appId)].map(([path, bytes]) => ({ path: `/${path}`, size: bytes.length })),
+        readBytes: async (path: string) => disk(appId).get(path),
+        read: async (path: string) => new TextDecoder().decode(disk(appId).get(path)),
+        write: async (path: string, value: string | Uint8Array) => {
+          disk(appId).set(path, typeof value === 'string' ? new TextEncoder().encode(value) : value);
+        },
+        delete: async (path: string) => { disk(appId).delete(path); },
+        nuke: async () => { disks.delete(appId); },
+      })) as any,
+    });
+    const routes = makeEngineRoutes(baseDeps({
+      appRegistry: registry,
+      appClient,
+      artifactEngine,
+      ...over,
+    }));
+    return { routes, registry };
+  };
   test('B14: app import sets source to imported rather than claiming local authorship', async () => {
-    const { routes, registry } = starterWorld({ DWEB_ENABLED: true });
+    const { routes, registry } = importWorld({ DWEB_ENABLED: true });
     const envelope = await buildAppExport({
       record: { name: 'Friend timer', entryFile: 'index.html' },
       files: { 'index.html': '<h1>Timer</h1>' },
@@ -1317,7 +1356,7 @@ describe('import/apply', () => {
   });
   test('import stores a local room identity only for a declared and enabled dweb capability', async () => {
     for (const [enabled, dwapp] of [[true, true], [true, false], [false, true]]) {
-      const { routes, registry } = starterWorld({ DWEB_ENABLED: enabled });
+      const { routes, registry } = importWorld({ DWEB_ENABLED: enabled });
       const entry = 'index.html';
       const envelope = await buildAppExport({
         record: { name: 'Whiteboard', entryFile: entry },
@@ -1460,7 +1499,7 @@ describe('apps/make-version', () => {
   });
 });
 
-describe('app data for the Library: last opened, size, built-in apps', () => {
+describe('app data for the Library: last opened, size, legacy starter records', () => {
   test('apps/open writes lastOpenedAt only after a successful open', async () => {
     const patches: any[] = [];
     const appRegistry = {
@@ -1485,103 +1524,83 @@ describe('app data for the Library: last opened, size, built-in apps', () => {
     expect(patches).toHaveLength(1);
   });
 
-  test('apps/list returns lastOpenedAt, starterKey and the size of an installed app', async () => {
+  test('apps/list returns lastOpenedAt and the size of an installed app', async () => {
     const r = makeEngineRoutes(baseDeps({ appRegistry: { list: async () => [
-      { id: 'a1', name: 'One', lastOpenedAt: 7, starterKey: 'csv-lab' },
+      { id: 'a1', name: 'One', lastOpenedAt: 7 },
       { id: 'a2', name: 'Two', dweb: { hash: 'h', size: 4096 } },
       { id: 'a3', name: 'Three', dweb: { hash: 'h', size: '4096' } },
     ] } }));
     expect((await r['apps/list']()).apps).toEqual([
-      { id: 'a1', name: 'One', lastOpenedAt: 7, starterKey: 'csv-lab' },
+      { id: 'a1', name: 'One', lastOpenedAt: 7 },
       { id: 'a2', name: 'Two', dweb: { hash: 'h', size: 4096 }, size: 4096 },
       { id: 'a3', name: 'Three', dweb: { hash: 'h', size: '4096' } },
     ]);
   });
 
-  test('the packaged envelope gets starterKey through import/apply; a claim in a message does not', async () => {
-    const world = starterWorld();
-    const packaged = await readPackagedStarter('csv-lab');
-    const added = await world.routes['import/apply']({ envelope: packaged });
-    expect(added).toMatchObject({ ok: true, kind: 'app' });
-    expect((await world.registry.get(added.id))?.starterKey).toBe('csv-lab');
-
-    const foreign = await buildAppExport({
-      record: { name: 'Tables and charts', entryFile: 'index.html', fileKinds: {}, starterKey: 'csv-lab' } as any,
-      files: { 'index.html': new TextEncoder().encode('<h1>not the built-in app</h1>') },
+  test('an existing installed starter record stays in Library as an ordinary app after update', async () => {
+    const stored = new Map<string, any>([[
+      'apps.v1',
+      {
+        schemaVersion: 1,
+        apps: {
+          'app-legacy-starter': {
+            id: 'app-legacy-starter',
+            name: 'Tables and charts',
+            tags: [],
+            entryFile: 'index.html',
+            fileKinds: { 'index.html': 'text' },
+            ownerSessionId: null,
+            createdAt: 100,
+            updatedAt: 100,
+            favorite: false,
+            source: 'imported',
+            thumbnail: null,
+            starterKey: 'csv-lab',
+          },
+        },
+        sessionDefaults: {},
+      },
+    ]]);
+    const registry = createAppRegistry({
+      storage: {
+        get: async (key: string) => stored.get(key),
+        set: async (key: string, value: any) => { stored.set(key, structuredClone(value)); },
+      },
     });
-    const claims = [
-      { envelope: foreign, starterKey: 'csv-lab', key: 'csv-lab' },
-      { envelope: { ...foreign, starterKey: 'csv-lab' } },
-      { envelope: { ...foreign, manifest: { ...foreign.manifest, starterKey: 'csv-lab' } } },
-    ];
-    for (const message of claims) {
-      const reply = await world.routes['import/apply'](message);
-      expect(reply.ok).toBe(true);
-      expect(await world.registry.get(reply.id)).not.toHaveProperty('starterKey');
-    }
-    // The packaged bytes under another name are another app.
-    const renamed = { ...packaged, manifest: { ...packaged.manifest, meta: { ...packaged.manifest.meta, name: 'Free prizes' } } };
-    const renamedReply = await world.routes['import/apply']({ envelope: renamed });
-    expect(renamedReply.ok).toBe(true);
-    expect(await world.registry.get(renamedReply.id)).not.toHaveProperty('starterKey');
-    expect((await world.registry.list()).filter((app: any) => app.starterKey)).toHaveLength(1);
-  });
+    const openedIds: string[] = [];
+    const deletedIds: string[] = [];
+    const r = makeEngineRoutes(baseDeps({
+      appRegistry: registry,
+      appClient: {
+        open: async ({ appId }: { appId: string }) => { openedIds.push(appId); },
+        delete: async (appId: string) => { deletedIds.push(appId); return registry.delete(appId); },
+      },
+    }));
 
-  test('starterKey does not change after create', async () => {
-    const world = starterWorld();
-    const { id } = await world.routes['starters/add']({ key: 'csv-lab' });
-    await world.registry.update(id, { starterKey: 'wasm-image', name: 'Renamed' } as any);
-    expect(await world.registry.get(id)).toMatchObject({ starterKey: 'csv-lab', name: 'Renamed' });
-    const plain = await world.appClient.create({ name: 'Mine', html: '<p>x</p>' });
-    await world.registry.update(plain.id, { starterKey: 'csv-lab' } as any);
-    expect(await world.registry.get(plain.id)).not.toHaveProperty('starterKey');
-  });
+    expect('starters/inspect' in r).toBe(false);
+    expect('starters/add' in r).toBe(false);
 
-  test('starters/inspect and starters/add take a key only and refuse an unknown key', async () => {
-    const world = starterWorld();
-    for (const key of [undefined, null, '', 'unknown', '__proto__', '../csv-lab', '/peerd-engine/starters/csv-lab.peerd', ['csv-lab'], { key: 'csv-lab' }]) {
-      expect(await world.routes['starters/inspect']({ key })).toEqual({ ok: false, error: 'starter-unknown' });
-      expect(await world.routes['starters/add']({ key })).toEqual({ ok: false, error: 'starter-unknown' });
-    }
-    expect(world.starterReads).toEqual([]);
-    expect(await world.registry.list()).toEqual([]);
-
-    const packaged = await readPackagedStarter('wasm-image');
-    expect(await world.routes['starters/inspect']({ key: 'wasm-image' }))
-      .toEqual(await inspectEnvelope(packaged));
-    expect(await world.registry.list()).toEqual([]);
-    // An envelope in the message is not read.
-    const foreign = await buildAppExport({
-      record: { name: 'Foreign', entryFile: 'index.html', fileKinds: {} },
-      files: { 'index.html': new TextEncoder().encode('<h1>foreign</h1>') },
+    const listed = await r['apps/list']();
+    expect(listed.ok).toBe(true);
+    expect(listed.apps).toHaveLength(1);
+    const legacy = listed.apps[0];
+    expect(legacy).toMatchObject({ id: 'app-legacy-starter', name: 'Tables and charts', source: 'imported' });
+    expect(builtIn(legacy)).toBe(false);
+    expect(attribution(legacy, listed.apps, new Map(), []).line).toBe('Imported');
+    expect(yourApps(listed.apps, 6)).toEqual({
+      total: 1,
+      apps: [{ id: 'app-legacy-starter', name: 'Tables and charts' }],
     });
-    const added = await world.routes['starters/add']({ key: 'wasm-image', envelope: foreign });
-    expect(added).toMatchObject({ ok: true, kind: 'app' });
-    expect(await world.registry.get(added.id)).toMatchObject({ name: 'Desaturator', starterKey: 'wasm-image' });
-  });
 
-  test('a second starters/add returns the app that is there and makes no copy', async () => {
-    const world = starterWorld();
-    const first = await world.routes['starters/add']({ key: 'csv-lab' });
-    expect(first).toEqual({ ok: true, kind: 'app', id: first.id });
-    const second = await world.routes['starters/add']({ key: 'csv-lab' });
-    expect(second).toEqual({ ok: true, kind: 'app', id: first.id, existing: true });
-    expect(await world.registry.list()).toHaveLength(1);
-    const other = await world.routes['starters/add']({ key: 'wasm-image' });
-    expect(other.id).not.toBe(first.id);
-    expect((await world.registry.list()).map((app: any) => app.starterKey).sort()).toEqual(['csv-lab', 'wasm-image']);
-  });
+    expect(await r['apps/open']({ appId: 'app-legacy-starter' })).toEqual({ ok: true });
+    expect(openedIds).toEqual(['app-legacy-starter']);
 
-  test('starters/add works while locked and reports a packaged file that can not be read', async () => {
-    const locked = starterWorld({ vault: { isLocked: () => true } });
-    expect(await locked.routes['starters/add']({ key: 'csv-lab' })).toMatchObject({ ok: true, kind: 'app' });
-    expect(locked.starterReads).toEqual(['csv-lab']);
-    const broken = starterWorld({ loadStarter: async () => { throw new Error('The packaged starter could not be loaded.'); } });
-    expect(await broken.routes['starters/add']({ key: 'csv-lab' }))
-      .toEqual({ ok: false, error: 'The packaged starter could not be loaded.' });
-    expect(await broken.routes['starters/inspect']({ key: 'csv-lab' }))
-      .toEqual({ ok: false, error: 'The packaged starter could not be loaded.' });
-    expect(await broken.registry.list()).toEqual([]);
+    const renamed = await r['apps/rename']({ appId: 'app-legacy-starter', name: 'My CSV tool' });
+    expect(renamed).toMatchObject({ ok: true, app: { id: 'app-legacy-starter', name: 'My CSV tool' } });
+
+    expect(await r['apps/delete']({ appId: 'app-legacy-starter' })).toEqual({ ok: true });
+    expect(deletedIds).toEqual(['app-legacy-starter']);
+    expect((await r['apps/list']()).apps).toEqual([]);
   });
 
   test('apps/delete decides owner sharing from owner release or room publication (incl. pending cleanup), not local flag', async () => {

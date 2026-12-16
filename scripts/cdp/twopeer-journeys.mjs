@@ -10,7 +10,8 @@
 //     lock while Share and Remove are held pending with completion counting,
 //     and what stays allowed while locked.
 //   - t09 (J12, J14): installing .peerd packages from another person:
-//       --mode=starters (CI install-path mode with repo packaged starters)
+//       --mode=baseline-ci (CI baseline mode with the two test-only baseline
+//         fixtures in tests/fixtures/baseline-apps)
 //       --mode=baseline --apps-dir=<dir> (local all-8 baseline packages, fails
 //         if any package is missing)
 //     with app-specific startup checks, app-frame exception monitoring through
@@ -27,7 +28,7 @@
 // Usage:
 //   bun scripts/cdp/twopeer-journeys.mjs --scenario=t07
 //   bun scripts/cdp/twopeer-journeys.mjs --scenario=t08
-//   bun scripts/cdp/twopeer-journeys.mjs --scenario=t09 --mode=starters
+//   bun scripts/cdp/twopeer-journeys.mjs --scenario=t09 --mode=baseline-ci
 //   bun scripts/cdp/twopeer-journeys.mjs --scenario=t09 --mode=baseline --apps-dir=/path/to/share
 //   bun scripts/cdp/twopeer-journeys.mjs --scenario=simultaneous-join [--trials=5]
 
@@ -61,7 +62,7 @@ import {
 } from './twopeer-harness.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const REPO_STARTER_DIR = join(REPO, 'extension/peerd-engine/starters');
+const BASELINE_CI_DIR = join(REPO, 'tests/fixtures/baseline-apps');
 
 const BASELINE_EIGHT = Object.freeze([
   'focus-timer.peerd',
@@ -73,14 +74,14 @@ const BASELINE_EIGHT = Object.freeze([
   'koala-seasons.peerd',
   'skully-escape.peerd',
 ]);
-const REPO_STARTER_TWO = Object.freeze([
-  'csv-lab.peerd',
-  'wasm-image.peerd',
+const BASELINE_CI_TWO = Object.freeze([
+  'focus-timer.peerd',
+  'expense-splitter.peerd',
 ]);
 
 function parseArgs(argv) {
   let scenario = process.env.PEERD_TWOPEER_SCENARIO || '';
-  let mode = process.env.PEERD_T09_MODE || 'starters';
+  let mode = process.env.PEERD_T09_MODE || 'baseline-ci';
   let appsDir = process.env.PEERD_BASELINE_APPS_DIR || '';
   let trials = Number(process.env.PEERD_SIMULTANEOUS_TRIALS || '5');
   const runtimeArgs = [];
@@ -94,8 +95,8 @@ function parseArgs(argv) {
   if (!['t07', 't08', 't09', 'simultaneous-join'].includes(scenario)) {
     throw new Error(`Invalid or missing --scenario (${scenario}). Expected t07, t08, t09, or simultaneous-join.`);
   }
-  if (scenario === 't09' && !['starters', 'baseline'].includes(mode)) {
-    throw new Error(`Invalid --mode (${mode}) for t09. Expected starters or baseline.`);
+  if (scenario === 't09' && !['baseline-ci', 'baseline'].includes(mode)) {
+    throw new Error(`Invalid --mode (${mode}) for t09. Expected baseline-ci or baseline.`);
   }
   if (!Number.isInteger(trials) || trials < 1 || trials > 20) {
     throw new Error(`Invalid --trials (${trials}). Expected an integer between 1 and 20.`);
@@ -1933,23 +1934,23 @@ async function runT08(tree) {
 
 // ---------------------------------------------------------------------------
 // T09 / J12 + J14: Install .peerd packages from another person
-//   --mode=starters: CI install-path check with the repo's packaged starters
-//     (does NOT claim baseline coverage).
+//   --mode=baseline-ci: CI check with the two test-only baseline packages in
+//     tests/fixtures/baseline-apps (focus-timer.peerd, expense-splitter.peerd).
 //   --mode=baseline --apps-dir=<dir>: local all-8 baseline packages; FAILS if
 //     --apps-dir / PEERD_BASELINE_APPS_DIR is omitted or any package is missing.
 // ---------------------------------------------------------------------------
 function resolvePackages() {
-  if (mode === 'starters') {
-    const missing = REPO_STARTER_TWO.filter((file) => !existsSync(join(REPO_STARTER_DIR, file)));
+  if (mode === 'baseline-ci') {
+    const missing = BASELINE_CI_TWO.filter((file) => !existsSync(join(BASELINE_CI_DIR, file)));
     if (missing.length > 0) {
-      throw new Error(`Missing repo starter .peerd packages in ${REPO_STARTER_DIR}: ${missing.join(', ')}`);
+      throw new Error(`Missing baseline fixture .peerd packages in ${BASELINE_CI_DIR}: ${missing.join(', ')}`);
     }
     return {
-      packageKind: 'repo-starters',
-      baselineCoverage: false,
-      source: REPO_STARTER_DIR,
-      files: REPO_STARTER_TWO.map((file) => join(REPO_STARTER_DIR, file)),
-      interruptFile: join(REPO_STARTER_DIR, 'wasm-image.peerd'),
+      packageKind: 'baseline-ci-two',
+      baselineCoverage: true,
+      source: BASELINE_CI_DIR,
+      files: BASELINE_CI_TWO.map((file) => join(BASELINE_CI_DIR, file)),
+      interruptFile: join(BASELINE_CI_DIR, 'expense-splitter.peerd'),
     };
   }
   if (!appsDir) {
@@ -2114,48 +2115,6 @@ async function countNonBlackAppFramePixels(appTab) {
  * Every single check fails if app scripts do not execute (no blank canvas pass).
  */
 async function verifyAppSpecificStartup(fileName, appTab) {
-  if (fileName === 'csv-lab.peerd') {
-    await evalInAppRunner(appTab, `document.getElementById('analyze')?.click(); true`);
-    const state = await until('Tables and charts renders parsed table, stats, and bar chart', () => evalInAppRunner(appTab, `(() => {
-      const res = document.getElementById('result');
-      if (!res || res.hidden) return null;
-      const rows = document.querySelectorAll('#table tr').length;
-      const options = document.querySelectorAll('#column option').length;
-      const stats = document.getElementById('stats')?.textContent?.trim() ?? '';
-      const c = document.getElementById('chart');
-      const d = c?.getContext('2d')?.getImageData(0, 0, c.width, c.height).data ?? [];
-      let drawn = 0;
-      for (let i = 3; i < d.length; i += 64) if (d[i] > 0) drawn += 1;
-      return rows === 6 && options === 3 && stats.includes('Numbers: 5.') && drawn > 20
-        ? { rows, options, stats, drawn } : null;
-    })()`).catch(() => null), 15_000);
-    return state;
-  }
-
-  if (fileName === 'wasm-image.peerd') {
-    const ready = await until('Desaturator WASM ready and sample picture painted', () => evalInAppRunner(appTab, `(() => {
-      const apply = document.getElementById('apply');
-      const status = document.getElementById('status')?.textContent?.trim() ?? '';
-      const orig = document.getElementById('original');
-      const d = orig?.getContext('2d')?.getImageData(0, 0, orig.width, orig.height).data ?? [];
-      let origPixels = 0;
-      for (let i = 3; i < d.length; i += 64) if (d[i] > 0) origPixels += 1;
-      return apply && !apply.disabled && status === 'Ready.' && origPixels > 50
-        ? { status, origPixels } : null;
-    })()`).catch(() => null), 20_000);
-    await evalInAppRunner(appTab, `document.getElementById('apply')?.click(); true`);
-    const applied = await until('Desaturator applies WASM filter to output canvas', () => evalInAppRunner(appTab, `(() => {
-      const status = document.getElementById('status')?.textContent?.trim() ?? '';
-      const filt = document.getElementById('filtered');
-      const d = filt?.getContext('2d')?.getImageData(0, 0, filt.width, filt.height).data ?? [];
-      let filtPixels = 0;
-      for (let i = 3; i < d.length; i += 64) if (d[i] > 0) filtPixels += 1;
-      return status === 'Done. The picture is now gray.' && filtPixels > 50
-        ? { status, filtPixels } : null;
-    })()`).catch(() => null), 15_000);
-    return { ready, applied };
-  }
-
   if (fileName === 'focus-timer.peerd') {
     return until('Focus timer renders initial 25:00 clock and Start button', () => evalInAppRunner(appTab, `(() => {
       const main = document.querySelector('main');

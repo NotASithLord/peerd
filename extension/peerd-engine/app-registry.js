@@ -61,7 +61,6 @@ const STORAGE_KEY = 'apps.v1';
  *   dweb?: AppDwebMeta,
  *   shared?: boolean,
  *   syncContentHash?: string,
- *   starterKey?: string,
  *   lastOpenedAt?: number,
  * }} AppRecord
  */
@@ -129,10 +128,6 @@ export const createAppRegistry = (deps) => {
       ...(opts.dweb && typeof opts.dweb === 'object' ? { dweb: opts.dweb } : {}),
       ...(typeof opts.syncContentHash === 'string' && /^[0-9a-f]{64}$/.test(opts.syncContentHash)
         ? { syncContentHash: opts.syncContentHash } : {}),
-      // why create only: the background sets starterKey after a digest match
-      // with a packaged app. No patch can add or change it later.
-      ...(typeof opts.starterKey === 'string' && /^[a-z0-9-]{1,64}$/.test(opts.starterKey)
-        ? { starterKey: opts.starterKey } : {}),
     }),
     applyPatch: (next, patch) => {
       if (typeof patch.lastOpenedAt === 'number' && Number.isFinite(patch.lastOpenedAt)

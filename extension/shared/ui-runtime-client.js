@@ -10,10 +10,10 @@ const READ_TYPES = new Set([
   'import/inspect', 'local-model/catalog', 'local-model/probe', 'memory/export',
   'memory/suggestions', 'openrouter/models', 'pod/get-meta', 'session/contextSnapshots',
   'session/debugBundle', 'session/get', 'state/get', 'surfaces/get',
-  'starters/inspect', 'transfer/inspectImport', 'vault/prfStatus', 'vm/get-meta',
+  'transfer/inspectImport', 'vault/prfStatus', 'vm/get-meta',
 ]);
 const LONG_EFFECT = new Set([
-  'apps/import-git', 'export/artifact', 'import/apply', 'starters/add',
+  'apps/import-git', 'export/artifact', 'import/apply',
   'apps/repository/commit', 'apps/repository/restore',
   'apps/repository/branch', 'apps/repository/checkout',
   'apps/repository/link', 'apps/repository/fetch', 'apps/repository/push',

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import {
   evalIn, openWidePage, rpc, sleep, sseText, waitFor, PANEL_METRICS, WIDE_METRICS,
 } from './e2e-harness.mjs';
-import { PRODUCT } from './starter-visuals.mjs';
+import { PRODUCT } from './discover-visuals.mjs';
 
 const HINT_KEY = 'peerd.home.firstTabHintSeen';
 const VIEW_KEY = 'peerd.home.activeView';

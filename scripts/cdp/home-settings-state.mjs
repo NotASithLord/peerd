@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  evalIn, rpc, waitFor, sseText, sseToolCalls, openWidePage, attach, PASSPHRASE, PANEL_METRICS,
+  evalIn, rpc, waitFor, sseText, sseToolCalls, openExtPage, openWidePage, attach, PASSPHRASE, PANEL_METRICS,
 } from './e2e-harness.mjs';
 
 const baseHasAllowLocked = () => {
@@ -411,8 +411,15 @@ export const HOME_SETTINGS_STATES = [
         // Open Library share prompt while locked (MUST visibly open), unlock elsewhere
         // (side panel), then relock ON THE SAME PAGE (#library) to isolate external unlock.
         await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true } });
+        const focusEnvelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let createdApp;
+        try {
+          createdApp = await rpc(importPage, { type: 'import/apply', envelope: focusEnvelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
         homePage = await openWidePage(ctx, 'home/home.html?shell=browser#library', { ready: '.home-shell' });
-        const createdApp = await rpc(homePage, { type: 'starters/add', key: 'csv-lab' });
         lockedPromptAppId = createdApp?.id ?? null;
         if (!lockedPromptAppId) throw new Error(`Library locked-prompt test app could not be created: ${JSON.stringify(createdApp)}`);
         await homePage.send('Page.reload');

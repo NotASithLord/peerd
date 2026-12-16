@@ -312,7 +312,8 @@ describe('home.library', () => {
     const apps = [
       { ...FIXTURE[0], id: 'added', name: 'Notes', source: 'dweb', size: 4096,
         dweb: { dwapp_id, publisher, version_id, uri: `peerd://${publisher}/${version_id}` } },
-      { ...FIXTURE[1], id: 'builtin', name: 'Charts', favorite: false, starterKey: 'csv-lab' },
+      // Legacy starter record stays an ordinary Imported app with no special publisher trust.
+      { ...FIXTURE[1], id: 'legacy-starter', name: 'Charts', source: 'imported', favorite: false, starterKey: 'csv-lab' },
     ];
     /** @type {string[]} */
     const opened = [];
@@ -332,8 +333,8 @@ describe('home.library', () => {
       await flush();
       expect(opened).toEqual([dwapp_id]);
       expect(root.querySelector('dialog.library-manage')).toBeFalsy();
-      await openManage(root, 'builtin');
-      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsBy Peerd');
+      await openManage(root, 'legacy-starter');
+      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsImported');
       expect(rowLabels(root).includes('App details')).toBe(false);
       expect(rowLabels(root).includes('Make your own version')).toBe(false);
       need(root, '.pd-dialog-close').click();
@@ -343,9 +344,9 @@ describe('home.library', () => {
       await flush();
       expect(opened).toEqual([dwapp_id, dwapp_id]);
       expect(root.querySelector('dialog.library-manage')).toBeFalsy();
-      need(root, '[data-app-id="builtin"] .library-identity').click();
+      need(root, '[data-app-id="legacy-starter"] .library-identity').click();
       await flush();
-      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsBy Peerd');
+      expect(need(root, '.library-manage-id > div').textContent).toBe('ChartsImported');
     } finally { unmount(); }
   });
 
@@ -608,8 +609,6 @@ describe('home.library', () => {
   it('Start opens the latest apps and offers Discover with or without apps', async () => {
     const many = Array.from({ length: 7 }, (_, index) => ({ ...FIXTURE[0], id: `app-${index}`, name: `App ${index}`, updatedAt: index }));
     const copies = [
-      { id: 'csv', name: 'Charts', starterKey: 'csv-lab', updatedAt: 10 },
-      { id: 'image', name: 'Desaturator', starterKey: 'wasm-image', updatedAt: 11 },
       { id: 'rooms', name: 'Chat rooms', dweb: { seed: 'commons' }, updatedAt: 12 },
     ];
     for (const apps of [many, [], copies, [...copies, ...many]]) {

@@ -280,7 +280,7 @@ const OPEN_KEYS = /** @type {Record<string, string>} */ ({
 /** @type {string|null} */ let openKey = OPEN_KEYS[frame] ?? null;
 
 m.mount(/** @type {Element} */ (document.getElementById('app')), {view:()=>m(DiscoverSection,{
-  send, enabled: frame !== 'share-off', initialSeed: 42, openKey, onOpenKey: () => { openKey = null; },
+  send, enabled: frame !== 'share-off' && frame !== 'off', initialSeed: 42, openKey, onOpenKey: () => { openKey = null; },
   // why only here: Home gives Manage to the page of an app in the Library.
   ...(frame === 'pictured' ? { onManage: () => {} } : {}),
 })});

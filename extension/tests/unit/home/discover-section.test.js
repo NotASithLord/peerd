@@ -14,7 +14,7 @@ import { transferLabel } from '/home/install-transfer.js';
 /** @typedef {import('/home/discover-versions.js').HeardApp} DwebApp */
 /** @typedef {import('/home/discover-section.js').Attrs} Attrs */
 /** @typedef {{type:string} & Record<string, unknown>} Message */
-/** @typedef {{id:string, name?:string, thumbnail?:string, starterKey?:string, dweb?:Record<string, unknown>}} LibraryRow */
+/** @typedef {{id:string, name?:string, thumbnail?:string, dweb?:Record<string, unknown>}} LibraryRow */
 /** @typedef {{did:string, name:string, saved:boolean}} ContactRow */
 /**
  * `changedHere`: Library app ids whose files changed on this device.
@@ -802,10 +802,8 @@ describe('home.discover root states', () => {
 });
 
 describe('home.discover cards', () => {
-  it('shows shared apps and leaves existing packaged copies in the Library', async () => {
+  it('shows shared apps and leaves seed copies in the Library', async () => {
     const library = [
-      { id: 'csv', starterKey: 'csv-lab', name: 'Tables and charts' },
-      { id: 'image', starterKey: 'wasm-image', name: 'Desaturator' },
       { id: 'rooms', dweb: { seed: 'commons' }, name: 'Chat rooms' },
     ];
     const host = fakeHost({ library, heard: [card('shared', 'Chat rooms', ANA)] });
@@ -816,7 +814,7 @@ describe('home.discover cards', () => {
       expect(view.root.querySelector('.disc-yours, [data-section="included"]')).toBe(null);
       expect(button(view.root, 'Made by Peerd')).toBe(undefined);
       expect(host.writes()).toEqual([]);
-      expect(library.length).toBe(3);
+      expect(library.length).toBe(1);
     } finally { view.close(); }
   });
 

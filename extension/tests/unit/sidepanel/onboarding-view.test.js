@@ -11,8 +11,7 @@
 import { describe, it, expect } from '../../framework.js';
 import m from '/vendor/mithril/mithril.js';
 import { OnboardingView, OnboardingGate, needsOnboarding } from '/sidepanel/components/onboarding-view.js';
-import { PeerNetworkStep, PeerNetworkStatus, BuiltInApps, needsPeerNetworkChoice, networkChoiceIsPage } from '/sidepanel/components/onboarding-network-step.js';
-import { packagedStarter, starterKeys } from '/shared/starter-catalog.js';
+import { PeerNetworkStep, PeerNetworkStatus, needsPeerNetworkChoice, networkChoiceIsPage } from '/sidepanel/components/onboarding-network-step.js';
 import { DWEB_ENABLED } from '/shared/channel-config.js';
 import { MessageList } from '/sidepanel/components/message-list.js';
 
@@ -854,79 +853,5 @@ describe('peer-network onboarding consent', () => {
         expect(!!shell.root.querySelector('.peer-name-input')).toBe(true);
       } finally { shell.unmount(); }
     });
-  });
-});
-
-describe('standalone BuiltInApps component', () => {
-  /** @param {Array<Record<string, unknown>>} apps @param {Msg[]} sends */
-  const sender = (apps, sends) => async (/** @type {Msg} */ message) => {
-    sends.push(message);
-    if (message.type === 'apps/list') return { ok: true, apps };
-    if (message.type === 'starters/inspect') return { ok: true, summary: { kind: 'app' } };
-    if (message.type === 'starters/add') return { ok: true, kind: 'app', id: `added-${message.key}` };
-    return { ok: true };
-  };
-  /** @param {ParentNode} root */
-  const rows = (root) => [...root.querySelectorAll('.first-visit-app')];
-
-  it('lists each packaged app with "Open" or "Add to Library" by its starter key', async () => {
-    /** @type {Msg[]} */ const sends = [];
-    const [first, ...rest] = starterKeys;
-    const { root, unmount } = mount(BuiltInApps, {
-      send: sender([{ id: 'app-1', name: 'Mine', starterKey: first }, { id: 'app-2', name: 'Other' }], sends),
-    });
-    try {
-      await tick(); m.redraw.sync();
-      expect(need(root, '.first-visit-apps h2').textContent).toBe('Built-in apps');
-      expect(rows(root).length).toBe(starterKeys.length);
-      expect(rows(root).map((row) => row.querySelector('b')?.textContent))
-        .toEqual(starterKeys.map((key) => packagedStarter(key)?.name));
-      expect(rows(root).every((row) => !!row.querySelector('.app-mark'))).toBe(true);
-      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
-      for (const [index, key] of rest.entries()) {
-        const button = rows(root)[index + 1].querySelector('button');
-        expect(button?.textContent).toBe('Add to Library');
-        expect(button?.getAttribute('aria-label')).toBe(`Add to Library: ${packagedStarter(key)?.name}`);
-      }
-      rows(root)[0].querySelector('button')?.click(); await tick(); m.redraw.sync();
-      expect(sends.filter((message) => message.type === 'apps/open')).toEqual([{ type: 'apps/open', appId: 'app-1' }]);
-    } finally { unmount(); }
-  });
-
-  it('adds through the review dialog with the key only, then shows "Open"', async () => {
-    /** @type {Msg[]} */ const sends = [];
-    const key = starterKeys[0];
-    const { root, unmount } = mount(BuiltInApps, { send: sender([], sends) });
-    try {
-      await tick(); m.redraw.sync();
-      expect(document.querySelector('dialog.starter-review-dialog')).toBe(null);
-      rows(root)[0].querySelector('button')?.click(); m.redraw.sync();
-      await tick(); m.redraw.sync();
-      const dialog = need(document, 'dialog.starter-review-dialog');
-      need(dialog, 'button.primary').click(); await tick(); m.redraw.sync();
-      expect(sends.filter((message) => message.type.startsWith('starters/'))).toEqual([
-        { type: 'starters/inspect', key }, { type: 'starters/add', key },
-      ]);
-      expect(sends.some((message) => message.type === 'import/apply' || message.type === 'import/inspect')).toBe(false);
-      expect(document.querySelector('dialog.starter-review-dialog')).toBe(null);
-      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
-      expect(need(rows(root)[0], '.app-mark').textContent).toBe(Array.from(String(packagedStarter(key)?.name))[0]);
-      rows(root)[0].querySelector('button')?.click(); await tick(); m.redraw.sync();
-      expect(sends.filter((message) => message.type === 'apps/open')).toEqual([{ type: 'apps/open', appId: `added-${key}` }]);
-      expect(sends.filter((message) => message.type === 'starters/add').length).toBe(1);
-    } finally { unmount(); }
-  });
-
-  it('shows "Open" when the add returns a record that the list had without a starter key', async () => {
-    const key = starterKeys[0];
-    const { root, unmount } = mount(BuiltInApps, { send: sender([{ id: `added-${key}`, name: 'Mine' }], []) });
-    try {
-      await tick(); m.redraw.sync();
-      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Add to Library');
-      rows(root)[0].querySelector('button')?.click(); m.redraw.sync();
-      await tick(); m.redraw.sync();
-      need(need(document, 'dialog.starter-review-dialog'), 'button.primary').click(); await tick(); m.redraw.sync();
-      expect(rows(root)[0].querySelector('button')?.textContent).toBe('Open');
-    } finally { unmount(); }
   });
 });

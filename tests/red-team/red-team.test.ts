@@ -43,8 +43,7 @@ describe('peerd red-team suite', () => {
       '14-confirmation-lifecycle-custody',
       '15-origin-pacing-custody',
       '16-app-art',
-      '17-starter-key-claim',
-      '18-starter-route-sender',
+      '17-removed-starter-routes',
     ]);
   });
 

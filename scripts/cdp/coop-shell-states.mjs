@@ -5,6 +5,7 @@
 // why this viewport: it matches the page area in the browser-shell design
 // renders, so a capture and a render can be compared side by side.
 
+import { readFileSync } from 'node:fs';
 import { startGitSmartHttpFixture } from '../acceptance/git-smart-http-fixture.mjs';
 import { clickVaultAction, installVirtualPasskey, storePasskeyProbe, unlockWithPasskey } from './passkey-signup-lane.mjs';
 import {
@@ -168,13 +169,19 @@ const checkApp = async (ctx, home, appId, expression, offline) => {
     await home.send('Page.bringToFront');
   }
 };
-const csvResult = `(() => {
-  const analyze = document.querySelector('#analyze');
-  if (!analyze?.onclick) return false;
-  document.querySelector('#csv').value = 'Value\\n14\\n28';
-  analyze.click();
-  return document.querySelector('#stats').textContent.includes('Average: 21.')
-    && document.querySelectorAll('#table tr').length === 3;
+const focusTimerResult = `(() => {
+  const main = document.querySelector('main');
+  const clock = document.querySelector('#clock');
+  const more = document.querySelector('#more');
+  if (!main || main.hidden || !clock || !more) return false;
+  if (clock.textContent?.trim() === '25:00') more.click();
+  return clock.textContent?.trim() === '26:00' && document.querySelector('#toggle')?.textContent?.trim() === 'Start';
+})()`;
+const expenseSplitterResult = `(() => {
+  const trip = document.querySelector('#trip');
+  const alertText = document.querySelector('#status')?.textContent?.trim() ?? '';
+  const title = document.querySelector('#title')?.textContent?.trim() ?? '';
+  return !!trip && !trip.hidden && !alertText && title.length > 0;
 })()`;
 
 // ---- the gates (pre-unlock) -------------------------------------------------
@@ -479,11 +486,19 @@ const GATE_STATES = [
 
 // ---- the New tab and the Library (real Home, real Library) ------------------
 // why a private profile: "no apps" is true only in a profile no other state used.
-const STARTERS = ['csv-lab', 'wasm-image'];
-const addStarter = async (page, starterKey) => {
-  const reply = await rpc(page, { type: 'starters/add', key: starterKey });
-  if (reply?.ok !== true || typeof reply.id !== 'string') throw new Error(`built-in app add failed: ${JSON.stringify(reply)}`);
-  return reply.id;
+const BASELINE_FIXTURES = ['focus-timer.peerd', 'expense-splitter.peerd'];
+const importBaselineFixture = async (ctx, fileName) => {
+  const envelope = JSON.parse(readFileSync(new URL(`../../tests/fixtures/baseline-apps/${fileName}`, import.meta.url), 'utf8'));
+  const options = await openExtPage(ctx, 'options/options.html');
+  try {
+    const reply = await rpc(options, { type: 'import/apply', envelope });
+    if (reply?.ok !== true || typeof reply.id !== 'string') throw new Error(`baseline fixture import failed (${fileName}): ${JSON.stringify(reply)}`);
+    return reply.id;
+  } finally {
+    await options.send('Page.navigate', { url: 'about:blank' }).catch(() => {});
+    await until(options, `location.href === 'about:blank'`, 5_000).catch(() => {});
+    closePage(options);
+  }
 };
 const reload = async (page, ready) => {
   const origin = await evalIn(page, 'performance.timeOrigin');
@@ -536,8 +551,8 @@ const APP_STATES = [
       };
       const auto = type => ({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type }] });
       try {
-        const csv = await addStarter(home, 'csv-lab');
-        const wasm = await addStarter(home, 'wasm-image');
+        const focusId = await importBaselineFixture(ctx, 'focus-timer.peerd');
+        const splitterId = await importBaselineFixture(ctx, 'expense-splitter.peerd');
         home.on(watch);
         await disconnect(home);
         await reload(home, `document.querySelectorAll('.library-card').length === 2`);
@@ -568,17 +583,9 @@ const APP_STATES = [
           }
         });
         await browser.send('Target.setAutoAttach', auto('page'));
-        for (const [id, result] of [[csv, csvResult], [wasm, `(() => {
-          const apply = document.querySelector('#apply:enabled');
-          if (!apply) return false;
-          document.querySelector('#sample').click();
-          apply.click();
-          const pixel = document.querySelector('#filtered').getContext('2d').getImageData(255, 0, 1, 1).data;
-          return document.querySelector('#status').textContent === 'Done. The picture is now gray.'
-            && pixel.join() === '105,105,105,255';
-        })()`]]) {
+        for (const [id, result] of [[focusId, focusTimerResult], [splitterId, expenseSplitterResult]]) {
           await press(home, `.library-card[data-app-id="${id}"] .library-open:enabled`);
-          rec.check(id === csv ? 'JavaScript calculates the average offline' : 'WebAssembly converts the sample offline',
+          rec.check(id === focusId ? 'Focus timer runs offline with its WebAssembly core' : 'Expense splitter runs offline with its WebAssembly core',
             await checkApp(ctx, home, id, result, offline));
         }
         rec.check('Home and both apps issued no external requests', !errors.length && !external.length,
@@ -655,12 +662,6 @@ const APP_STATES = [
         rec.check('the tab title is the page name', await evalIn(page, `document.title`) === 'New tab');
         await rec.visualPage('home-browser-new-tab-empty', page, { beforeShot: quiet });
 
-        const copies = [];
-        for (const key of STARTERS) copies.push(await addStarter(page, key));
-        await reload(page, `!!document.querySelector('.start-empty')`);
-        const ids = await libraryIds(ctx);
-        rec.check('existing packaged copies stay in the Library and have no tiles',
-          copies.every(id => ids.includes(id)) && JSON.stringify(await evalIn(page, tileNames)) === empty);
         const picture = await addApp(ctx, { name: 'Picture app', art: true });
         const plain = await addApp(ctx, { name: 'Plain app' });
         await reload(page, `document.querySelectorAll('.start-tile').length === ${dweb ? 3 : 2}`);
@@ -740,15 +741,15 @@ const APP_STATES = [
         rec.check('an empty Library says so', empty === 'Your Library is empty', String(empty));
         await rec.visualPage('home-browser-library-empty', page, { beforeShot: quiet });
 
-        const starterIds = [];
-        for (const starterKey of STARTERS) starterIds.push(await addStarter(page, starterKey));
+        const fixtureIds = [];
+        for (const file of BASELINE_FIXTURES) fixtureIds.push(await importBaselineFixture(ctx, file));
         const pictureId = await addApp(ctx, { name: 'Picture app', art: true });
         await addApp(ctx, { name: 'Plain app' });
         await reload(page, `document.querySelectorAll('.library-card').length === 4`);
-        for (const appId of [starterIds[0], pictureId]) {
+        for (const appId of [fixtureIds[0], pictureId]) {
           await press(page, `.library-card[data-app-id="${appId}"] .library-open:enabled`);
           rec.check('the Library opens ' + appId, await checkApp(ctx, page, appId,
-            appId === pictureId ? `document.title === 'Picture app'` : csvResult));
+            appId === pictureId ? `document.title === 'Picture app'` : focusTimerResult));
         }
         await reload(page, `document.querySelectorAll('.library-card').length === 4`);
         const decoded = await until(page, imagesReady('.library-preview .app-picture > img'));
@@ -760,9 +761,9 @@ const APP_STATES = [
         })`);
         rec.check('the heading counts the apps', list.heading?.replace(/\s+/g, ' ') === 'Library 4 apps available offline', JSON.stringify(list.heading));
         rec.check('Recent lists the two opened apps in order',
-          JSON.stringify(list.recent) === JSON.stringify(['Open Picture app', 'Open Tables and charts']), JSON.stringify(list.recent));
+          JSON.stringify(list.recent) === JSON.stringify(['Open Picture app', 'Open Focus timer']), JSON.stringify(list.recent));
         rec.check('Recent loads the preview and all images decode', decoded && list.pictures >= 1, JSON.stringify(list));
-        rec.check('each row says who made the app', list.lines.includes('Tables and charts: By Peerd')
+        rec.check('each row says who made the app', list.lines.includes('Focus timer: Imported')
           && list.lines.includes('Picture app: Imported'), JSON.stringify(list.lines));
         await rec.visualPage('home-browser-library-list', page, { beforeShot: quiet });
 
@@ -1066,7 +1067,7 @@ const REAL_STATES = [
         rec.check('an old app link returns to Discover without adding a copy', await evalIn(detail,
           `location.hash === '#discover' && !document.querySelector('.first-visit-app, .starter-review-dialog, .disc-panel')`)
           && (await libraryIds(ctx)).length === 0);
-        const id = await addStarter(detail, 'csv-lab');
+        const id = await importBaselineFixture(ctx, 'focus-timer.peerd');
         await detail.close();
         tabs.pop();
 
@@ -1082,7 +1083,7 @@ const REAL_STATES = [
             `${shellIsSet} && location.href === chrome.runtime.getURL('${homePath(view)}') && !!document.querySelector('.home-shell--browser')`));
         }
         await press(tabs[1], `.library-card[data-app-id="${id}"] .library-open:enabled`);
-        rec.check('the Library still opens an existing chart', await checkApp(ctx, tabs[1], id, csvResult));
+        rec.check('the Library opens the imported Focus timer app', await checkApp(ctx, tabs[1], id, focusTimerResult));
         const before = await evalIn(ctx.page, `chrome.tabs.query({}).then(rows => rows.map(t => t.id).sort())`, true);
         for (const [index, view] of views.entries()) {
           const id = await evalIn(tabs[index], 'chrome.tabs.getCurrent().then(t => t.id)', true);

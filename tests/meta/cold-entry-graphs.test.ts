@@ -47,8 +47,8 @@ const richUiEntries = {
 // stacking, release size tracking, Network technical details disclosure, and single-route
 // provider setup + plain assistant cards. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 64, graphBytes: 691_905 },
-  home: { modules: 69, graphBytes: 807_783 },
+  sidepanel: { modules: 64, graphBytes: 691_869 },
+  home: { modules: 69, graphBytes: 807_747 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';

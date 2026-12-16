@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { evalIn, waitFor, PANEL_METRICS } from './e2e-harness.mjs';
-import { discoverSurface, PRODUCT } from './starter-visuals.mjs';
+import { discoverSurface, PRODUCT } from './discover-visuals.mjs';
 
 // Reads Discover sends while the peer network is on. Any other route but the
 // inspection is an effect. why the copy read: a link page of an installed app

@@ -55,7 +55,7 @@ import {
 /** @typedef {ReturnType<typeof immutableAppRoot>} LinkTarget */
 /** What a page keeps for a return to it. @typedef {{tail:string, query:string, pill:Pill, scroll:number, limit:number, makerLimit:number, featureTurn:number}} RouteMemory */
 /** @typedef {LinkTarget & {name:string|null, decodedBytes?:number, containsWasm?:boolean, runtimeCompatibility?:{status:string,message:string}, declared?:unknown}} LinkSummary */
-/** @typedef {{id:string, name?:string, art?:unknown, thumbnail?:unknown, starterKey?:string, dweb?:{uri?:string, dwapp_id?:string, version_id?:string|null, seq?:number, seed?:string, hash?:string, publisher?:string, declared?:unknown, local?:boolean}}} LibraryRecord */
+/** @typedef {{id:string, name?:string, art?:unknown, thumbnail?:unknown, dweb?:{uri?:string, dwapp_id?:string, version_id?:string|null, seq?:number, seed?:string, hash?:string, publisher?:string, declared?:unknown, local?:boolean}}} LibraryRecord */
 /**
  * @typedef {{
  *   send: Send,

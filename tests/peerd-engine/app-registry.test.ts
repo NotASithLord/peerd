@@ -35,17 +35,36 @@ describe('createAppRegistry', () => {
       .not.toHaveProperty('syncContentHash');
   });
 
-  test('starterKey is set at create only and no patch adds or changes it', async () => {
-    const reg = createAppRegistry({ storage: createStorageStub() });
-    const builtIn = await reg.create({ name: 'built-in', starterKey: 'csv-lab' } as any);
-    expect(builtIn.starterKey).toBe('csv-lab');
-    for (const starterKey of ['', 'CSV', 'a b', '../csv-lab', 'x'.repeat(65), 7, null]) {
-      expect(await reg.create({ name: 'bad', starterKey } as any)).not.toHaveProperty('starterKey');
-    }
-    expect((await reg.update(builtIn.id, { starterKey: 'wasm-image', favorite: true } as any))?.starterKey)
-      .toBe('csv-lab');
-    const plain = await reg.create({ name: 'plain' });
-    expect(await reg.update(plain.id, { starterKey: 'csv-lab' } as any)).not.toHaveProperty('starterKey');
+  test('new records ignore starterKey and legacy stored starter records still load, update, and delete', async () => {
+    const storage = createStorageStub();
+    await storage.set('apps.v1', {
+      schemaVersion: 1,
+      apps: {
+        'app-legacy': {
+          id: 'app-legacy',
+          name: 'Legacy starter',
+          tags: [],
+          entryFile: 'index.html',
+          fileKinds: { 'index.html': 'text' },
+          ownerSessionId: null,
+          createdAt: 10,
+          updatedAt: 10,
+          favorite: false,
+          source: 'imported',
+          thumbnail: null,
+          starterKey: 'csv-lab',
+        },
+      },
+      sessionDefaults: {},
+    });
+    const reg = createAppRegistry({ storage });
+    expect(await reg.create({ name: 'plain', starterKey: 'csv-lab' } as any)).not.toHaveProperty('starterKey');
+    expect(await reg.get('app-legacy')).toMatchObject({ id: 'app-legacy', name: 'Legacy starter', source: 'imported' });
+    expect(await reg.update('app-legacy', { name: 'Renamed legacy', favorite: true })).toMatchObject({
+      id: 'app-legacy', name: 'Renamed legacy', favorite: true,
+    });
+    expect(await reg.delete('app-legacy')).toBe(true);
+    expect(await reg.get('app-legacy')).toBeNull();
   });
 
   test('lastOpenedAt takes a finite time and an open does not count as an edit', async () => {

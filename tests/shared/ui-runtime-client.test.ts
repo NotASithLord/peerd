@@ -18,12 +18,12 @@ describe('bounded UI runtime client', () => {
       'memory/export', 'memory/suggestions', 'local-model/catalog', 'local-model/probe',
       'session/debugBundle', 'session/contextSnapshots', 'import/inspect', 'app/get-meta',
       'vault/prfStatus', 'pod/get-meta', 'vm/get-meta', 'transfer/inspectImport',
-      'export/artifact', 'dweb/blocked-peers', 'dweb/app-local-changes', 'apps/art', 'starters/inspect',
+      'export/artifact', 'dweb/blocked-peers', 'dweb/app-local-changes', 'apps/art',
     ]) {
       expect(uiMessageIsRead(type)).toBe(true);
     }
     for (const type of ['agent/send', 'contacts/set', 'apps/repository/push', 'dweb/base/install',
-      'dweb/peer-block', 'dweb/peer-unblock', 'starters/add']) {
+      'dweb/peer-block', 'dweb/peer-unblock']) {
       expect(uiMessageIsRead(type)).toBe(false);
     }
   });

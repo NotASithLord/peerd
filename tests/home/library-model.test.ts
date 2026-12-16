@@ -37,7 +37,8 @@ test('one maker wording for built-in, added, made and changed apps', () => {
   expect(attribution(app, [], contacts, []).line).toBe('You made this');
   expect(attribution(original, [], contacts, []).line).toBe('By Sam');
   expect(attribution(original, [], new Map(), []).line).toBe('By 12345678');
-  expect(attribution({ ...app, starterKey: 'csv-lab' }, [], contacts, []).line).toBe('By Peerd');
+  // Legacy installed starter records stay ordinary apps with no special publisher trust.
+  expect(attribution({ ...app, source: 'imported', starterKey: 'csv-lab' } as any, [], contacts, []).line).toBe('Imported');
   expect(attribution({ ...app, dweb: { seed: 'commons' } }, [], contacts, []).line).toBe('By Peerd');
   expect(attribution({ ...app, source: 'imported' }, [], contacts, []).line).toBe('Imported');
   expect(attribution({ ...app, source: 'git' }, [], contacts, []).line).toBe('');

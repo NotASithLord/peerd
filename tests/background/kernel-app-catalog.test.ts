@@ -127,27 +127,28 @@ describe('native kernel App catalog', () => {
     expect(idb.row.value.apps.b).toMatchObject({ lastOpenedAt: 99, updatedAt: 20 });
   });
 
-  test('a cold patch can not add or change starterKey, and list returns it with the size', async () => {
+  test('list returns sizes and preserves legacy installed starter records as ordinary apps', async () => {
     const idb = makeIdb();
     await idb.put('apps', { key: 'apps.v1', value: {
       schemaVersion: 1,
       apps: {
         a: { id: 'a', name: 'Alpha', updatedAt: 10 },
-        b: { id: 'b', name: 'Beta', updatedAt: 20, starterKey: 'csv-lab', dweb: { hash: 'h', size: 2048 } },
+        b: { id: 'b', name: 'Tables and charts', source: 'imported', updatedAt: 20, starterKey: 'csv-lab', dweb: { hash: 'h', size: 2048 } },
         c: { id: 'c', name: 'Gamma', updatedAt: 30, dweb: { hash: 'h', size: -1 } },
       },
       sessionDefaults: {},
     } });
     const catalog = createKernelAppCatalog({ idb, now: () => 99 });
-    await catalog.patch('a', { starterKey: 'csv-lab', name: 'Renamed' });
-    await catalog.patch('b', { starterKey: 'wasm-image' });
+    await catalog.patch('a', { name: 'Renamed' });
+    await catalog.setName('b', 'My charts');
     expect(idb.row.value.apps.a).toEqual({ id: 'a', name: 'Renamed', updatedAt: 99 });
-    expect(idb.row.value.apps.b.starterKey).toBe('csv-lab');
     expect(await catalog.list()).toEqual([
       { id: 'a', name: 'Renamed', updatedAt: 99 },
-      { id: 'b', name: 'Beta', updatedAt: 99, starterKey: 'csv-lab', dweb: { hash: 'h', size: 2048 }, size: 2048 },
+      { id: 'b', name: 'My charts', source: 'imported', updatedAt: 99, starterKey: 'csv-lab', dweb: { hash: 'h', size: 2048 }, size: 2048 },
       { id: 'c', name: 'Gamma', updatedAt: 30, dweb: { hash: 'h', size: -1 } },
     ]);
+    expect(await catalog.remove('b')).toBe(true);
+    expect(await catalog.get('b')).toBeNull();
     expect(withAppSize({ id: 'x' })).toEqual({ id: 'x' });
   });
 

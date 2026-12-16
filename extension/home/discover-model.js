@@ -35,7 +35,7 @@
 /** @typedef {{kind:'connected'|'looking'|'offline', linked:number}} NetworkState */
 /** @typedef {{ok?:boolean, featureLeases?:{leases?:{dweb?:{status?:string}}}}} ReadyReply */
 /** @typedef {{ok?:boolean, running?:unknown, linkedCount?:unknown, rendezvous?:unknown}} InfoReply */
-/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, thumbnail?:unknown, art?:unknown, starterKey?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown, based_on?:{publisher?:unknown, dwapp_id?:unknown, version_id?:unknown}|null, changes?:unknown}}} CatalogRecord */
+/** @typedef {{id?:unknown, name?:unknown, createdAt?:unknown, thumbnail?:unknown, art?:unknown, dweb?:{uri?:unknown, dwapp_id?:unknown, publisher?:unknown, version_id?:unknown, seed?:unknown, based_on?:{publisher?:unknown, dwapp_id?:unknown, version_id?:unknown}|null, changes?:unknown}}} CatalogRecord */
 /** @typedef {{id:string, name:string}} LibraryApp */
 /** @typedef {'start'|'looking'|'empty'|'grid'|'offline'} RootView */
 /** @typedef {'review'|'installing'|'installed'|'failed'|'unknown'} InstallState */
@@ -455,7 +455,7 @@ export const libraryPreviews = records => {
 };
 
 /** @param {CatalogRecord} app */
-export const builtIn = app => !!(app.starterKey || app.dweb?.seed);
+export const builtIn = app => !!app.dweb?.seed;
 
 /**
  * Library records that came from peers, for the offline grid. The catalog
