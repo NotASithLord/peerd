@@ -393,6 +393,35 @@ describe('dweb app store', () => {
     }, offscreenSender)).toMatchObject({ ok: true });
     expect(created?.dweb.declared).toBe(null);
   });
+  test('B36: dweb/app-install carries checked package byte count into stored metadata and returned row', async () => {
+    const f = await signedSeed();
+    let createdInput: any = null;
+    let storedRecord: any = null;
+    const { deps } = baseDeps({
+      idb: { get: async () => null, put: async () => {} },
+      appClient: {
+        create: async (input: any) => {
+          createdInput = input;
+          storedRecord = { id: input.appId, name: input.name, entryFile: input.entryFile, fileKinds: input.fileKinds, dweb: input.dweb };
+          return storedRecord;
+        },
+      },
+      appRegistry: {
+        update: async (_id: string, patch: any) => {
+          storedRecord = { ...storedRecord, ...patch, dweb: { ...(storedRecord.dweb ?? {}), ...(patch.dweb ?? {}) } };
+          return storedRecord;
+        },
+      },
+    });
+    const result = await makeDwebRoutes(deps)['dweb/app-install']({
+      appId: 'app-size-check', ...f.handoff, publicationGeneration: 1,
+    }, offscreenSender);
+    const expectedSize = f.handoff.seedBundle.manifest.size;
+    expect(result.ok).toBe(true);
+    expect(createdInput?.dweb?.size).toBe(expectedSize);
+    expect(storedRecord?.dweb?.size).toBe(expectedSize);
+    expect(result.app?.size).toBe(expectedSize);
+  });
   test('corrupt seed install and update have no storage or editor effects', async () => {
     const f = await signedSeed();
     let effects = 0;

@@ -204,15 +204,65 @@ describe('kernel executable owner', () => {
     }
     const notebookOnly = makeKernelDwebAdmission({
       offscreen: () => false, app: () => false, home: () => false, notebook: () => true,
+      options: () => false,
     });
     expect(notebookOnly('dweb/distributed/info', {}, sender)).toBe(true);
     expect(notebookOnly('dweb/base/start', {}, sender)).toBe(false);
+    const optionsOnly = makeKernelDwebAdmission({
+      offscreen: () => false, app: () => false, home: () => false, notebook: () => false,
+      options: () => true,
+    });
+    expect(optionsOnly('dweb/distributed/info', {}, sender)).toBe(true);
+    expect(optionsOnly('dweb/base/start', {}, sender)).toBe(false);
+    expect(optionsOnly('dweb/base/stop', {}, sender)).toBe(false);
+    expect(optionsOnly('dweb/peer-block', {}, sender)).toBe(false);
+    expect(optionsOnly('dweb/app-install', {}, sender)).toBe(false);
     const appOnly = makeKernelDwebAdmission({
       offscreen: () => false, app: () => true, home: () => false, notebook: () => false,
+      options: () => false,
     });
     expect(appOnly('dweb/audit', {}, sender)).toBe(true);
     expect(appOnly('dweb/base/start', {}, sender)).toBe(false);
     expect(admit('legacy/semantic-route', {}, sender)).toBe(false);
+  });
+
+  test('B38: Settings sender can read non-secret dweb/distributed/info without gaining other dweb routes', async () => {
+    const optionsSender = { id: 'runtime', url: 'chrome-extension://runtime/options/options.html#!/dweb', tab: { id: 9 } };
+    const homeSender = { id: 'runtime', url: 'chrome-extension://runtime/home/home.html', tab: { id: 10 } };
+    const unknownSender = { id: 'runtime', url: 'chrome-extension://runtime/unknown.html', tab: { id: 11 } };
+    let loads = 0;
+    const control = createKernelExecutableControl({
+      runtimeId: 'runtime', firefox: false, dweb: true, privateTransfer: false,
+      createRuntime: () => runtimeFactory()(),
+      ...liveLoaders(),
+      loadDwebRoutes: async () => {
+        loads += 1;
+        return Object.fromEntries(KERNEL_DWEB_ROUTE_NAMES.map((name) => [name, () => ({ ok: true, name })]));
+      },
+      owns: {
+        home: (sender: unknown) => sender === homeSender,
+        options: (sender: unknown) => sender === optionsSender,
+        offscreen: () => false,
+        app: () => false,
+      },
+      paths: {
+        app: 'chrome-extension://runtime/engine-tabs/app-tab/app-tab.html',
+        notebook: 'chrome-extension://runtime/engine-tabs/notebook-tab/notebook-tab.html',
+        vm: 'chrome-extension://runtime/engine-tabs/vm-tab/vm-tab.html',
+        pod: 'chrome-extension://runtime/engine-tabs/pod-tab/pod-tab.html',
+        options: 'chrome-extension://runtime/options/options.html',
+      },
+    });
+    expect(await control.routes['dweb/distributed/info']({}, unknownSender))
+      .toEqual({ ok: false, error: 'kernel-route-unauthorized', outcomeKnown: true });
+    expect(await control.routes['dweb/base/start']({}, optionsSender))
+      .toEqual({ ok: false, error: 'kernel-route-unauthorized', outcomeKnown: true });
+    expect(loads).toBe(0);
+    expect(await control.routes['dweb/distributed/info']({}, optionsSender))
+      .toEqual({ ok: true, name: 'dweb/distributed/info' });
+    expect(loads).toBe(1);
+    expect(await control.routes['dweb/distributed/info']({}, homeSender))
+      .toEqual({ ok: true, name: 'dweb/distributed/info' });
   });
 
   test('only Home can block, unblock or list blocked makers, or ask if an app changed here, refused before the dweb routes load', async () => {

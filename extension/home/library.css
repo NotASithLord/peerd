@@ -90,6 +90,12 @@
   flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--secondary); font-size: 12.5px; line-height: 18px;
 }
+/* why: stack title and origin when their combined width exceeds the tile above the narrow breakpoint. */
+.library-caption.is-stacked {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px;
+}
+.library-caption.is-stacked .app-mark { grid-row: span 2; }
+.library-caption.is-stacked > span:last-child { max-width: 100%; }
 .library-preview:enabled:hover strong { text-decoration: underline; }
 .library-page .library-recent.is-compact .library-preview { padding: 12px; border: 1px solid var(--border); }
 .library-recent.is-compact .library-caption { margin-top: 0; }

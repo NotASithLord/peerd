@@ -930,11 +930,17 @@ const DISCOVER_STATES = [
     && JSON.stringify(seen.pills) === JSON.stringify(['All', 'From people you know'])),
   discoverState('home-browser-discover-pictures', 'pictures', 'local pictures show the featured app and the picture area of each section that has one', `(() => {
     const feature = document.querySelector('.disc-feature');
-    return feature?.querySelector('img') ? {
+    const art = feature?.querySelector('.disc-feature-art');
+    const featureImg = feature?.querySelector('img');
+    const artRect = art?.getBoundingClientRect();
+    const imgRect = featureImg?.getBoundingClientRect();
+    return featureImg && artRect && imgRect ? {
       name: feature.querySelector('h2')?.textContent, buttons: [...feature.querySelectorAll('button')].map(button => button.textContent.trim()).filter(Boolean),
       pictures: document.querySelectorAll('.disc-card .app-picture').length, images: document.querySelectorAll('.disc-card .app-picture img').length,
+      featureFit: getComputedStyle(featureImg).objectFit,
+      featureFitsBounds: imgRect.width <= artRect.width + 1 && imgRect.height <= artRect.height + 1,
     } : null;
-  })()`, (seen) => JSON.stringify(seen.buttons) === JSON.stringify(['See app', 'Show me another']) && seen.images === 2 && seen.pictures === 3),
+  })()`, (seen) => JSON.stringify(seen.buttons) === JSON.stringify(['See app', 'Show me another']) && seen.images === 2 && seen.pictures === 3 && seen.featureFit === 'contain' && seen.featureFitsBounds === true),
   discoverState('home-browser-discover-list', 'versions', 'the list shows a version family open', `(() => {
     const expand = document.querySelector('.disc-expand');
     return expand?.getAttribute('aria-expanded') === 'true' ? {

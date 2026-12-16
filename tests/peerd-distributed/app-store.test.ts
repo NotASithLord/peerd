@@ -480,6 +480,7 @@ describe('the dweb app store (base-network content + discovery)', () => {
     });
     expect(captured.dweb).toMatchObject({
       uri, publisher: ia.did, hash, version_id: hash, dwapp_id: 'dwapp-abc', slug: 'tracked', seq: 7,
+      size: manifest.size,
     });
     a.close(); b.close();
   });

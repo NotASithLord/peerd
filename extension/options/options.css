@@ -726,9 +726,22 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 /* The peer roster (list mirror of the graph — also the a11y fallback). */
 .peerd-net-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .peerd-net-row {
-  display: grid; grid-template-columns: 14px 1fr auto auto; align-items: center; gap: 10px;
+  display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 10px;
   padding: 7px 10px; border-radius: var(--radius); font-size: 13px;
 }
+.peerd-net-tech-list .peerd-net-row {
+  grid-template-columns: 14px 1fr auto auto;
+}
+.peerd-net-details, .dweb-details {
+  font-size: 12.5px; color: var(--fg-muted);
+}
+.peerd-net-details summary, .dweb-details summary {
+  cursor: pointer; user-select: none; color: var(--fg-muted); font-weight: 500;
+}
+.peerd-net-details .peerd-net-tech-facts { margin-top: 8px; }
+.peerd-net-details .peerd-net-tech-list { margin-top: 6px; }
+.dweb-details { margin-top: 6px; }
+.dweb-details p { margin: 4px 0 0; }
 .peerd-net-row:hover { background: var(--bg-elev); }
 .peerd-net-swatch { width: 10px; height: 10px; border-radius: 50%; }
 .peerd-net-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

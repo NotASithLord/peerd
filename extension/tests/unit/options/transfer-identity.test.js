@@ -228,6 +228,86 @@ describe('options.transfer: artifact import', () => {
       expect(simulatedValue).toBe('');
     } finally { unmount(); }
   });
+
+  it('B39: uses plain wording for invalid files and isolation, and names the imported app instead of its record ID', async () => {
+    const send = async (/** @type {any} */ message) => {
+      if (message.type === 'session/list') return { ok: true, sessions: [] };
+      if (message.type === 'import/inspect') return {
+        ok: true,
+        summary: { kind: 'app', name: 'Focus timer', size: 2048, fileCount: 3 },
+      };
+      if (message.type === 'import/apply') return { ok: true, kind: 'app', id: 'app-internal-99' };
+      return { ok: true };
+    };
+    const { root, unmount } = await mountWhole(send);
+    try {
+      const input = /** @type {HTMLInputElement} */ (root.querySelector('#peerd-artifact-file'));
+      // 1. Invalid file -> plain error without "envelope".
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [{ size: 16, text: async () => 'not json at all' }],
+      });
+      input.dispatchEvent(new Event('change'));
+      await flushUntil(() => !!root.querySelector('[role="alert"]'), 'invalid file error rendered');
+      const errText = root.querySelector('[role="alert"]')?.textContent ?? '';
+      expect(errText.toLowerCase().includes('envelope')).toBe(false);
+      expect(errText).toContain('.peerd');
+
+      // 2. Valid file review -> plain isolation copy without "sandboxed realm".
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [{ size: 32, text: async () => '{"valid":true}' }],
+      });
+      input.dispatchEvent(new Event('change'));
+      await flushUntil(() => root.textContent?.includes('Name: Focus timer') === true, 'valid review rendered');
+      const reviewText = root.querySelector('.import-summary')?.textContent ?? '';
+      expect(reviewText.toLowerCase().includes('realm')).toBe(false);
+
+      // 3. Apply import -> identifies app by its checked name, NOT internal record ID.
+      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Apply import')).click();
+      await flushUntil(() => !!root.querySelector('[role="status"]'), 'apply confirmation rendered');
+      const statusText = root.querySelector('[role="status"]')?.textContent ?? '';
+      expect(statusText).toContain('Focus timer');
+      expect(statusText.includes('app-internal-99')).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('B39: VM import describes only the start and size check without promising full verification before first boot', async () => {
+    const send = async (/** @type {any} */ message) => {
+      if (message.type === 'session/list') return { ok: true, sessions: [] };
+      if (message.type === 'import/inspect') return {
+        ok: true,
+        summary: { kind: 'vm', name: 'Debian workbench', size: 4096, fileCount: 1 },
+      };
+      if (message.type === 'import/apply') return { ok: true, kind: 'vm', id: 'vm-internal-42' };
+      return { ok: true };
+    };
+    const { root, unmount } = await mountWhole(send);
+    try {
+      const input = /** @type {HTMLInputElement} */ (root.querySelector('#peerd-artifact-file'));
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [{ size: 32, text: async () => '{"kind":"vm"}' }],
+      });
+      input.dispatchEvent(new Event('change'));
+      await flushUntil(() => root.textContent?.includes('Name: Debian workbench') === true, 'vm review rendered');
+      const reviewText = root.querySelector('.import-summary')?.textContent ?? '';
+      expect(/verified before first boot|checks its base image before first boot/i.test(reviewText)).toBe(false);
+      expect(reviewText).toContain('start of its base disk image');
+      expect(reviewText).toContain('size when available');
+      expect(reviewText).toContain('if the check is skipped');
+
+      /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Apply import')).click();
+      await flushUntil(() => !!root.querySelector('[role="status"]'), 'vm apply rendered');
+      const statusText = root.querySelector('[role="status"]')?.textContent ?? '';
+      expect(statusText).toContain('Debian workbench');
+      expect(statusText.includes('vm-internal-42')).toBe(false);
+      expect(/verified before first boot/i.test(statusText)).toBe(false);
+      expect(statusText).toContain('start and size');
+    } finally { unmount(); }
+  });
 });
 
 describe('B21: options.transfer - identity-in-use conflict guidance', () => {

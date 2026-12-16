@@ -44,7 +44,8 @@ import {
  *   splitTabId:number|null, updates:Record<string,{changelog?:string}>, repositoryOpenId:string|null,
  *   updateConflictId:string|null, gitImportOpen:boolean, gitImportUrl:string, gitImportName:string,
  *   gitImportRef:string, gitImportBusy:boolean, gitImportOutcomeUnknown:boolean, gitImportLocked:boolean,
- *   gitImportSawLocked:boolean, attrs?:LibraryAttrs, _lastDweb?:boolean, _dead?:boolean
+ *   gitImportSawLocked:boolean, attrs?:LibraryAttrs, _lastDweb?:boolean, _dead?:boolean,
+ *   _recentResizeObserver?:ResizeObserver|null
  * }, attrs:LibraryAttrs}} LibraryNode
  */
 /**
@@ -65,6 +66,30 @@ const focusSoon = (selector) => requestAnimationFrame(() => {
   const target = document.querySelector(selector);
   if (target instanceof HTMLElement) target.focus({ preventScroll: true });
 });
+
+// why: stack a Recent tile's title and origin when their combined width overflows
+// the tile above the narrow breakpoint, and restore the single line if widened.
+/** @param {Element} container */
+const syncRecentCaptions = (container) => {
+  for (const el of container.querySelectorAll('.library-caption')) {
+    if (!(el instanceof HTMLElement)) continue;
+    const title = el.querySelector('strong');
+    const meta = el.lastElementChild;
+    if (!(title instanceof HTMLElement) || !(meta instanceof HTMLElement)
+        || meta === title || meta.classList.contains('app-mark')) {
+      el.classList.remove('is-stacked');
+      continue;
+    }
+    if (el.clientWidth <= 0) continue;
+    el.classList.remove('is-stacked');
+    if (title.scrollWidth > title.clientWidth + 1 || meta.scrollWidth > meta.clientWidth + 1) {
+      el.classList.add('is-stacked');
+    }
+  }
+};
+
+/** @param {unknown} value @returns {number|undefined} */
+const validSize = (value) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined);
 
 /** @param {EventTarget | null} target */
 const isTextField = (target) => target instanceof HTMLElement
@@ -532,6 +557,7 @@ export const LibrarySection = {
    * @param {App} app
    */
   async toggleFavorite(vnode, app) {
+    vnode.state.notice = null;
     const next = !app.favorite;
     // why: optimistic — flip the star immediately so it feels instant,
     // then revert (and surface) if the SW write fails. The SW is the
@@ -556,6 +582,7 @@ export const LibrarySection = {
    */
   openApp(vnode, app) {
     vnode.state.error = null;
+    vnode.state.notice = null;
     vnode.state.busyId = app.id;
     vnode.attrs.send({ type: 'apps/open', appId: app.id }).then((/** @type {any} */ r) => {
       if (!r?.ok) recordMutationFailure(vnode, app, r, 'open this App');
@@ -588,6 +615,7 @@ export const LibrarySection = {
     const name = vnode.state.renameValue.trim();
     vnode.state.renamingId = null;
     if (!name || name === app.name) { m.redraw(); return; }
+    vnode.state.notice = null;
     try {
       const r = await vnode.attrs.send({ type: 'apps/rename', appId: app.id, name });
       if (r?.ok && r.app) app.name = r.app.name;
@@ -608,6 +636,8 @@ export const LibrarySection = {
       ? adjacentCard.dataset.appId ?? null
       : null;
     vnode.state.error = null;
+    vnode.state.notice = null;
+    vnode.state.warning = null;
     vnode.state.busyId = app.id;
     let deleted = false;
     try {
@@ -637,6 +667,7 @@ export const LibrarySection = {
    */
   async exportApp(vnode, app) {
     vnode.state.error = null;
+    vnode.state.notice = null;
     vnode.state.busyId = app.id;
     try {
       const r = await vnode.attrs.send({ type: 'export/artifact', kind: 'app', id: app.id });
@@ -923,6 +954,7 @@ export const LibrarySection = {
     const ui = vnode.state;
     if (!vnode.attrs.dweb || !installed(app) || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
     ui.error = null;
+    ui.notice = null;
     ui.busyId = app.id;
     try {
       const result = await vnode.attrs.send({ type: 'apps/make-version', appId: app.id });
@@ -980,6 +1012,8 @@ export const LibrarySection = {
       return;
     }
     ui.error = null;
+    ui.notice = null;
+    ui.warning = null;
     ui.busyId = app.id;
     let action = 'rename this app';
     let openedUnlock = false;
@@ -998,8 +1032,11 @@ export const LibrarySection = {
         ui.shareDrafts.delete(app.id);
         ui.notice = `Shared ${app.name}.`;
         app.shared = true;
+        const size = validSize(r.size);
         app.dweb = { ...app.dweb, local: true, slug: r.slug, dwapp_id: r.dwapp_id,
-          hash: r.hash, version_id: r.hash, seq: r.seq, publisher: r.publisher, uri: r.uri };
+          hash: r.hash, version_id: r.hash, seq: r.seq, publisher: r.publisher, uri: r.uri,
+          ...(size !== undefined ? { size } : {}) };
+        if (size !== undefined) app.size = size;
         if (typeof r.hash === 'string') LibrarySection.refreshServing(vnode);
         if (r.warning === 'previous-version-cleanup-pending') {
           ui.warning = 'The update was shared. Peerd will remove the old files the next time you share or remove this app.';
@@ -1031,6 +1068,7 @@ export const LibrarySection = {
     const up = vnode.state.updates[app.id];
     if (!up) return;
     vnode.state.error = null;
+    vnode.state.notice = null;
     vnode.state.warning = null;
     vnode.state.busyId = app.id;
     let succeeded = false;
@@ -1039,7 +1077,12 @@ export const LibrarySection = {
       if (r?.ok) {
         succeeded = true;
         delete vnode.state.updates[app.id];      // cleared: we're now on the new version
-        if (r.app?.dweb) app.dweb = r.app.dweb;
+        if (r.app?.dweb) {
+          app.dweb = r.app.dweb;
+          const size = validSize(r.app.size) ?? validSize(r.app.dweb.size);
+          if (size !== undefined) app.size = size;
+          else delete app.size;
+        }
         vnode.state.updateConflictId = null;
         vnode.state.notice = r.fork
           ? `Kept your local work as “${r.fork.name}” and updated this app.`
@@ -1308,7 +1351,22 @@ export const LibrarySection = {
     const pictures = rows.some(hasPicture);
     return m('section', [
       m('h2', 'Recent'),
-      m('.library-recent', { class: pictures ? '' : 'is-compact' }, rows.map(app => {
+      m('.library-recent', {
+        class: pictures ? '' : 'is-compact',
+        oncreate: (/** @type {{dom:HTMLElement}} */ v) => {
+          syncRecentCaptions(v.dom);
+          if (typeof ResizeObserver === 'function') {
+            ui._recentResizeObserver?.disconnect();
+            ui._recentResizeObserver = new ResizeObserver(() => syncRecentCaptions(v.dom));
+            ui._recentResizeObserver.observe(v.dom);
+          }
+        },
+        onupdate: (/** @type {{dom:HTMLElement}} */ v) => syncRecentCaptions(v.dom),
+        onremove: () => {
+          ui._recentResizeObserver?.disconnect();
+          ui._recentResizeObserver = null;
+        },
+      }, rows.map(app => {
         // why: The card has room for the maker only. The row below shows the
         // sharing state.
         const line = attribution(app, ui.apps, ui.contacts, ui.heard).line;
@@ -1431,7 +1489,7 @@ export const LibrarySection = {
     const { dweb, onDetails } = vnode.attrs;
     const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
     const info = attribution(app, ui.apps, ui.contacts, ui.heard, dweb ? ui.serving : false);
-    const summary = manageSummary(info.line, app.size);
+    const summary = manageSummary(info.line, validSize(app.size) ?? validSize(app.dweb?.size));
     const details = onDetails ? detailsId(app) : null;
     const close = () => {
       ui.manageOpenId = null;

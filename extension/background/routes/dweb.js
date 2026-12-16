@@ -2,6 +2,7 @@
 // Gate dependency-injected dweb routes by build and user settings.
 
 import { shareNote } from '../dweb-share.js';
+import { withAppSize } from '../kernel-app-catalog.js';
 import { forkApp, throwAfterForkRollback } from '../app-client.js';
 import { setUserPeerBlocked, userPeerPolicy } from '../dweb-peer-policy.js';
 import { withDeadline } from '/shared/cold-util.js';
@@ -371,8 +372,10 @@ export const makeDwebRoutes = (deps) => {
       let record = null;
       let createdAppId = null;
       try {
+        /** @type {number | undefined} */
+        let verifiedSize;
         if (seedBundle) {
-          ({ files, entryFile, fileKinds } = await decodeAppSeedHandoff(seedBundle, dweb));
+          ({ files, entryFile, fileKinds, size: verifiedSize } = await decodeAppSeedHandoff(seedBundle, dweb));
         }
         if (!isCurrent()) return custodyChanged();
         const admitted = await admitTrackedVersion(dweb);
@@ -384,6 +387,7 @@ export const makeDwebRoutes = (deps) => {
           dweb = {
             ...dweb,
             ...(seedBundle ? { local: false } : {}),
+            ...(Number.isInteger(verifiedSize) && /** @type {number} */ (verifiedSize) >= 0 ? { size: verifiedSize } : {}),
             declared: ownDeclared(dweb, files, entryFile, seedBundle),
           };
         }
@@ -413,7 +417,7 @@ export const makeDwebRoutes = (deps) => {
           type: 'dweb_app_installed',
           details: { appId: record.id, uri: dweb?.uri ?? null, publisher: dweb?.publisher ?? null },
         });
-        return { ok: true, app: record, ...(auditWarning ? { warning: auditWarning } : {}) };
+        return { ok: true, app: withAppSize(record), ...(auditWarning ? { warning: auditWarning } : {}) };
       } catch (e) {
         if (createdAppId) {
           const removed = await appClient.delete(createdAppId).catch(() => false);
@@ -436,8 +440,10 @@ export const makeDwebRoutes = (deps) => {
     'dweb/app-update': storageRoute(async ({ appId, files, entryFile, fileKinds, dweb, seedBundle, strategy, conflictToken, publicationGeneration }) => {
       const isCurrent = () => publicationActive(publicationGeneration);
       if (typeof appId !== 'string') return refuse('appId-required');
+      /** @type {number | undefined} */
+      let verifiedSize;
       if (seedBundle) {
-        ({ files, entryFile, fileKinds } = await decodeAppSeedHandoff(seedBundle, dweb));
+        ({ files, entryFile, fileKinds, size: verifiedSize } = await decodeAppSeedHandoff(seedBundle, dweb));
       }
       if (!isCurrent()) return custodyChanged();
       const resolvesConflict = strategy === 'replace' || strategy === 'fork';
@@ -471,7 +477,11 @@ export const makeDwebRoutes = (deps) => {
           ...(Array.isArray(rec.dweb?.pending_seed_unserve_hashes) ? rec.dweb.pending_seed_unserve_hashes : []),
           ...(typeof rec.dweb?.hash === 'string' ? [rec.dweb.hash] : []),
         ].filter((hash) => typeof hash === 'string' && hash !== dweb?.hash))];
-        const nextDweb = { ...(dweb ?? {}), declared: ownDeclared(dweb, files, entryFile, seedBundle) };
+        const nextDweb = {
+          ...(dweb ?? {}),
+          ...(Number.isInteger(verifiedSize) && /** @type {number} */ (verifiedSize) >= 0 ? { size: verifiedSize } : {}),
+          declared: ownDeclared(dweb, files, entryFile, seedBundle),
+        };
         if (cleanupHashes.length) nextDweb.pending_seed_unserve_hashes = cleanupHashes;
         else delete nextDweb.pending_seed_unserve_hashes;
         const diverged = await releaseChanged(appId, rec);
@@ -528,7 +538,7 @@ export const makeDwebRoutes = (deps) => {
         }
         return {
           ok: true,
-          app: committed.record,
+          app: withAppSize(committed.record),
           cleanupHashes,
           ...(fork ? { fork: { id: fork.id, name: fork.name } } : {}),
           ...(auditWarning ? { warning: auditWarning } : {}),

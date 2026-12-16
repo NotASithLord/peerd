@@ -268,7 +268,12 @@
 }
 :root[data-shell="browser"] .disc-picture img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
 :root[data-shell="browser"] .disc-feature-art { display: block; position: relative; min-width: 0; height: auto; min-height: 245px; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: hidden; }
-:root[data-shell="browser"] .disc-feature-art > .app-picture { position: absolute; inset: 0; border-radius: 0; }
+:root[data-shell="browser"] .disc-feature-art > .app-picture {
+  position: absolute; inset: 0; border-radius: 0; background: transparent;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+/* why: fit the whole screenshot inside the featured preview without cropping controls. */
+.disc-feature-art > .app-picture > img { min-width: 0; min-height: 0; object-fit: contain; }
 :root[data-shell="browser"] .disc-feature-info {
   display: flex; flex-direction: column; justify-content: center; gap: 19px; padding: clamp(22px, calc(2.6cqw + 2px), 40px);
   min-width: 0; min-height: 245px; overflow-wrap: anywhere;

@@ -10,7 +10,7 @@
 
 import { describe, it, expect } from '../../framework.js';
 import m from '/vendor/mithril/mithril.js';
-import { OnboardingView, OnboardingGate, needsOnboarding, TEASE } from '/sidepanel/components/onboarding-view.js';
+import { OnboardingView, OnboardingGate, needsOnboarding } from '/sidepanel/components/onboarding-view.js';
 import { PeerNetworkStep, PeerNetworkStatus, BuiltInApps, needsPeerNetworkChoice, networkChoiceIsPage } from '/sidepanel/components/onboarding-network-step.js';
 import { packagedStarter, starterKeys } from '/shared/starter-catalog.js';
 import { DWEB_ENABLED } from '/shared/channel-config.js';
@@ -22,33 +22,6 @@ import { MessageList } from '/sidepanel/components/message-list.js';
 
 /** @param {number} ms */
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Shrink the tease cadence so timer-driven contracts run in real time
-// (TEASE is exported mutable for exactly this — restore when done).
-/** @param {() => Promise<void>} fn */
-const withFastTease = async (fn) => {
-  const saved = { ...TEASE };
-  Object.assign(TEASE, { type: 5, del: 5, holdFull: 20, holdEmpty: 10 });
-  try { await fn(); } finally { Object.assign(TEASE, saved); }
-};
-
-// why poll instead of one fixed wait: the tease deletes on a timer, so "sleep
-// 45ms, assert it shrank" is really "assert this runner delivered enough timer
-// ticks in 45ms". A loaded CI box does not, and the test fails for a reason that
-// has nothing to do with the contract. Waiting for the shrink itself keeps the
-// meaning; a tease that never shrinks still fails, one budget later.
-/** @param {ParentNode} root @param {number} [budgetMs] */
-const teaseShrinks = async (root, budgetMs = 2000) => {
-  const spans = () => (root.querySelector('.peer-name-mirror')?.textContent ?? '').length;
-  const deadline = performance.now() + budgetMs;
-  let n = spans();
-  while (n >= 5 && performance.now() < deadline) {
-    await wait(5);
-    m.redraw.sync();
-    n = spans();
-  }
-  return n;
-};
 
 // A minimal stand-in for the full ChatState — needsOnboarding only reads
 // vault + profile, so cast the fixture to the production type.
@@ -199,29 +172,80 @@ describe('sidepanel.onboarding', () => {
       } finally { unmount(); }
     });
 
-    it('the tease type-deletes the mirror, and a MID-TEASE submit sends the FULL name', async () => {
-      await withFastTease(async () => {
-        /** @type {Msg[]} */
-        const sends = [];
-        const { root, unmount } = mount(OnboardingView, {
-          state: freshProfileState(),
-          send: async (msg) => { sends.push(msg); return { ok: true }; },
-        });
-        try {
-          await passProviderStep(root);
-          // Past holdFull + a few del steps: the mirror must have shrunk.
-          const shrunk = await teaseShrinks(root);
-          expect(shrunk < 5).toBe(true);
-          // Skipping through the whole funnel against a half-deleted
-          // DISPLAY still sends the full stored name — the tease is
-          // render-only and dies at the first step change.
-          await skipStep(root);   // name → call-me
-          await skipStep(root);   // call-me → notes
-          await skipStep(root);   // notes → finish
-          await tick();
-          expect(completions(sends)[0].peerName).toBe('peerd');
-        } finally { unmount(); }
+    it('B40: normal motion renders the complete editable name immediately and holds it past the old 1500 ms deletion timer', async () => {
+      /** @type {Msg[]} */
+      const sends = [];
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      let fakeNow = 0;
+      let nextId = 1;
+      /** @type {Map<number, { at: number, fn: Function, args: any[] }>} */
+      const timers = new Map();
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        m.redraw.sync();
+      };
+      const advance = async (/** @type {number} */ ms) => {
+        await flushMicrotasks();
+        const target = fakeNow + ms;
+        while (true) {
+          let earliestId = null;
+          let earliest = null;
+          for (const [id, entry] of timers) {
+            if (entry.at <= target && (!earliest || entry.at < earliest.at)) {
+              earliestId = id;
+              earliest = entry;
+            }
+          }
+          if (earliestId === null || !earliest) break;
+          timers.delete(earliestId);
+          fakeNow = earliest.at;
+          earliest.fn(...earliest.args);
+          await flushMicrotasks();
+        }
+        fakeNow = target;
+        await flushMicrotasks();
+      };
+      globalThis.setTimeout = /** @type {any} */ ((/** @type {Function} */ fn, /** @type {number} */ delay = 0, /** @type {any[]} */ ...args) => {
+        const id = nextId++;
+        timers.set(id, { at: fakeNow + Math.max(0, Number(delay) || 0), fn, args });
+        return id;
       });
+      globalThis.clearTimeout = /** @type {any} */ ((/** @type {number} */ id) => { timers.delete(id); });
+      const { root, unmount } = mount(OnboardingView, {
+        state: freshProfileState(),
+        send: async (msg) => { sends.push(msg); return { ok: true }; },
+      });
+      try {
+        // Settle provider/status probe and step into the greeting step.
+        await advance(0);
+        need(root, '.onboarding-skip').click();
+        await advance(230);
+        if (root.querySelector('.onboarding-network')) {
+          need(root, '.onboarding-skip').click();
+          await advance(230);
+        }
+        expect(need(root, '.peer-name-mirror').textContent).toBe('peerd');
+        expect(need(root, '.peer-name-input', HTMLInputElement).value).toBe('peerd');
+        // Hold the greeting past the old 1500 ms holdFull + 5*55 ms delete window (2000 ms total).
+        for (const stepMs of [500, 1000, 1550, 1750, 2000]) {
+          await advance(stepMs - (stepMs === 500 ? 0 : stepMs === 1000 ? 500 : stepMs === 1550 ? 1000 : stepMs === 1750 ? 1550 : 1750));
+          expect(need(root, '.peer-name-mirror').textContent).toBe('peerd');
+          expect(need(root, '.peer-name-input', HTMLInputElement).value).toBe('peerd');
+        }
+        need(root, '.onboarding-skip').click();
+        await advance(230);
+        need(root, '.onboarding-skip').click();
+        await advance(230);
+        need(root, '.onboarding-skip').click();
+        await advance(230);
+        await advance(0);
+        expect(completions(sends)[0].peerName).toBe('peerd');
+      } finally {
+        unmount();
+        globalThis.setTimeout = origSetTimeout;
+        globalThis.clearTimeout = origClearTimeout;
+      }
     });
 
     it('Enter in the name field advances the funnel without sending', async () => {
@@ -266,27 +290,23 @@ describe('sidepanel.onboarding', () => {
       } finally { unmount(); }
     });
 
-    it('typing updates the mirror and stops the tease for good', async () => {
-      await withFastTease(async () => {
-        const { root, unmount } = mount(OnboardingView, {
-          state: freshProfileState(),
-          send: async () => ({ ok: true }),
-        });
-        try {
-          await passProviderStep(root);
-          const input = need(root, '.peer-name-input', HTMLInputElement);
-          input.value = 'Jarvis';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          await tick();
-          m.redraw.sync();
-          expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
-          // "For good": well past a full fast-tease cycle, the mirror
-          // still shows the typed name — no zombie timer resumed it.
-          await wait(120);
-          m.redraw.sync();
-          expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
-        } finally { unmount(); }
+    it('typing updates the mirror and keeps the typed name', async () => {
+      const { root, unmount } = mount(OnboardingView, {
+        state: freshProfileState(),
+        send: async () => ({ ok: true }),
       });
+      try {
+        await passProviderStep(root);
+        const input = need(root, '.peer-name-input', HTMLInputElement);
+        input.value = 'Jarvis';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await tick();
+        m.redraw.sync();
+        expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
+        await wait(120);
+        m.redraw.sync();
+        expect(need(root, '.peer-name-mirror').textContent).toBe('Jarvis');
+      } finally { unmount(); }
     });
   });
 

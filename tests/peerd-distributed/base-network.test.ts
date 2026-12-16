@@ -1254,3 +1254,21 @@ test('provider deadline retains completed referrals while caller cancellation st
     } finally {globalThis.setTimeout=original;reader.base.close();publisher.base.close();}
   }
 });
+
+test('B38: snapshot keeps a missing DHT count null instead of turning it into zero', async () => {
+  const peer = await spawn('snap-peer');
+  const origSize = peer.base.node.dht.routingTable.size;
+  try {
+    expect(peer.base.snapshot().dhtSize).toBe(0);
+    (peer.base.node.dht.routingTable as any).size = () => undefined;
+    expect(peer.base.snapshot().dhtSize).toBeNull();
+    (peer.base.node.dht.routingTable as any).size = () => null;
+    expect(peer.base.snapshot().dhtSize).toBeNull();
+    (peer.base.node.dht.routingTable as any).size = undefined;
+    expect(peer.base.snapshot().dhtSize).toBeNull();
+  } finally {
+    (peer.base.node.dht.routingTable as any).size = origSize;
+    peer.base.close();
+    peer.mesh.close();
+  }
+});

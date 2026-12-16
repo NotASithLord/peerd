@@ -2253,4 +2253,133 @@ describe('home.library', () => {
       expect([keptUrl.value, keptRef.value, keptName.value]).toEqual(['https://github.com/example/demo-app', 'main', 'My Repo']);
     } finally { m.mount(root, null); root.remove(); }
   });
+
+  it('B35: Recent stacks caption labels above the narrow breakpoint when combined width exceeds the tile', async () => {
+    const links = ['/shared/coop.css', '/home/library.css'].map((href) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      document.head.appendChild(link);
+      return link;
+    });
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const longOriginApp = {
+      ...FIXTURE[0], id: 'app-long-ver', name: 'Focus timer copy', source: 'local', lastOpenedAt: 300,
+      dweb: { local: true, based_on: { publisher, dwapp_id: 'dw-focus' } },
+    };
+    const origApp = {
+      ...FIXTURE[1], id: 'app-orig-focus', name: 'Focus timer', source: 'dweb', lastOpenedAt: 200,
+      dweb: { local: false, publisher, dwapp_id: 'dw-focus' },
+    };
+    const shortApp = {
+      ...FIXTURE[2], id: 'app-short', name: 'Pad', source: 'imported', lastOpenedAt: 100,
+    };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(longOriginApp), structuredClone(origApp), structuredClone(shortApp)] }),
+      'contacts/list': () => ({ ok: true, contacts: [{ did: publisher, name: 'Ana', saved: true }] }),
+    });
+    const root = document.createElement('div');
+    root.style.width = '920px';
+    document.body.appendChild(root);
+    const prevShell = document.documentElement.getAttribute('data-shell');
+    document.documentElement.dataset.shell = 'browser';
+    try {
+      await Promise.all(links.map((link) => link.sheet ? Promise.resolve() : new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+      })));
+      m.mount(root, { view: () => m(LibrarySection, { send, dweb: true }) });
+      await flush();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const captions = [...root.querySelectorAll('.library-recent .library-caption')];
+      expect(captions.length).toBe(3);
+      // Tile 1 ("Focus timer copy" + "Your version of Focus timer") overflows one line at 920px so it stacks.
+      expect(captions[0].classList.contains('is-stacked')).toBe(true);
+      expect(getComputedStyle(captions[0]).display).toBe('grid');
+      // Tile 3 ("Pad" + "Imported") fits comfortably on one line and stays unstacked.
+      expect(captions[2].classList.contains('is-stacked')).toBe(false);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+      for (const link of links) link.remove();
+      if (prevShell === null) document.documentElement.removeAttribute('data-shell');
+      else document.documentElement.setAttribute('data-shell', prevShell);
+    }
+  });
+
+  it('B36: Manage shows the release size immediately after publishing and omits unknown sizes', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const versionHash = 'a'.repeat(64);
+    const localApp = { ...FIXTURE[0], id: 'app-pub-size', name: 'Size Demo', source: 'local', shared: false };
+    const unknownApp = { ...FIXTURE[1], id: 'app-no-size', name: 'Unshared Draft', source: 'local', shared: false };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(localApp), structuredClone(unknownApp)] }),
+      'dweb/base/share-app': () => ({
+        ok: true, uri: `peerd://${publisher}/${versionHash}`, hash: versionHash,
+        size: 18432, slug: 'size-demo', dwapp_id: 'dw-size', seq: 1, publisher,
+      }),
+      'dweb/distributed/info': () => ({ ok: true, running: true, announcedHashes: [versionHash] }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, { view: () => m(LibrarySection, { send, dweb: true }) });
+      await flush();
+      // Unpublished app has genuinely unknown size -> omitted.
+      need(root, '[data-app-id="app-no-size"] .library-kebab').click();
+      await flush();
+      expect((need(root, '.library-manage-id').textContent ?? '').includes('KB')).toBe(false);
+      need(root, '.library-manage [aria-label="Close"]').click();
+      await flush();
+
+      // Share localApp -> response carries size: 18432 (18 KB).
+      need(root, '[data-app-id="app-pub-size"] .library-kebab').click();
+      await flush();
+      clickText(root, '.library-manage .pd-menu-row', 'Share');
+      await flush();
+      clickText(root, '.library-share button.primary', 'Share');
+      await flush();
+
+      // Open Manage immediately after publish -> must show 18 KB without reload.
+      need(root, '[data-app-id="app-pub-size"] .library-kebab').click();
+      await flush();
+      expect(need(root, '.library-manage-id').textContent).toContain('18 KB');
+    } finally { m.mount(root, null); root.remove(); }
+  });
+
+  it('B37: removing an app clears a previous share notice in the same Library view', async () => {
+    const publisher = encodeDidKey(new Uint8Array(32));
+    const versionHash = 'b'.repeat(64);
+    const localApp = { ...FIXTURE[0], id: 'app-share-del', name: 'Temp Tool', source: 'local', shared: false };
+    const send = makeSend({
+      'apps/list': () => ({ ok: true, apps: [structuredClone(localApp), structuredClone(FIXTURE[1])] }),
+      'dweb/base/share-app': () => ({
+        ok: true, uri: `peerd://${publisher}/${versionHash}`, hash: versionHash,
+        size: 4096, slug: 'temp-tool', dwapp_id: 'dw-temp', seq: 1, publisher,
+      }),
+      'apps/delete': () => ({ ok: true }),
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      m.mount(root, { view: () => m(LibrarySection, { send, dweb: true }) });
+      await flush();
+      need(root, '[data-app-id="app-share-del"] .library-kebab').click();
+      await flush();
+      clickText(root, '.library-manage .pd-menu-row', 'Share');
+      await flush();
+      clickText(root, '.library-share button.primary', 'Share');
+      await flush();
+      expect(root.querySelector('.library-notice')?.textContent).toContain('Shared Temp Tool.');
+
+      // Remove the same app -> old share notice must be gone.
+      need(root, '[data-app-id="app-share-del"] .library-kebab').click();
+      await flush();
+      clickText(root, '.library-manage .pd-menu-row', 'Remove from Library');
+      await flush();
+      clickText(root, '.library-remove button.primary', 'Remove');
+      await flush();
+      expect(root.querySelector('.library-notice')).toBe(null);
+    } finally { m.mount(root, null); root.remove(); }
+  });
 });

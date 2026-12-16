@@ -32,11 +32,29 @@ import m from '/vendor/mithril/mithril.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
-// did short form — the codebase-canonical last 8 chars (rooms.js short()).
+// Short key format used elsewhere (last 8 chars of did:key) - kept inside Technical details.
 /** @param {string} did */
-const short = (did) => (typeof did === 'string' ? did.slice(-8) : '????????');
-/** @param {Peer} p */
-const labelOf = (p) => (p.name && p.name.trim() ? p.name.trim().slice(0, 18) : short(p.did));
+const shortKey = (did) => (typeof did === 'string' ? did.slice(-8) : '????????');
+
+// Plain display labels for the main graph and list: keep raw short keys inside
+// Technical details so unnamed people do not expose IDs on the main view.
+/** @param {Peer[]} list @returns {Map<string, string>} */
+const peerLabels = (list) => {
+  /** @type {Map<string, string>} */
+  const labels = new Map();
+  /** @type {Peer[]} */
+  const unnamed = [];
+  for (const p of list || []) {
+    const trimmed = typeof p.name === 'string' ? p.name.trim() : '';
+    if (trimmed) labels.set(p.did, trimmed.slice(0, 18));
+    else unnamed.push(p);
+  }
+  unnamed.sort((a, b) => (a.did < b.did ? -1 : a.did > b.did ? 1 : 0));
+  unnamed.forEach((p, idx) => {
+    labels.set(p.did, unnamed.length === 1 ? 'Person' : `Person ${idx + 1}`);
+  });
+  return labels;
+};
 
 // The honest connectivity label + a kind (for color). Never fabricates a path:
 // link-less peers are "heard via gossip"; a linked peer whose ICE stats haven't
@@ -56,6 +74,24 @@ const pathInfo = (p) => {
   if (path.includes('relay')) return { label: 'relay · TURN', kind: 'relay' };
   return { label: path, kind: 'stun' };
 };
+
+/** @param {Peer} p */
+const plainPathInfo = (p) => {
+  if (p.kind === 'bootstrap') return p.linked
+    ? { label: 'Discovery service', kind: 'bootstrap' }
+    : { label: 'Connecting…', kind: 'connecting' };
+  if (!p.linked) return { label: 'Seen through others', kind: 'gossip' };
+  const path = p.path;
+  if (!path || path === 'unknown') return { label: 'Connecting…', kind: 'connecting' };
+  if (path === 'direct-ipv6' || path === 'direct-ipv4' || path.includes('srflx')) {
+    return { label: 'Connected directly', kind: path.includes('srflx') ? 'stun' : 'direct' };
+  }
+  if (path.includes('relay')) return { label: 'Connected via relay', kind: 'relay' };
+  return { label: 'Connected', kind: 'stun' };
+};
+
+/** @param {unknown} value @returns {number | null} */
+const knownCount = (value) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null);
 
 // The bootstrap (rendezvous) node is shown in the graph as a normal node,
 // labelled by its domain — no special status badge. It has no did (it's a
@@ -191,6 +227,7 @@ const PeerGraph = () => {
     const lyr = layer;
     if (!lyr) return;
     const live = new Set(peers.map((p) => p.did));
+    const labels = peerLabels(peers);
     for (const [did, n] of [...nodes]) {
       if (!live.has(did)) { n.g.remove(); nodes.delete(did); phys.delete(did); }
     }
@@ -227,7 +264,7 @@ const PeerGraph = () => {
       }
       n.line.setAttribute('class', `pn-edge pn-edge--${info.kind}`);
       n.dot.setAttribute('class', `pn-dot${faint ? ' pn-dot--faint' : ''}`);
-      n.label.textContent = labelOf(p);
+      n.label.textContent = labels.get(p.did) ?? 'Person';
     });
     if (reduced) place();
   };
@@ -511,27 +548,52 @@ export const NetworkSection = () => {
       const peers = info.peers || [];
       /** @type {Peer[]} */
       const graphPeers = boot ? [boot, ...peers] : peers;
+      const peerCount = knownCount(info.peerCount);
+      const linkedCount = knownCount(info.linkedCount);
+      const dhtSize = knownCount(info.dhtSize);
+      const statusLabel = info.rendezvous === 'up' || (linkedCount !== null && linkedCount > 0)
+        ? 'Connected'
+        : info.rendezvous === 'down'
+          ? 'Reconnecting'
+          : 'Connecting';
+      const labels = peerLabels(graphPeers);
+      const detailFacts = [
+        typeof info.did === 'string' && info.did ? fact('Your ID', shortKey(info.did)) : null,
+        typeof info.lobby === 'string' && info.lobby ? fact('Lobby', info.lobby) : null,
+        dhtSize !== null ? fact('DHT', String(dhtSize)) : null,
+      ].filter(Boolean);
       return m('.peerd-net', [
         m('.peerd-net-facts', [
-          fact('You', short(info.did)),
-          fact('Lobby', info.lobby || '—'),
-          fact('Peers', `${info.peerCount} · ${info.linkedCount} direct`),
-          fact('DHT', String(info.dhtSize ?? 0)),
+          fact('Status', statusLabel),
+          peerCount !== null ? fact('People reached', String(peerCount)) : null,
+          linkedCount !== null ? fact('Direct connections', String(linkedCount)) : null,
         ]),
         m(PeerGraph, { peers: graphPeers, selfLabel: 'You' }),   // no wrapper — sits on the page bg
         peers.length === 0 && !boot
-          ? m('.peerd-net-empty', 'You’re the first one here. The network is live and listening, '
-              + 'and peers appear as they come online, each link showing its true path.')
+          ? m('.peerd-net-empty', 'You’re the first one here. The network is on and listening, '
+              + 'and other people appear as they come online.')
           : m('ul.peerd-net-list', graphPeers.map((p) => {
-            const pi = pathInfo(p);
-            const isBoot = p.kind === 'bootstrap';
+            const pi = plainPathInfo(p);
             return m('li.peerd-net-row', { key: p.did }, [
               m('span.peerd-net-swatch'),
-              m('span.peerd-net-name', labelOf(p)),
-              m('span.peerd-net-did', isBoot ? '' : short(p.did)),
+              m('span.peerd-net-name', labels.get(p.did) ?? 'Person'),
               m('span.peerd-net-path', { class: `peerd-net-path--${pi.kind}` }, pi.label),
             ]);
           })),
+        (detailFacts.length > 0 || graphPeers.length > 0) ? m('details.peerd-net-details', [
+          m('summary', 'Technical details'),
+          detailFacts.length > 0 ? m('.peerd-net-facts.peerd-net-tech-facts', detailFacts) : null,
+          graphPeers.length > 0 ? m('ul.peerd-net-list.peerd-net-tech-list', graphPeers.map((p) => {
+            const pi = pathInfo(p);
+            const isBoot = p.kind === 'bootstrap';
+            return m('li.peerd-net-row', { key: `tech:${p.did}` }, [
+              m('span.peerd-net-swatch'),
+              m('span.peerd-net-name', labels.get(p.did) ?? 'Person'),
+              m('span.peerd-net-did', isBoot ? '' : shortKey(p.did)),
+              m('span.peerd-net-path', { class: `peerd-net-path--${pi.kind}` }, pi.label),
+            ]);
+          })) : null,
+        ]) : null,
         // Kill switch — symmetric to "Start the network" in the offline view.
         // Drops every live connection and persists dweb off (won't auto-restart
         // on unlock) — docs/specs/FEATURE-FIRST-CLASS-MESSAGING.md §2.

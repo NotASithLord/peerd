@@ -153,6 +153,7 @@ const needsSetupStatusRecheck = (reply) => {
  * @property {boolean} floorViolated  §5d: the 8-character floor is announced
  *   up front and a violation emphasizes the hint - it is not an error.
  * @property {boolean} busy
+ * @property {EnrollFlavor|null} activeFlavor
  * @property {'idle'|'ceremony'|'finishing'} passkeyStage
  * @property {boolean} showPassphrase
  * @property {boolean} forcePassphrase
@@ -175,6 +176,7 @@ export const VaultGate = {
     vnode.state.errorKind = 'neutral';
     vnode.state.floorViolated = false;
     vnode.state.busy = false;
+    vnode.state.activeFlavor = null;
     vnode.state.passkeyStage = 'idle';
     // Unlock-state: with a passkey enrolled, the recovery-passphrase
     // form is collapsed behind a link. Persisted for the component mount
@@ -344,9 +346,11 @@ export const VaultGate = {
     /** @param {EnrollFlavor} [flavor] */
     const setupWithPasskey = async (flavor) => {
       if (isSetupBlocked()) return;
+      const usingSecurityKey = flavor === 'security-key';
       ui.error = null;
       ui.errorKind = 'neutral';
       ui.busy = true;
+      ui.activeFlavor = flavor ?? null;
       ui.passkeyStage = 'ceremony';
       // A hardware authenticator can keep the browser prompt open long enough
       // for an extension SW to become idle. A cheap status request keeps the
@@ -388,14 +392,22 @@ export const VaultGate = {
           ui.needsStatusRecheck = true;
           ui.error = authorityUncertainMessage({ outcomeKnown: false }, { canCheckStatus: true });
         } else if (isPrfError(err, 'PrfCancelledError')) {
-          ui.error = 'Passkey setup was cancelled. Try again, or use a passphrase.';
+          ui.error = usingSecurityKey
+            ? 'Security key setup was cancelled. Try again, or use a passphrase.'
+            : 'Passkey setup was cancelled. Try again, or use a passphrase.';
         } else if (isPrfError(err, 'PrfUnsupportedByAuthenticatorError')) {
-          ui.error = 'Try another security key or use a passphrase.';
+          ui.error = usingSecurityKey
+            ? 'Try another security key or use a passphrase.'
+            : flavor === 'platform' && PLATFORM_LABEL
+              ? `${PLATFORM_LABEL} cannot protect the vault on this computer. Use a security key or a passphrase.`
+              : 'This passkey cannot protect the vault. Use a security key or a passphrase.';
         } else if (isPrfError(err, 'PrfNotSupportedError')) {
           // The BROWSER can't do WebAuthn PRF - there's nothing to retry
           // with any authenticator. Drop to the passphrase path so the
           // user can still get a vault.
-          ui.error = 'This browser can’t use passkeys for the vault. Set a passphrase instead.';
+          ui.error = usingSecurityKey
+            ? 'This browser can’t use security keys for the vault. Set a passphrase instead.'
+            : 'This browser can’t use passkeys for the vault. Set a passphrase instead.';
           ui.forcePassphrase = true;
         } else {
           const uncertain = authorityUncertainMessage(err, { canCheckStatus: true });
@@ -405,11 +417,14 @@ export const VaultGate = {
             return;
           }
           console.error('[vault-gate] passkey setup threw', err);
-          ui.error = 'Passkey setup failed. Try again, or use a passphrase.';
+          ui.error = usingSecurityKey
+            ? 'Security key setup failed. Try again, or use a passphrase.'
+            : 'Passkey setup failed. Try again, or use a passphrase.';
         }
       } finally {
         clearInterval(keepBackendWarm);
         ui.busy = false;
+        ui.activeFlavor = null;
         ui.passkeyStage = 'idle';
         m.redraw();
       }
@@ -534,7 +549,7 @@ export const VaultGate = {
       ui.error = null;
       ui.errorKind = 'neutral';
       if (!ui.passphrase) {
-        ui.error = 'Enter your recovery passphrase.';
+        ui.error = prfEnrolled ? 'Enter your recovery passphrase.' : 'Enter your passphrase.';
         return;
       }
       ui.busy = true;
@@ -597,16 +612,19 @@ export const VaultGate = {
 
     // ---------- Render: first-run -------------------------------------
     if (isFirstRun) {
+      /** @type {Array<EnrollFlavor|undefined>} */
+      const paths = plan?.paths?.length ? plan.paths : [undefined];
+      const leadsWithPlatform = paths[0] === 'platform';
+      const securityKeyOnly = !!plan && !leadsWithPlatform && paths.includes('security-key');
+      const selectedSecurityKey = ui.activeFlavor === 'security-key'
+        || (!ui.activeFlavor && securityKeyOnly);
       if (usePasskeySignup) {
         // Ordered choices from the pure plan. Probe still in flight (or
         // failed) → [undefined] = one generic button driving the
         // browser's full picker, exactly the pre-probe behavior.
-        /** @type {Array<EnrollFlavor|undefined>} */
-        const paths = plan?.paths?.length ? plan.paths : [undefined];
-        const leadsWithPlatform = paths[0] === 'platform';
         const passkeyBusyLabel = ui.passkeyStage === 'finishing'
           ? 'Finishing setup…'
-          : 'Waiting for passkey…';
+          : selectedSecurityKey ? 'Waiting for security key…' : 'Waiting for passkey…';
         /**
          * @param {EnrollFlavor|undefined} flavor
          * @param {boolean} isLead
@@ -625,18 +643,21 @@ export const VaultGate = {
         return shell([
           m(BrandHeader),
           m('h2', setupHeading),
-          m('p.muted', !plan || leadsWithPlatform
-            ? 'Create a vault with a passkey or a security key. It encrypts ' +
-              'your keys and secrets on this computer. There is no password ' +
-              'to remember.'
-            : 'Create your vault with a security key or use a passphrase.'),
+          m('p.muted', securityKeyOnly
+            ? 'Create a vault with a security key or a passphrase. It encrypts ' +
+              'your keys and secrets on this computer.'
+            : 'Create a vault with a passkey or a security key. It encrypts ' +
+              'your keys and secrets on this computer. There is no passphrase ' +
+              'to remember.'),
           m('.auth-actions', [
             ...paths.map((flavor, i) => m(i === 0 ? 'button.primary' : 'button.secondary', {
               type: 'button',
               disabled: setupBlocked,
               onclick: () => setupWithPasskey(flavor),
             }, !backendReady ? 'Preparing secure setup…'
-              : ui.busy ? passkeyBusyLabel : buttonLabel(flavor, i === 0))),
+              : (ui.busy && (ui.activeFlavor === flavor || paths.length === 1))
+                ? passkeyBusyLabel
+                : buttonLabel(flavor, i === 0))),
             m('button.linklike', {
               type: 'button',
               disabled: setupBlocked,
@@ -653,29 +674,36 @@ export const VaultGate = {
           (leadsWithPlatform && PLATFORM_LABEL === 'Windows Hello') ? m('p.muted.gate-note',
             'Windows Hello can protect the vault on recent Windows 11. ' +
             'If setup fails, use a security key or a passphrase.') : null,
-          m('p.muted.gate-note',
-            'You can add a recovery passphrase later in Settings, in case ' +
-            'you lose access to your passkey.'),
+          m('p.muted.gate-note', securityKeyOnly
+            ? 'You can add a recovery passphrase later in Settings, in case ' +
+              'you lose access to your security key.'
+            : paths.includes('security-key')
+              ? 'You can add a recovery passphrase later in Settings, in case ' +
+                'you lose access to your passkey or security key.'
+              : 'You can add a recovery passphrase later in Settings, in case ' +
+                'you lose access to your passkey.'),
           backendWait(),
           ui.passkeyStage === 'finishing' ? m('p.muted', {
             role: 'status',
             'aria-live': 'polite',
-          }, 'Passkey verified. Finishing secure vault setup…') : null,
+          }, selectedSecurityKey
+            ? 'Security key verified. Finishing secure vault setup…'
+            : 'Passkey verified. Finishing secure vault setup…') : null,
           waitNote(),
           gateError(),
           setupRecheckControl(),
         ]);
       }
 
-      // Passphrase-only first-run — WebAuthn unavailable, the client
+      // Passphrase-only first-run - WebAuthn unavailable, the client
       // can't do PRF, or the user chose the fallback. This vault has no
       // passkey factor (one can be enrolled later from settings).
       return shell([
         m(BrandHeader),
         m('h2', 'Set a passphrase'),
         m('p.muted',
-          'This passphrase encrypts your provider API keys and other ' +
-          'secrets at rest. We cannot recover it for you.'),
+          'This passphrase encrypts your keys and secrets on this computer. ' +
+          'We cannot recover it for you.'),
         // Capability honesty: tell the user WHY there is no passkey
         // option rather than silently hiding it. §5d draws it as a
         // callout - the absent option's replacement, not a footnote.
@@ -724,7 +752,7 @@ export const VaultGate = {
               type: 'button',
               disabled: setupBlocked,
               onclick: () => { ui.forcePassphrase = false; ui.error = null; ui.errorKind = 'neutral'; ui.floorViolated = false; m.redraw(); },
-            }, 'Use a passkey instead') : null,
+            }, securityKeyOnly ? 'Use a security key instead' : 'Use a passkey instead') : null,
           ]),
           backendWait(),
         ]),

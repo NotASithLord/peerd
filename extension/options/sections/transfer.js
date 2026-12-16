@@ -395,7 +395,7 @@ export const TransferSection = {
       if (file.size > exportFileLimitBytes) {
         ui.artifactMsg = {
           ok: false,
-          text: `That artifact is too large to import safely (${Math.round(exportFileLimitBytes / 1024 / 1024)} MB maximum).`,
+          text: `That file is too large to import safely (${Math.round(exportFileLimitBytes / 1024 / 1024)} MB maximum).`,
         };
         e.target.value = '';
         m.redraw();
@@ -408,7 +408,7 @@ export const TransferSection = {
         envelope = JSON.parse(text);
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
-        ui.artifactMsg = { ok: false, text: 'Could not parse that file as a .peerd envelope.' };
+        ui.artifactMsg = { ok: false, text: 'That file is not a valid .peerd file.' };
         m.redraw();
         return;
       }
@@ -419,34 +419,40 @@ export const TransferSection = {
           ui.artifactEnvelope = envelope;
           ui.artifactSummary = reply.summary;
         } else {
-          ui.artifactMsg = { ok: false, text: 'That artifact could not be inspected.' };
+          ui.artifactMsg = { ok: false, text: 'That file could not be read as a valid .peerd file.' };
         }
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
-        ui.artifactMsg = { ok: false, text: 'Peerd became unavailable while inspecting the artifact. Reopen Peerd and retry.' };
+        ui.artifactMsg = { ok: false, text: 'Peerd became unavailable while checking that file. Reopen Peerd and try again.' };
       }
       if (generation === ui.artifactInspectGeneration) m.redraw();
     };
 
     const doArtifactApply = async () => {
       if (ui.artifactBusy || !ui.artifactEnvelope) return;
+      const checkedName = typeof ui.artifactSummary?.name === 'string' && ui.artifactSummary.name.trim()
+        ? ui.artifactSummary.name.trim() : '';
       ui.artifactBusy = true;
       ui.artifactMsg = null;
       m.redraw();
       try {
         const reply = await send({ type: 'import/apply', envelope: ui.artifactEnvelope });
         if (reply?.ok) {
+          const kindLabel = reply.kind === 'vm' ? 'Linux VM' : reply.kind === 'notebook' ? 'notebook' : 'app';
+          const targetLabel = checkedName ? `"${checkedName}"` : `a new ${kindLabel}`;
           ui.artifactMsg = {
             ok: true,
             text: reply.kind === 'vm'
-              ? `Imported as a new VM (${reply.id}). The base image is integrity-pinned; first boot streams it fresh.`
-              : `Imported as a new ${reply.kind} (${reply.id}).`,
+              ? `Imported ${targetLabel} as a new Linux VM. When it starts, Peerd checks the start and size of the base disk image when available.`
+              : reply.kind === 'notebook'
+                ? `Imported ${targetLabel} as a new notebook.`
+                : `Imported ${targetLabel} to your Library.`,
           };
           ui.artifactEnvelope = null;
           ui.artifactSummary = null;
         } else if (isUnknownMutationOutcome(reply)) {
           ui.artifactMsg = {
-            ok: false, text: unknownMutationCopy('importing the artifact'),
+            ok: false, text: unknownMutationCopy('importing this file'),
           };
           // Re-inspection is the safe reconciliation boundary. Never leave the
           // same Class-E apply payload armed after an unknown result.
@@ -454,11 +460,11 @@ export const TransferSection = {
           ui.artifactSummary = null;
         } else {
           ui.artifactMsg = { ok: false, text: mutationFailureCopy(reply, {
-            action: 'importing the artifact', fallback: 'The artifact could not be imported.',
+            action: 'importing this file', fallback: 'That file could not be imported.',
           }) };
         }
       } catch {
-        ui.artifactMsg = { ok: false, text: unknownMutationCopy('importing the artifact') };
+        ui.artifactMsg = { ok: false, text: unknownMutationCopy('importing this file') };
         ui.artifactEnvelope = null;
         ui.artifactSummary = null;
       } finally {
@@ -574,14 +580,11 @@ export const TransferSection = {
     };
 
     const artifactsBlock = [
-      m('h3', 'Artifacts'),
-      m('p', 'Import an app, Notebook, or VM recipe from a .peerd file '
-        + '(exported via the Export button in the artifact’s own tab). '
-        + 'This is separate from the settings export above: a .peerd file '
-        + 'carries one artifact, verified against its content hashes, and '
-        + 'importing always creates a new copy; nothing you have is '
-        + 'overwritten.'),
-      m('label', { for: 'peerd-artifact-file' }, 'Artifact file'),
+      m('h3', 'Import from a file'),
+      m('p', 'Import an app, notebook, or Linux VM from a .peerd file exported from Peerd. '
+        + 'This is separate from backups: a .peerd file holds one item, its files are checked before import, '
+        + 'and importing always creates a new copy without overwriting anything you already have.'),
+      m('label', { for: 'peerd-artifact-file' }, 'Peerd file (.peerd)'),
       m('input', {
         id: 'peerd-artifact-file', type: 'file', accept: '.peerd',
         disabled: ui.artifactBusy,
@@ -612,12 +615,12 @@ export const TransferSection = {
             ? `${Math.max(1, Math.round(ui.artifactSummary.size / 1024))} KB`
             : `${(ui.artifactSummary.size / 1_048_576).toFixed(1)} MB`}`),
           ui.artifactSummary.kind === 'vm'
-            ? m('li', 'Recipe only (base image URL + integrity pin; no disk contents travel)')
+            ? m('li', 'Setup details only (no saved disk files are included)')
             : m('li', `${ui.artifactSummary.fileCount} file(s)`),
         ]),
         ui.artifactSummary.kind === 'vm'
-          ? m('p.hint', 'The new VM pins the base image before its first boot, so a changed image fails closed.')
-          : m('p.hint', 'Imported artifacts run in the same sandboxed realm as ones built here; importing grants no extra authority.'),
+          ? m('p.hint', 'On startup, the new Linux VM checks the start of its base disk image and its size when available. Startup stops if a saved check does not match, and can still continue if the check is skipped.')
+          : m('p.hint', 'Imported items run isolated from your other data, just like ones made here. Importing does not grant extra permissions.'),
         m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
           m('button.primary', { type: 'button', disabled: ui.artifactBusy, onclick: doArtifactApply },
             ui.artifactBusy ? '…' : 'Apply import'),

@@ -125,6 +125,7 @@ export const prepareAppBundle = async ({ uri, manifest, payload, name, dwappId =
     // works, it just can't be version-tracked until a card arrives.
     dweb: {
       uri, publisher: manifest.publisher ?? null, hash, version_id: hash,
+      size: manifest.size,
       local: false,
       published_hashes: [hash],
       release_entry_file: entry,

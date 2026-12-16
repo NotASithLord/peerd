@@ -106,7 +106,7 @@ describe('sidepanel.vault-gate look and copy', () => {
       if (HAVE_WEBAUTHN) {
         expect(root.querySelector('h2')?.textContent).toBe('Set up Peerd');
         expect(root.textContent).toContain('Create a vault with a passkey or a security key. '
-          + 'It encrypts your keys and secrets on this computer. There is no password to remember.');
+          + 'It encrypts your keys and secrets on this computer. There is no passphrase to remember.');
         expect(root.querySelector('.auth-actions button')?.classList.contains('primary')).toBe(true);
       }
       openPassphraseSetup(root);
@@ -580,5 +580,227 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
       expect(sends.filter(({ type }) => type === 'vault/unlockPrf').length).toBe(1);
       expect(root.textContent?.includes('Peerd reconciles')).toBe(false);
     } finally { unmount(); }
+  });
+});
+
+describe('B41-B43: vault gate copy, enrollment errors, and prompt spacing', () => {
+  it('B41: blank passphrase submit asks for passphrase on passphrase-only vaults and recovery passphrase when passkey is enrolled', () => {
+    // 1. Passphrase-only vault (prfEnrolled: false)
+    const plain = mountGate(stateFor({ initialized: true, prfEnrolled: false }), async () => ({ ok: true }));
+    try {
+      /** @type {HTMLFormElement} */ (plain.root.querySelector('form')).requestSubmit();
+      m.redraw.sync();
+      expect(plain.root.querySelector('#vault-error')?.textContent).toBe('Enter your passphrase.');
+    } finally { plain.unmount(); }
+
+    // 2. Passkey-enrolled vault with recovery passphrase (prfEnrolled: true, hasRecovery: true)
+    const passkeyState = stateFor({ initialized: true, prfEnrolled: true });
+    passkeyState.vault.hasRecovery = true;
+    const enrolled = mountGate(passkeyState, async () => ({ ok: true }));
+    try {
+      if (HAVE_WEBAUTHN) {
+        const useRecovery = [...enrolled.root.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Use recovery passphrase');
+        useRecovery?.click();
+        m.redraw.sync();
+      }
+      /** @type {HTMLFormElement} */ (enrolled.root.querySelector('form')).requestSubmit();
+      m.redraw.sync();
+      expect(enrolled.root.querySelector('#vault-error')?.textContent).toBe('Enter your recovery passphrase.');
+    } finally { enrolled.unmount(); }
+  });
+
+  it('B42: security-key-only setup explains local encryption above the choices and uses consistent credential names', async () => {
+    if (!HAVE_WEBAUTHN) return;
+    const pkc = /** @type {any} */ (PublicKeyCredential);
+    const origPlatform = pkc.isUserVerifyingPlatformAuthenticatorAvailable;
+    const origCaps = pkc.getClientCapabilities;
+    pkc.isUserVerifyingPlatformAuthenticatorAvailable = async () => false;
+    pkc.getClientCapabilities = async () => ({ 'extension:prf': true, userVerifyingPlatformAuthenticator: false });
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), async () => ({ ok: true }));
+    try {
+      await waitFor(() => [...root.querySelectorAll('button')]
+        .some((b) => b.textContent === 'Create vault with a security key'));
+      const text = root.textContent ?? '';
+      expect(text).toContain('encrypts your keys and secrets on this computer');
+      expect(text).toContain('lose access to your security key');
+      expect(text.includes('lose access to your passkey')).toBe(false);
+      expect(text.toLowerCase().includes('password')).toBe(false);
+    } finally {
+      pkc.isUserVerifyingPlatformAuthenticatorAvailable = origPlatform;
+      if (origCaps === undefined) delete pkc.getClientCapabilities;
+      else pkc.getClientCapabilities = origCaps;
+      unmount();
+    }
+  });
+
+  it('B42: uses the selected key type (passkey vs security key) for ceremony, finishing, and cancellation when both options exist', async () => {
+    if (!HAVE_WEBAUTHN) return;
+    const pkc = /** @type {any} */ (PublicKeyCredential);
+    const origPlatform = pkc.isUserVerifyingPlatformAuthenticatorAvailable;
+    const origCaps = pkc.getClientCapabilities;
+    const origCreate = navigator.credentials.create;
+    pkc.isUserVerifyingPlatformAuthenticatorAvailable = async () => true;
+    pkc.getClientCapabilities = async () => ({ 'extension:prf': true, userVerifyingPlatformAuthenticator: true });
+    const fakeCred = () => ({
+      rawId: new Uint8Array(16).fill(7).buffer,
+      response: { getTransports: () => ['usb'] },
+      getClientExtensionResults: () => ({
+        prf: { enabled: true, results: { first: new Uint8Array(32).fill(9).buffer } },
+      }),
+    });
+    let createCalls = 0;
+    /** @type {(v: any) => void} */ let resolveCreate = () => {};
+    /** @type {(e: any) => void} */ let rejectCreate = () => {};
+    /** @type {(v: any) => void} */ let resolveInit = () => {};
+    const send = async (/** @type {Message} */ message) => {
+      if (message.type === 'vault/initializeWithPasskey') {
+        return new Promise((resolve) => { resolveInit = resolve; });
+      }
+      return { ok: true };
+    };
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), send);
+    try {
+      const findBtn = (/** @type {(t: string) => boolean} */ match) =>
+        /** @type {HTMLButtonElement | undefined} */ ([...root.querySelectorAll('button')]
+          .find((b) => match(b.textContent ?? '')));
+      await waitFor(() => !!findBtn((t) => t === 'Use a security key'));
+
+      // 1. Choose security key -> ceremony, finishing, and cancel all say security key.
+      navigator.credentials.create = () => {
+        createCalls += 1;
+        return new Promise((resolve, reject) => {
+          resolveCreate = resolve;
+          rejectCreate = reject;
+        });
+      };
+      findBtn((t) => t === 'Use a security key')?.click();
+      m.redraw.sync();
+      expect(root.textContent).toContain('Waiting for security key…');
+      expect((root.textContent ?? '').includes('Waiting for passkey…')).toBe(false);
+      await waitFor(() => createCalls === 1);
+      // Cancel security key ceremony (NotAllowedError -> PrfCancelledError).
+      rejectCreate(new DOMException('cancelled', 'NotAllowedError'));
+      await waitFor(() => !!root.querySelector('#vault-error'));
+      expect(root.querySelector('#vault-error')?.textContent)
+        .toBe('Security key setup was cancelled. Try again, or use a passphrase.');
+
+      // Complete security key ceremony -> finishing status says Security key verified.
+      findBtn((t) => t === 'Use a security key')?.click();
+      m.redraw.sync();
+      await waitFor(() => createCalls === 2);
+      resolveCreate(fakeCred());
+      await waitFor(() => root.textContent?.includes('Finishing secure vault setup…') === true);
+      expect(root.textContent).toContain('Security key verified. Finishing secure vault setup…');
+      expect((root.textContent ?? '').includes('Passkey verified.')).toBe(false);
+      resolveInit({ ok: false, error: 'vault-cancelled' });
+      await waitFor(() => {
+        const b = findBtn((t) => t === 'Use a security key');
+        return !!b && !b.disabled;
+      });
+
+      // 2. Choose platform passkey -> ceremony, cancel, and finishing all say passkey.
+      findBtn((t) => t.startsWith('Create vault with '))?.click();
+      m.redraw.sync();
+      expect(root.textContent).toContain('Waiting for passkey…');
+      expect((root.textContent ?? '').includes('Waiting for security key…')).toBe(false);
+      await waitFor(() => createCalls === 3);
+      rejectCreate(new DOMException('cancelled', 'NotAllowedError'));
+      await waitFor(() => root.querySelector('#vault-error')?.textContent?.includes('Passkey setup was cancelled') === true);
+      expect(root.querySelector('#vault-error')?.textContent)
+        .toBe('Passkey setup was cancelled. Try again, or use a passphrase.');
+
+      findBtn((t) => t.startsWith('Create vault with '))?.click();
+      m.redraw.sync();
+      await waitFor(() => createCalls === 4);
+      resolveCreate(fakeCred());
+      await waitFor(() => root.textContent?.includes('Finishing secure vault setup…') === true);
+      expect(root.textContent).toContain('Passkey verified. Finishing secure vault setup…');
+      resolveInit({ ok: true });
+      await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      navigator.credentials.create = origCreate;
+      pkc.isUserVerifyingPlatformAuthenticatorAvailable = origPlatform;
+      if (origCaps === undefined) delete pkc.getClientCapabilities;
+      else pkc.getClientCapabilities = origCaps;
+      unmount();
+    }
+  });
+
+  it('B42: PRF unsupported error matches the selected choice for both Touch ID/passkey and security key', async () => {
+    const pkc = /** @type {any} */ (globalThis).PublicKeyCredential;
+    if (!pkc || !navigator.credentials) return;
+    const origCreate = navigator.credentials.create;
+    const origPlatform = pkc.isUserVerifyingPlatformAuthenticatorAvailable;
+    const origCaps = pkc.getClientCapabilities;
+    pkc.isUserVerifyingPlatformAuthenticatorAvailable = async () => true;
+    pkc.getClientCapabilities = async () => ({ 'extension:prf': true });
+    const noPrfCred = () => ({
+      rawId: new Uint8Array(16).buffer,
+      response: { getTransports: () => ['internal'] },
+      getClientExtensionResults: () => ({ prf: { enabled: false } }),
+    });
+    navigator.credentials.create = async () => /** @type {any} */ (noPrfCred());
+    const { root, unmount } = mountGate(stateFor({ initialized: false, prfEnrolled: false }), async () => ({ ok: true }));
+    try {
+      const findBtn = (/** @type {(t: string) => boolean} */ match) =>
+        /** @type {HTMLButtonElement | undefined} */ ([...root.querySelectorAll('button')]
+          .find((b) => match(b.textContent ?? '')));
+      await waitFor(() => !!findBtn((t) => t === 'Use a security key'));
+
+      // 1. Platform passkey / Touch ID without PRF -> error must NOT say "Try another security key".
+      const platformBtn = findBtn((t) => t.startsWith('Create vault with '));
+      expect(!!platformBtn).toBe(true);
+      platformBtn?.click();
+      await waitFor(() => !!root.querySelector('#vault-error'));
+      const platformErr = root.querySelector('#vault-error')?.textContent ?? '';
+      expect(platformErr.includes('Try another security key')).toBe(false);
+      expect(/^(Touch ID|Windows Hello|This passkey) cannot protect the vault/.test(platformErr)).toBe(true);
+      expect(platformErr).toContain('Use a security key or a passphrase.');
+
+      // 2. Security key without PRF -> error says to try another security key or use a passphrase.
+      findBtn((t) => t === 'Use a security key')?.click();
+      await waitFor(() => root.querySelector('#vault-error')?.textContent === 'Try another security key or use a passphrase.');
+      expect(root.querySelector('#vault-error')?.textContent)
+        .toBe('Try another security key or use a passphrase.');
+    } finally {
+      navigator.credentials.create = origCreate;
+      pkc.isUserVerifyingPlatformAuthenticatorAvailable = origPlatform;
+      if (origCaps === undefined) delete pkc.getClientCapabilities;
+      else pkc.getClientCapabilities = origCaps;
+      unmount();
+    }
+  });
+
+  it('B43: vault prompt resets brand page margin and uses shared backdrop and dialog padding', async () => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/sidepanel/styles.css';
+    document.head.appendChild(link);
+    const host = document.createElement('div');
+    host.innerHTML = `<div class="vault-prompt-backdrop"><div class="vault-prompt-card"><div class="gate-card"><div class="vault-brand"></div></div></div></div>`
+      + `<dialog class="pd-dialog vault-prompt-backdrop" open><div class="vault-prompt-card"><div class="gate-card"><div class="vault-brand"></div></div></div></dialog>`;
+    document.body.appendChild(host);
+    try {
+      if (!link.sheet) {
+        await new Promise((resolve) => {
+          link.addEventListener('load', resolve, { once: true });
+          link.addEventListener('error', resolve, { once: true });
+        });
+      }
+      const brand = /** @type {HTMLElement} */ (host.querySelector('.vault-prompt-card .vault-brand'));
+      const divBackdrop = /** @type {HTMLElement} */ (host.querySelector('div.vault-prompt-backdrop'));
+      const dialog = /** @type {HTMLElement} */ (host.querySelector('dialog.pd-dialog.vault-prompt-backdrop'));
+      const dialogCard = /** @type {HTMLElement} */ (dialog.querySelector('.vault-prompt-card'));
+      expect(getComputedStyle(brand).marginTop).toBe('0px');
+      // Shared backdrop is #10111a66 -> rgba(16, 17, 26, 0.4), NOT color-mix with --bg.
+      expect(getComputedStyle(divBackdrop).backgroundColor).toBe('rgba(16, 17, 26, 0.4)');
+      const expectedPad = window.innerWidth <= 480 ? '18px' : '26px';
+      expect(getComputedStyle(dialog).paddingTop).toBe(expectedPad);
+      expect(getComputedStyle(dialogCard).paddingTop).toBe('0px');
+    } finally {
+      host.remove();
+      link.remove();
+    }
   });
 });

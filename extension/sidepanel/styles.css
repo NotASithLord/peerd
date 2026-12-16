@@ -3207,7 +3207,7 @@ button.tool-call-header:focus-visible { outline-offset: -2px; }
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  background: var(--backdrop, #10111a66);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3221,11 +3221,11 @@ dialog.pd-dialog.vault-prompt-backdrop {
   width: min(440px, 92vw);
   max-width: 440px;
   max-height: 90dvh;
-  padding: 0;
+  padding: 26px;
   display: block;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--r3);
+  border-radius: 22px;
   box-shadow: var(--sh-modal);
   overflow-y: auto;
 }
@@ -3234,6 +3234,7 @@ dialog.pd-dialog.vault-prompt-backdrop .vault-prompt-card {
   box-shadow: none;
   border-radius: 0;
   max-width: none;
+  padding: 0;
   background: transparent;
 }
 .vault-prompt-card {
@@ -3241,13 +3242,25 @@ dialog.pd-dialog.vault-prompt-backdrop .vault-prompt-card {
   max-width: 440px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--r3);
-  padding: 24px 20px 18px;
-  box-shadow: var(--sh-menu);
+  border-radius: 22px;
+  padding: 26px;
+  box-shadow: var(--sh-modal);
 }
 .vault-prompt-card .gate-card {
   margin: 0 auto;
   padding: 0;
+}
+/* why: the 74px page margin aligns the full-page gate with the boot shell; inside
+ * a modal prompt it adds blank space on top of the dialog padding. */
+.vault-prompt-card .vault-brand {
+  margin: 0 0 18px;
+}
+@media (max-width: 480px) {
+  dialog.pd-dialog.vault-prompt-backdrop,
+  .vault-prompt-card {
+    padding: 18px;
+    border-radius: 16px;
+  }
 }
 .vault-prompt-actions {
   display: flex;

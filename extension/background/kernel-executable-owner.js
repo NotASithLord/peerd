@@ -101,7 +101,10 @@ export const makeKernelDwebAdmission = (gates) => (
   if (DWEB_OFFSCREEN_ROUTES.has(route)) return gates.offscreen?.(sender, message) === true;
   if (DWEB_APP_ROUTES.has(route)) return gates.app?.(sender, message) === true;
   if (route === 'dweb/distributed/info') {
-    return gates.home?.(sender, message) === true || gates.notebook?.(sender, message) === true;
+    // Non-secret, side-effect-free live network status read.
+    return gates.home?.(sender, message) === true
+      || gates.notebook?.(sender, message) === true
+      || gates.options?.(sender, message) === true;
   }
   return route.startsWith('dweb/') && gates.home?.(sender, message) === true;
 };
@@ -328,6 +331,7 @@ export const createKernelExecutableControl = (deps) => {
       ? owns.app(sender, message.appId) : ownsTab(sender, paths.app),
     home: owns.home,
     notebook: (sender) => ownsTab(sender, paths.notebook),
+    options: owns.options,
   });
   const dwebRoutes = deps.dweb ? makeKernelDemandRoutes({
     names: KERNEL_DWEB_ROUTE_NAMES,

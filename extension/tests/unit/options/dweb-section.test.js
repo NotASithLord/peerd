@@ -10,6 +10,16 @@ const settle = async () => {
   m.redraw.sync?.();
 };
 
+/** @param {() => boolean} pred @param {number} [ms] */
+const waitFor = async (pred, ms = 3000) => {
+  const deadline = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    m.redraw.sync?.();
+  }
+};
+
 // The switch carries no text - its accessible name is the assertion surface,
 // which is also what a screen reader announces. That is the point of the row:
 // the control states WHERE YOU STAND, so the test can read the same string the
@@ -152,6 +162,150 @@ describe('options.dweb live-stop status', () => {
       expect([...root.querySelectorAll('button[role="switch"]')].every((button) =>
         button.hasAttribute('disabled'))).toBe(true);
       expect(calls).toBe(1);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+    }
+  });
+
+  it('B38: handles numeric phase with no ID, says connecting until connected, limits privacy claim, and hides tool jargon', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const state = { settings: { dwebEnabled: true, dwebAgentEnabled: false }, vault: { initialized: true, locked: false } };
+    const status = /** @type {any} */ ({ available: true, phase: 1, did: null });
+    m.mount(root, {
+      view: () => m(DwebSection, {
+        state,
+        send: async () => ({ ok: true }),
+        loadStatus: async () => status,
+      }),
+    });
+    try {
+      await settle();
+      expect(root.querySelector('.set-row-label')?.textContent).toBe('Participate in the dweb');
+      const fullText = root.textContent ?? '';
+      expect(/core extension|ships on the stores|dweb overlay|dwapps|dweb rooms/i.test(fullText)).toBe(false);
+      // No promise about chats staying on this computer; no message_actor or mesh tools jargon.
+      expect(/chats\s+stay\s+on\s+this\s+computer|chats\s+are\s+never\s+shared/i.test(fullText)).toBe(false);
+      expect(/message_actor|mesh\s+tools/i.test(fullText)).toBe(false);
+      // Numeric phase 1 with no ID must still render Technical details with Protocol phase: 1.
+      const details = root.querySelector('details.dweb-details');
+      expect(details).toBeTruthy();
+      expect(details?.hasAttribute('open')).toBe(false);
+      expect(details?.textContent).toContain('Protocol phase: 1.');
+      expect((details?.textContent ?? '').includes('Peer identity')).toBe(false);
+      // Protocol phase must live inside details, not outside it.
+      const clone = /** @type {HTMLElement} */ (root.cloneNode(true));
+      for (const el of clone.querySelectorAll('details')) el.remove();
+      const visibleText = clone.textContent ?? '';
+      expect(/protocol phase/i.test(visibleText)).toBe(false);
+      // Not yet connected -> must say connecting, NOT connected.
+      expect(visibleText).toContain('Peerd is connecting');
+      expect(visibleText.includes('Peerd is connected')).toBe(false);
+      // Also check agent-on copy does not show message_actor.
+      state.settings.dwebAgentEnabled = true;
+      m.redraw.sync();
+      expect(/message_actor|mesh\s+tools/i.test(root.textContent ?? '')).toBe(false);
+    } finally {
+      m.mount(root, null);
+      root.remove();
+    }
+
+    // Connected state -> says connected and puts DID inside Technical details.
+    const root2 = document.createElement('div');
+    document.body.appendChild(root2);
+    const connectedState = { settings: { dwebEnabled: true, dwebAgentEnabled: false }, vault: { initialized: true, locked: false } };
+    m.mount(root2, {
+      view: () => m(DwebSection, {
+        state: connectedState,
+        send: async () => ({ ok: true }),
+        loadStatus: async () => ({
+          available: true, phase: 1, did: 'did:key:z6MkTestDid1234',
+          running: true, rendezvous: 'up', linkedCount: 1,
+        }),
+      }),
+    });
+    try {
+      await settle();
+      const details = root2.querySelector('details.dweb-details');
+      expect(details?.textContent).toContain('Protocol phase: 1.');
+      expect(details?.textContent).toContain('did:key:z6MkTestDid1234');
+      const clone = /** @type {HTMLElement} */ (root2.cloneNode(true));
+      for (const el of clone.querySelectorAll('details')) el.remove();
+      const visibleText = clone.textContent ?? '';
+      expect(visibleText).toContain('Peerd is connected');
+      expect(/protocol phase|did:key:z6MkTestDid1234/i.test(visibleText)).toBe(false);
+    } finally {
+      m.mount(root2, null);
+      root2.remove();
+    }
+  });
+
+  it('B38: refreshes live status across Off -> On and On -> Off without reopening Settings when settings object is replaced', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    let state = {
+      settings: { dwebEnabled: false, dwebAgentEnabled: false },
+      vault: { initialized: true, locked: false },
+    };
+    /** @type {any[]} */
+    const sent = [];
+    let infoReply = {
+      ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+      did: 'did:key:z6MkTransitionDid9999',
+    };
+    const send = async (/** @type {any} */ msg) => {
+      sent.push(msg);
+      if (msg.type === 'settings/update') {
+        const nextSettings = { ...state.settings, ...msg.patch };
+        // Match options.js:129, which replaces both currentState and settings.
+        state = { ...state, settings: nextSettings };
+        m.redraw();
+        return { ok: true, settings: nextSettings };
+      }
+      if (msg.type === 'dweb/distributed/info') {
+        return infoReply;
+      }
+      return { ok: true };
+    };
+    m.mount(root, { view: () => m(DwebSection, { state, send }) });
+    try {
+      await settle();
+      expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(0);
+      expect(rowState(root).pill).toBe('OFF');
+
+      // Off -> On without reopening Settings must read the current setting and refresh status.
+      networkSwitch(root).click();
+      await waitFor(() => (root.textContent ?? '').includes('Peerd is connected'));
+      expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(1);
+      expect(rowState(root).pill).toBe('ON');
+      const cloneOn = /** @type {HTMLElement} */ (root.cloneNode(true));
+      for (const el of cloneOn.querySelectorAll('details')) el.remove();
+      expect(cloneOn.textContent ?? '').toContain('Peerd is connected');
+      expect((cloneOn.textContent ?? '').includes('Peerd is connecting')).toBe(false);
+      expect(root.querySelector('details.dweb-details')?.textContent).toContain('did:key:z6MkTransitionDid9999');
+
+      // On -> Off without reopening Settings must clear live connection state without querying info.
+      networkSwitch(root).click();
+      await waitFor(() => rowState(root).pill === 'OFF');
+      expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(1);
+      expect(rowState(root).pill).toBe('OFF');
+      expect(root.textContent ?? '').toContain('Off. Turn this on to discover, add, and share apps with other people.');
+      expect((root.textContent ?? '').includes('Peerd is connected')).toBe(false);
+
+      // Off -> On again while connecting must refresh and show connecting, not stale connected.
+      infoReply = {
+        ok: true, running: true, rendezvous: 'connecting', linkedCount: 0,
+        did: 'did:key:z6MkTransitionDid9999',
+      };
+      networkSwitch(root).click();
+      await waitFor(() => sent.filter((msg) => msg.type === 'dweb/distributed/info').length === 2
+        && (root.textContent ?? '').includes('Peerd is connecting'));
+      expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(2);
+      const cloneConnecting = /** @type {HTMLElement} */ (root.cloneNode(true));
+      for (const el of cloneConnecting.querySelectorAll('details')) el.remove();
+      expect(cloneConnecting.textContent ?? '').toContain('Peerd is connecting');
+      expect((cloneConnecting.textContent ?? '').includes('Peerd is connected')).toBe(false);
     } finally {
       m.mount(root, null);
       root.remove();

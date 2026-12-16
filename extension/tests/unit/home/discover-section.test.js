@@ -9,6 +9,7 @@ import { immutableAppRoot } from '/shared/address/immutable-app-root.js';
 import { discoveryAddress } from '/home/discovery-address.js';
 import { createEffects, shortKey } from '/home/discover-model.js';
 import { DiscoverSection } from '/home/discover-section.js';
+import { transferLabel } from '/home/install-transfer.js';
 
 /** @typedef {import('/home/discover-versions.js').HeardApp} DwebApp */
 /** @typedef {import('/home/discover-section.js').Attrs} Attrs */
@@ -5750,5 +5751,39 @@ describe('home.discover link page layout and tab title', () => {
       await click(view.root, 'Add a name');
       expect(el(view.root, '.disc-rename button[type="submit"]').classList.contains('primary')).toBe(true);
     } finally { view.close(); }
+  }));
+
+  it('B32: install transfer connecting copy uses plain words instead of peer', () => {
+    const label = transferLabel({ progress: { phase: 'connecting' } });
+    expect(label.toLowerCase().includes('peer')).toBe(false);
+    expect(label).toContain('sharing this app');
+  });
+
+  it('B34: featured preview fits the full screenshot with contain while grid previews keep cover', () => inBrowserShell(async () => {
+    const links = ['/shared/coop.css', '/home/discover.css'].map((href) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      document.head.appendChild(link);
+      return link;
+    });
+    const host = document.createElement('div');
+    host.className = 'disc-home disc-view';
+    host.innerHTML = `<article class="disc-feature"><button class="disc-feature-art" type="button"><span class="app-picture"><img alt=""></span></button></article>`
+      + `<div class="disc-grid"><article class="disc-card disc-tile"><div class="disc-picture"><span class="app-picture"><img alt=""></span></div></article></div>`;
+    document.body.appendChild(host);
+    try {
+      await Promise.all(links.map((link) => link.sheet ? Promise.resolve() : new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+      })));
+      const featureImg = el(host, '.disc-feature-art > .app-picture > img');
+      const gridImg = el(host, '.disc-grid .app-picture > img');
+      expect(getComputedStyle(featureImg).objectFit).toBe('contain');
+      expect(getComputedStyle(gridImg).objectFit).toBe('cover');
+    } finally {
+      host.remove();
+      for (const link of links) link.remove();
+    }
   }));
 });

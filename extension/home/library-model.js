@@ -8,7 +8,7 @@ import { builtIn, shortKey } from './discover-model.js';
  *   lastOpenedAt?:number, updatedAt?:number, createdAt?:number, source?:string, shared?:boolean,
  *   starterKey?:string, size?:number, art?:unknown,
  *   dweb?:{ local?:boolean, seed?:string, hash?:string|null, uri?:string|null, slug?:string,
- *     publisher?:string|null, dwapp_id?:string, version_id?:string, seq?:number,
+ *     publisher?:string|null, dwapp_id?:string, version_id?:string, seq?:number, size?:number,
  *     based_on?:Original, changes?:string }
  * }} App
  */

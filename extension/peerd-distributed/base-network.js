@@ -1065,13 +1065,16 @@ export const createBaseNetwork = async ({
           lastSeen: l?.lastSeen ?? seenByDid.get(did) ?? null,
         };
       });
+      const rawDhtSize = node.dht?.routingTable?.size?.();
+      const dhtSize = typeof rawDhtSize === 'number' && Number.isInteger(rawDhtSize) && rawDhtSize >= 0
+        ? rawDhtSize : null;
       return {
         lobby: BASE_TOPIC,
         peers,
         peerCount: peers.length,
         linkedCount: links.length,
         presentCount: present.length,
-        dhtSize: node.dht?.routingTable?.size?.() ?? 0,
+        dhtSize,
         announcedHashes: node.content.announcedHashes(),
       };
     },

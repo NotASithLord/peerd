@@ -1233,10 +1233,20 @@ export const STATES = [
           const heading = gate?.querySelector('h2')?.textContent ?? '';
           const btn = gate?.querySelector('button:not(.secondary):not(.linklike)');
           const label = btn && !btn.disabled ? btn.textContent : '';
-          return gate && label && !/^Preparing/.test(label) ? { heading, label } : null;
+          const brand = backdrop?.querySelector('.vault-brand');
+          const card = backdrop?.querySelector('.vault-prompt-card');
+          return gate && label && !/^Preparing/.test(label) ? {
+            heading, label,
+            brandMarginTop: brand ? getComputedStyle(brand).marginTop : null,
+            dialogPaddingTop: backdrop ? getComputedStyle(backdrop).paddingTop : null,
+            cardPaddingTop: card ? getComputedStyle(card).paddingTop : null,
+          } : null;
         })()`), { budgetMs: 15_000, pollMs: 50 });
-        rec.check('sending a message while locked opens the in-place agent prompt with no model call',
+        rec.check('sending a message while locked opens the in-place agent prompt with no model call and shared dialog spacing',
           !!prompted && ['Set up your agent', 'Unlock your agent'].includes(prompted.heading)
+          && prompted.brandMarginTop === '0px'
+          && ['18px', '26px'].includes(prompted.dialogPaddingTop)
+          && prompted.cardPaddingTop === '0px'
           && ctx.modelCallCount() === beforeCalls, JSON.stringify(prompted));
         await rec.visual('locked-vault-assistant-prompt');
 

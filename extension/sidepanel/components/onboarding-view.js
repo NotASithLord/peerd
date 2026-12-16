@@ -6,9 +6,9 @@
 //
 //   1. Choose and verify the provider that will answer the first chat.
 //   2. Name your AI peer. The greeting's name is inline-editable and
-//      writes peerName on the default profile. At rest it plays a
-//      type-and-delete tease so editability is unmissable. The name only
-//      ever reflects in chat transcripts (the assistant row label).
+//      writes peerName on the default profile. The complete name renders
+//      immediately without animation. The name only ever reflects in chat
+//      transcripts (the assistant row label).
 //   3. Seed the user doc: two optional basic-facts questions persisted
 //      into memory's 'user' scope (editable later from the options
 //      page). Skipping everything writes nothing.
@@ -16,12 +16,11 @@
 // SHAPE: one question on screen at a time, each with its own Skip. The
 // rail layout asks for the provider first and then the network choice.
 // The browser shell asks the network choice first, as a full page. Reduced
-// motion collapses the tease and the step slide to instant.
+// motion collapses the step slide to instant.
 //
-// EDITING MECHANICS (why an <input> + mirror): the tease shows a part of
-// the name while the input keeps the whole name. The real <input> owns the
+// EDITING MECHANICS (why an <input> + mirror): the real <input> owns the
 // caret with TRANSPARENT text (caret-color stays visible) stretched
-// absolutely over an IN-FLOW mirror that renders the shown string. The
+// absolutely over an IN-FLOW mirror that renders the full name. The
 // mirror being in-flow means the wrap is sized by real laid-out glyphs
 // (exact for any charset, no `ch` arithmetic).
 //
@@ -40,11 +39,6 @@ export { PeerNetworkStep };
 /** @typedef {(msg: object) => Promise<any>} Send */
 
 /**
- * The type-and-delete tease loop's transient state.
- * @typedef {{ active: boolean, shown: number, timer: ReturnType<typeof setTimeout>|null }} TeaseState
- */
-
-/**
  * Component-local state for OnboardingView.
  * @typedef {Object} OnbState
  * @property {string} peerName
@@ -53,24 +47,17 @@ export { PeerNetworkStep };
  * @property {boolean} busy
  * @property {boolean} networkChoice
  * @property {string|null} error
- * @property {TeaseState|null} tease
  * @property {number} step
  * @property {''|'out'|'in'} anim
  * @property {ReturnType<typeof setTimeout>|null} stepTimer
  */
-
-// Type-and-delete tease cadence (ms). Type slower than delete — the
-// same asymmetry real typing has; holds long enough to read. Exported
-// MUTABLE so tests can shrink the delays to drive the loop in real
-// time; production code never writes it.
-export const TEASE = { type: 95, del: 55, holdFull: 1500, holdEmpty: 450 };
 
 /**
  * Should the panel intercept every route with the onboarding screen?
  * Pure over the panel state shape: only when the vault is usable AND
  * the SW has pushed a default profile whose onboarding latch is still
  * open. INITIAL_STATE assumes complete, so this can only flip true off
- * a real SW push — no first-paint flash for existing installs.
+ * a real SW push - no first-paint flash for existing installs.
  *
  * @param {ChatState} [state]  side-panel state
  * @returns {boolean}
@@ -81,47 +68,6 @@ export const needsOnboarding = (state) => !!(
   && state.profile
   && state.profile.onboardingComplete === false
 );
-
-// The tease loop: full → hold → delete → gap → retype → hold → … Self-
-// scheduling timeout chain; any user interaction (focus/typing) kills
-// it permanently via stopTease. Honors prefers-reduced-motion by never
-// starting (the static full name simply sits there).
-/** @param {OnbState} ui */
-const startTease = (ui) => {
-  const full = ui.peerName;
-  const tease = { active: true, shown: full.length, timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null) };
-  ui.tease = tease;
-  // First step fires after holdFull and must DELETE then — starting the
-  // phase machine at 'del' avoids a silent double-length initial hold.
-  /** @type {'holdFull'|'del'|'holdEmpty'|'type'} */
-  let phase = 'del';
-  const step = () => {
-    if (!tease.active) return;
-    const t = tease;
-    let delay = 0;
-    if (phase === 'holdFull') { phase = 'del'; delay = TEASE.holdFull; }
-    else if (phase === 'del') {
-      t.shown -= 1;
-      delay = TEASE.del;
-      if (t.shown <= 0) { phase = 'holdEmpty'; }
-    } else if (phase === 'holdEmpty') { phase = 'type'; delay = TEASE.holdEmpty; }
-    else {
-      t.shown += 1;
-      delay = TEASE.type;
-      if (t.shown >= full.length) { phase = 'holdFull'; }
-    }
-    m.redraw();
-    t.timer = setTimeout(step, delay);
-  };
-  tease.timer = setTimeout(step, TEASE.holdFull);
-};
-
-/** @param {OnbState} ui */
-const stopTease = (ui) => {
-  if (!ui.tease) return;
-  ui.tease.active = false;
-  if (ui.tease.timer) clearTimeout(ui.tease.timer);
-};
 
 // The question of each step. Step 0 (provider), step 1 (the greeting) and
 // step 4 (the network choice) have their own heading.
@@ -142,14 +88,10 @@ const inBrowserShell = () => document.documentElement.dataset.shell === 'browser
  */
 const goToStep = (ui, next, instant = false) => {
   if (ui.busy) return;
-  stopTease(ui);
   const swap = () => {
     ui.stepTimer = null;
     ui.step = next;
     ui.anim = 'in';
-    // Entering the greeting the FIRST time starts the rename tease (it
-    // used to start at mount, when the greeting was step 0).
-    if (next === 1 && !ui.tease && !reducedMotion()) startTease(ui);
     m.redraw();
   };
   if (instant || reducedMotion()) { ui.anim = ''; swap(); return; }
@@ -175,20 +117,15 @@ export const OnboardingView = {
     vnode.state.busy = false;
     vnode.state.networkChoice = DWEB_ENABLED && vnode.attrs.state?.settings?.dwebChoiceMade !== true;
     vnode.state.error = null;
-    vnode.state.tease = null;
     // Stable step ids. why 4 first in the browser shell: the network choice
     // is the first page there; the rail layout asks for the provider first.
     vnode.state.step = vnode.state.networkChoice && inBrowserShell() ? 4 : 0;
-    vnode.state.anim = '';      // ''|'out'|'in' — step transition class
+    vnode.state.anim = '';      // ''|'out'|'in' - step transition class
     vnode.state.stepTimer = null;
-    // The name tease now waits for its step: it starts when the funnel
-    // reaches the greeting (goToStep), not at mount - step 0 is the
-    // provider choice and has no name on screen to tease.
   },
 
   /** @param {OnbVnode} vnode */
   onremove(vnode) {
-    stopTease(vnode.state);
     if (vnode.state.stepTimer) clearTimeout(vnode.state.stepTimer);
   },
 
@@ -198,12 +135,11 @@ export const OnboardingView = {
     // why one path for Start AND Skip: both must flip the SW-persisted
     // onboardingComplete latch (the screen never re-fires either way);
     // Skip just sends facts:null so no memory is seeded. An edited peer
-    // name survives Skip — renaming is an explicit act even when the
+    // name survives Skip - renaming is an explicit act even when the
     // facts are skipped.
     /** @param {{ callMe: string, notes: string }|null} facts */
     const finish = async (facts) => {
       if (ui.busy) return;
-      stopTease(ui);
       ui.busy = true;
       ui.error = null;
       m.redraw();
@@ -223,13 +159,8 @@ export const OnboardingView = {
       }
     };
 
-    // What the mirror shows: the tease's slice while it runs, the real
-    // value once the user has touched anything.
-    const teasing = !!ui.tease?.active;
-    const displayed = teasing ? ui.peerName.slice(0, ui.tease?.shown ?? 0) : ui.peerName;
-
     // Long names scale the greeting down instead of overflowing the
-    // card — the name block is a single unbreakable line (input +
+    // card - the name block is a single unbreakable line (input +
     // mirror), so the type size is the only safe degree of freedom.
     const helloSize = ui.peerName.length > 22 ? 'is-long'
       : ui.peerName.length > 14 ? 'is-mid' : '';
@@ -261,7 +192,7 @@ export const OnboardingView = {
           // CJK/emoji where `ch` math lies); the input is stretched
           // absolutely over it and stays caret-aligned because both
           // render the same string in the same font.
-          m('span.peer-name-mirror', { 'aria-hidden': 'true' }, displayed),
+          m('span.peer-name-mirror', { 'aria-hidden': 'true' }, ui.peerName),
           m('input.peer-name-input', {
             type: 'text',
             spellcheck: 'false',
@@ -269,8 +200,7 @@ export const OnboardingView = {
             maxlength: PEER_NAME_MAX,
             'aria-label': 'Your AI peer’s name (editable)',
             value: ui.peerName,
-            onfocus: () => { stopTease(ui); },
-            oninput: (/** @type {Event} */ e) => { stopTease(ui); ui.peerName = /** @type {HTMLInputElement} */ (e.target).value; },
+            oninput: (/** @type {Event} */ e) => { ui.peerName = /** @type {HTMLInputElement} */ (e.target).value; },
             onkeydown: (/** @type {KeyboardEvent} */ e) => {
               // Enter = "I'm done naming" — advance the funnel.
               if (e.key === 'Enter') { e.preventDefault(); goToStep(ui, 2); }
