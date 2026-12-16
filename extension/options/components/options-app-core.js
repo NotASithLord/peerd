@@ -123,6 +123,22 @@ const gate = (heading, copy) => m('.options-gate', m('.options-gate-card', [
 
 /** @typedef {import('../sections/reset-row.js').Send} Send */
 
+/** @param {HTMLElement | null} nav @param {string} activeSection @param {any} ui */
+const revealActiveNav = (nav, activeSection, ui) => {
+  if (!nav || !activeSection || ui.lastRevealedSection === activeSection) return;
+  const active = nav.querySelector('.options-nav-item.is-active');
+  if (!(active instanceof HTMLElement)) return;
+  const navRect = nav.getBoundingClientRect();
+  if (navRect.height <= 0) return;
+  ui.lastRevealedSection = activeSection;
+  const itemRect = active.getBoundingClientRect();
+  if (itemRect.top < navRect.top) {
+    nav.scrollTop -= (navRect.top - itemRect.top);
+  } else if (itemRect.bottom > navRect.bottom) {
+    nav.scrollTop += (itemRect.bottom - navRect.bottom);
+  }
+};
+
 const OptionsApp = {
   /** @param {{ state: any, attrs: { state: any, send: Send } }} vnode */
   oninit(vnode) {
@@ -253,7 +269,11 @@ const OptionsApp = {
     ]);
 
     return m('.options-shell', [
-      m('nav.options-nav', { 'aria-label': 'Settings sections' }, [
+      m('nav.options-nav', {
+        'aria-label': 'Settings sections',
+        oncreate: (/** @type {{ dom: HTMLElement }} */ navVnode) => revealActiveNav(navVnode.dom, activeSection, ui),
+        onupdate: (/** @type {{ dom: HTMLElement }} */ navVnode) => revealActiveNav(navVnode.dom, activeSection, ui),
+      }, [
         navWordmark(),
         NAV.flatMap((group) => [
           m('.options-nav-group', group.label),

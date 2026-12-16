@@ -17,6 +17,7 @@
 // redesign is how a page quietly starts lying about its own guarantees.
 
 import m from '/vendor/mithril/mithril.js';
+import { CHANNEL_DEFAULTS } from '/shared/channel-config.js';
 import { listProviderMetadata } from '/peerd-provider/options.js';
 import { resetRow } from './reset-row.js';
 import { settingsRow, settingsBand, toggleSwitch, rowController } from '../components/settings-row.js';
@@ -24,8 +25,11 @@ import { settingsRow, settingsBand, toggleSwitch, rowController } from '../compo
 /** @typedef {import('./reset-row.js').Send} Send */
 
 export const BehaviorSection = {
-  /** @param {{ attrs: { state: any, send: Send }, state: any }} vnode */
-  view: ({ attrs: { state, send }, state: ui }) => {
+  /** @param {{ attrs: { state: any, send: Send, browserShell?: boolean }, state: any }} vnode */
+  view: ({ attrs: { state, send, browserShell }, state: ui }) => {
+    const isBrowserShell = typeof browserShell === 'boolean' ? browserShell : !!CHANNEL_DEFAULTS.browserShell;
+    const browserName = isBrowserShell ? 'Peerd' : 'the browser';
+    const browserNameCap = isBrowserShell ? 'Peerd' : 'The browser';
     const s = state.settings ?? {};
     const { whyOpen, toggleWhy, toggleRow } = rowController(ui);
 
@@ -57,7 +61,7 @@ export const BehaviorSection = {
       settingsRow({
         id: 'web-writes',
         label: 'Confirm before sending data out',
-        pill: ui.webWriteBusy ? '…' : webWritesOn ? 'ON' : 'OFF',
+        pill: ui.webWriteBusy ? '…' : null,
         summary: ui.webWriteBusy ? 'Saving…' : webWritesOn
           ? 'Asks before any request that could carry data out of the browser.'
           : 'Peerd can POST, PUT and DELETE to any non-denylisted host without asking. Not recommended.',
@@ -116,19 +120,19 @@ export const BehaviorSection = {
           on: aaOn,
           busyKey: 'debuggerBusy',
           summary: aaOn
-            ? 'Peerd can drive apps that block scripts - Gmail, Notion, Slack. Chrome shows a debugging banner.'
-            : 'Apps that block injected automation stay undrivable, and page reading takes a slower path.',
+            ? `Peerd can work with web apps that block scripts (Gmail, Notion, Slack). ${browserNameCap} shows an automation banner while connected.`
+            : 'Web apps that block normal automation stay out of reach, and page reading takes a slower path.',
           why: aaOn
-            ? 'On. Peerd can drive apps that block injected scripts (Gmail, Notion, Slack) using the Chrome debugger. Chrome shows a "debugging this browser" banner while Peerd is connected to a tab for automation; that connection can persist between actions until the tab closes or you turn this off. Peerd never touches the sites on its built-in denylist (banks, health, password managers) regardless.'
-            : 'Off. Some apps (Gmail, Notion, Slack) block injected automation, and page reading falls back to a slower path. Turning this on lets Peerd act on them via the Chrome debugger, which shows a visible "debugging this browser" banner while it’s connected to a tab. The denylist applies regardless.',
+            ? `On. Peerd can work with web apps that block normal page actions (Gmail, Notion, Slack) using built-in tab automation. ${browserNameCap} shows an automation banner while Peerd is connected to a tab; that connection can stay active until the tab closes or you turn this off. Peerd never touches sites on its built-in denylist (banks, health, password managers).`
+            : `Off. Some web apps (Gmail, Notion, Slack) block normal automation, and page reading falls back to a slower path. Turning this on lets Peerd use built-in tab automation in ${browserName}, which shows a visible banner while connected to a tab. The denylist applies regardless.`,
           apply: () => send({ type: 'settings/update', patch: { advancedAutomationEnabled: !aaOn } }),
         })
         : settingsRow({
           id: 'advanced-automation',
           label: 'Advanced automation',
           pill: 'N/A',
-          summary: 'Not available in this browser — Firefox has no Chrome debugger API.',
-          why: 'The Chrome debugger API doesn’t exist in Firefox WebExtensions. Peerd reads pages and uses selector-based click/type here; apps that block injected scripts (Gmail, Notion, Slack) may not be drivable.',
+          summary: 'Not available in this browser.',
+          why: 'This browser does not support built-in tab automation. Peerd reads pages and uses standard controls; web apps that block normal automation may not respond.',
           open: whyOpen('advanced-automation'),
           onToggleWhy: toggleWhy('advanced-automation'),
           control: toggleSwitch({
@@ -160,7 +164,7 @@ export const BehaviorSection = {
     const auOn = s.autoUpdateEnabled === true;
 
     const behaviorRows = [
-      settingsRow({
+      ...(isBrowserShell ? [] : [settingsRow({
         id: 'front-door',
         label: 'Toolbar button',
         summary: frontDoor === 'panel'
@@ -179,7 +183,7 @@ export const BehaviorSection = {
           },
         }, [['panel', 'side panel'], ['home', 'full-page home']]
           .map(([value, label]) => m('option', { value }, label))),
-      }),
+      })]),
 
       // The kernel adds the tabs (background/kernel-first-tab.js).
       toggleRow({
@@ -259,7 +263,7 @@ export const BehaviorSection = {
           ? 'Checks at startup and applies or offers a newer preview build.'
           : 'Preview updates wait for the browser’s own periodic check.',
         why: auOn
-          ? 'On. At startup Peerd asks the browser for a newer preview build from the release feed. In Chrome the update installs immediately when no chat is mid-turn and no Peerd surface is open; otherwise it applies on the next browser restart. In Firefox, which gives extensions no way to trigger their own update, Peerd shows an “update available” notice with an install link, and Firefox’s own daily add-on check still installs it on its own.'
+          ? `On. At startup Peerd checks the release feed for a newer preview build. In ${browserName}, updates install right away when no chat is running and no Peerd page is open, or on the next restart. In browsers that do not allow automatic self-updates, Peerd shows an update notice with an install link.`
           : 'Off. Peerd stays on the installed build until the browser’s own periodic update check picks up a new preview release. Turn this on to check at startup and install right away.',
         apply: () => send({ type: 'settings/update', patch: { autoUpdateEnabled: !auOn } }),
       })] : []),

@@ -674,6 +674,8 @@ const APP_STATES = [
           === JSON.stringify(['Plain app', 'Picture app', ...(dweb ? ['Discover apps'] : [])]), JSON.stringify(marks));
         rec.check('each app tile has an icon or a letter mark', marks.icons + marks.letters === 2, JSON.stringify(marks));
         rec.check('the New tab loads the app icon and all images decode', decoded && marks.icons >= 1, JSON.stringify(marks));
+        rec.check('the Start search button has no resting shadow', await evalIn(page,
+          `getComputedStyle(document.querySelector('.new-search')).boxShadow === 'none'`));
         await rec.visualPage('home-browser-new-tab', page, { beforeShot: quiet });
 
         await press(page, '.new-search');

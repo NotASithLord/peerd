@@ -37,7 +37,7 @@ const hasApplicableImport = (summary) => !!summary && (
 /** @param {any} counts */
 const describeImportedCounts = (counts = {}) =>
   `${counts.settings ?? 0} setting(s), ${counts.secrets ?? 0} stored credential(s), `
-  + `${counts.providerEndpoints ?? 0} provider endpoint(s), ${counts.memoryWritten ?? 0} memory doc(s), `
+  + `${counts.providerEndpoints ?? 0} custom provider(s), ${counts.memoryWritten ?? 0} memory doc(s), `
   + `and ${counts.hooks ?? 0} hook(s)`;
 /** @param {string | null | undefined} failure */
 const describeImportFailure = (failure) => (/** @type {Record<string, string>} */ ({
@@ -244,7 +244,7 @@ export const TransferSection = {
         a.download = `${stem}-${sessionId.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`;
         a.click();
         URL.revokeObjectURL(url);
-        ui.debugMsg = { ok: true, text: format === 'otlp' ? 'OTel trace saved.' : 'Debug bundle saved.' };
+        ui.debugMsg = { ok: true, text: format === 'otlp' ? 'Trace saved.' : 'Debug bundle saved.' };
       } finally {
         ui.debugBusy = false;
         if (ui.mounted) m.redraw();
@@ -343,7 +343,7 @@ export const TransferSection = {
         payload = JSON.parse(await file.text());
       } catch {
         if (generation !== ui.importInspectGeneration) return;
-        ui.importMsg = { ok: false, text: 'Could not parse that file as JSON.' };
+        ui.importMsg = { ok: false, text: 'Could not read that backup file.' };
         e.target.value = '';
         ui.importInspectBusy = false;
         m.redraw();
@@ -408,7 +408,7 @@ export const TransferSection = {
         envelope = JSON.parse(text);
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
-        ui.artifactMsg = { ok: false, text: 'That file is not a valid .peerd file.' };
+        ui.artifactMsg = { ok: false, text: 'That file is not a valid Peerd export file.' };
         m.redraw();
         return;
       }
@@ -419,7 +419,7 @@ export const TransferSection = {
           ui.artifactEnvelope = envelope;
           ui.artifactSummary = reply.summary;
         } else {
-          ui.artifactMsg = { ok: false, text: 'That file could not be read as a valid .peerd file.' };
+          ui.artifactMsg = { ok: false, text: 'That file could not be read as a valid Peerd export file.' };
         }
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
@@ -517,9 +517,7 @@ export const TransferSection = {
             : '';
           ui.importMsg = {
             ok: true,
-            text: `Imported ${reply.imported.settings} setting(s), ${reply.imported.secrets} stored credential(s), `
-              + `${reply.imported.providerEndpoints ?? 0} provider endpoint(s), `
-              + `${reply.imported.memoryWritten} memory doc(s), and ${reply.imported.hooks} hook(s).${identityText}${recoveryText}`,
+            text: `Imported ${describeImportedCounts(reply.imported)}.${identityText}${recoveryText}`,
           };
           ui.importPayload = null;
           ui.importSummary = null;
@@ -581,10 +579,14 @@ export const TransferSection = {
 
     const artifactsBlock = [
       m('h3', 'Import from a file'),
-      m('p', 'Import an app, notebook, or Linux VM from a .peerd file exported from Peerd. '
-        + 'This is separate from backups: a .peerd file holds one item, its files are checked before import, '
+      m('p', 'Import an app, notebook, or Linux VM exported from Peerd. '
+        + 'This is separate from backups: each file holds one item, its files are checked before import, '
         + 'and importing always creates a new copy without overwriting anything you already have.'),
-      m('label', { for: 'peerd-artifact-file' }, 'Peerd file (.peerd)'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Accepts a single-item .peerd export file.'),
+      ]),
+      m('label', { for: 'peerd-artifact-file' }, 'Exported file'),
       m('input', {
         id: 'peerd-artifact-file', type: 'file', accept: '.peerd',
         disabled: ui.artifactBusy,
@@ -651,13 +653,14 @@ export const TransferSection = {
 
     return m('.transfer-section', [
       m('h3', 'Back up Peerd'),
-      m('p', 'Download a JSON file with your settings, memory, hooks, '
-        + 'skill list, provider endpoints, encrypted credentials, and, in '
-        + 'preview builds, your encrypted peer identity. Most settings remain '
-        + 'readable in the file; the passphrase protects credentials and identity. '
-        + 'Use this to back up, or to move state '
-        + 'between Peerd and Peerd Preview (separate installs that never '
-        + 'share storage automatically).'),
+      m('p', 'Download a backup file with your settings, memory, hooks, '
+        + 'skill list, provider settings, and encrypted credentials. '
+        + 'If you have a peer identity, Peerd also saves it in the backup. '
+        + 'Most settings remain readable in the file; the passphrase protects your saved credentials and identity.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Saves a JSON file including custom provider endpoints. You can also use a backup to move data between separate installs such as Peerd and Peerd Preview.'),
+      ]),
       m('.input-row', [
         m('label', { for: 'exppass' }, 'Export passphrase'),
         m('input', {
@@ -741,7 +744,13 @@ export const TransferSection = {
         ]),
         ui.importSummary.notices.map((/** @type {string} */ n) => m('p.hint', n)),
         ui.importSummary.sourceChannel && ui.importSummary.sourceChannel !== CHANNEL
-          ? m('p.hint', `This export came from a ${ui.importSummary.sourceChannel} build; you are on ${CHANNEL}. Your explicit values travel verbatim — channel defaults only apply to settings you have not touched.`)
+          ? [
+              m('p.hint', 'This backup came from a different Peerd install. Your saved settings still carry over, and defaults only apply to settings you have not changed.'),
+              m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+                m('summary', 'Details'),
+                m('p.hint', `Exported from the ${ui.importSummary.sourceChannel} build; this install is on the ${CHANNEL} build.`),
+              ]),
+            ]
           : null,
         ui.importSummary.requiresPassphrase ? m('.input-row', [
           m('label', { for: 'imppass' }, 'File passphrase'),
@@ -861,11 +870,13 @@ export const TransferSection = {
       // create a NEW artifact (fresh id), never overwriting one.
       m('.settings-divider'),
       m('h3', 'Debug bundle'),
-      m('p', 'Download one chat\u2019s whole debugging story as a local JSON file: '
-        + 'the transcript (including every actor and actor it delegated to), the '
-        + 'audit slice, cost, settings, and live context snapshots \u2014 or the same '
-        + 'data as an OpenTelemetry trace for any OTel viewer. Nothing is sent '
-        + 'anywhere; stored credentials cannot appear in either file.'),
+      m('p', 'Download a local diagnostic file for one chat, including its messages, '
+        + 'activity log, cost summary, and settings. Nothing is uploaded, and '
+        + 'saved keys or passwords are never included.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Exports a local JSON bundle (including delegated workers and live context snapshots) or an OpenTelemetry trace for any OTel viewer.'),
+      ]),
       m('.input-row', [
         m('label', { for: 'dbgsess' }, 'Chat'),
         ui.debugSessionsError
@@ -888,7 +899,7 @@ export const TransferSection = {
         m('button.secondary', {
           disabled: ui.debugBusy || !ui.debugSessionId,
           onclick: () => exportDebug('otlp'),
-        }, 'Export OTel trace'),
+        }, 'Export trace'),
       ]),
       ui.debugMsg ? m(ui.debugMsg.ok ? 'p.ok-msg' : 'p.err-msg', ui.debugMsg.text) : null,
 

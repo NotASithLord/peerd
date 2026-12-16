@@ -177,6 +177,9 @@ export const ChatView = {
       state.providers?.configRevision ?? 0,
       canSend ? '1' : '0',
     ].join('|');
+    const voiceCapability = detectVoiceCapability('auto', {
+      moonshineHostAvailable: state.capabilities?.moonshineVoiceHost?.status === 'available',
+    });
     const showVoiceOnboarding = !!state.settings
       && !state.settings.voiceOnboardingDismissed
       && !state.settings.voiceEnabled
@@ -186,9 +189,7 @@ export const ChatView = {
       // The surface shows another one-time card (the first tab prompts).
       && !holdNudges
       && messages.length === 0
-      && detectVoiceCapability('auto', {
-        moonshineHostAvailable: state.capabilities?.moonshineVoiceHost?.status === 'available',
-      }).engine !== null;
+      && voiceCapability.engine !== null;
 
     return m('.chat-view', [
       // Inline banner on the latest error from the SW. Sticks until the next
@@ -247,7 +248,7 @@ export const ChatView = {
       }) : null,
 
       vaultLocked || messages.length === 0 ? m('.chat-empty-scroll', [
-        showVoiceOnboarding ? m(VoiceOnboardingCard, { send }) : null,
+        showVoiceOnboarding ? m(VoiceOnboardingCard, { send, capability: voiceCapability }) : null,
         m(EmptyState, {
           canSend, vaultLocked, onLockedSubmit, composer, send, surface, activeTabStatus, sessionId: sid,
           actorExecution: state.capabilities?.actorExecution,
@@ -408,6 +409,7 @@ export const ChatView = {
         onGoalSent: () => { ui.goalArmed = false; },
         onLockedSubmit: vaultLocked ? onLockedSubmit : undefined,
         adoptDraft: ui.adoptDraft,
+        setupPromptShown: !vaultLocked && messages.length === 0 && !canSend,
       }),
 
       ui.unlockPromptOpen && vaultLocked ? (() => {
@@ -619,14 +621,35 @@ const ModelPicker = {
   },
 };
 
+/** @param {{ webSpeech?: boolean, moonshine?: boolean, cloudVendor?: string | null }} capability */
+const voiceOnboardingCopy = (capability) => {
+  const hasWebSpeech = !!capability?.webSpeech;
+  const hasLocal = !!capability?.moonshine;
+  const remoteWebSpeech = hasWebSpeech && capability?.cloudVendor !== null;
+  if (hasWebSpeech && hasLocal) {
+    return remoteWebSpeech
+      ? 'Talk to Peerd instead of typing. Built-in speech recognition sends '
+        + 'your audio to the browser\'s speech service, or you can download on-device '
+        + 'recognition in Settings to keep audio on this computer.'
+      : 'Talk to Peerd instead of typing. Built-in speech recognition keeps '
+        + 'your audio on this computer, or you can download on-device recognition in Settings.';
+  }
+  if (hasWebSpeech) {
+    return remoteWebSpeech
+      ? 'Talk to Peerd instead of typing. Built-in speech recognition sends '
+        + 'your audio to the browser\'s speech service.'
+      : 'Talk to Peerd instead of typing. Built-in speech recognition keeps '
+        + 'your audio on this computer.';
+  }
+  return 'Talk to Peerd instead of typing. On-device speech recognition '
+    + 'downloads once in Settings and keeps your audio on this computer.';
+};
+
 const VoiceOnboardingCard = {
-  /** @param {{ attrs: { send: Send } }} vnode */
-  view: ({ attrs: { send } }) => m('.onboarding-card', [
+  /** @param {{ attrs: { send: Send, capability?: { webSpeech?: boolean, moonshine?: boolean, cloudVendor?: string | null } } }} vnode */
+  view: ({ attrs: { send, capability = {} } }) => m('.onboarding-card', [
     m('h3', 'Try voice input'),
-    m('p.muted',
-      'Talk to Peerd instead of typing. The Settings page lists what\'s '
-      + 'available in this browser: fully-local Moonshine when vendored, '
-      + 'or the browser\'s built-in Web Speech API as a fallback.'),
+    m('p.muted', voiceOnboardingCopy(capability)),
     m('.onboarding-actions', [
       m('button.primary', {
         // Deep-link straight to the Voice page — this card is ABOUT
@@ -657,8 +680,8 @@ const STARTER_PROMPTS = [
   { type: 'ask', label: 'Ask', text: 'What can you do?' },
   { type: 'web', label: 'Browse', text: 'Open Hacker News and summarize the top 5 stories.' },
   { type: 'notebook', label: 'Notebook', text: 'Make a notebook on Bitcoin halving math, with a chart.' },
-  { type: 'pod', label: 'Pod', text: 'Create a Pod and demonstrate files, a pipeline, JavaScript, and WASI.' },
-  { type: 'vm', label: 'Linux VM', text: 'Spin up a Linux VM and run `python3 --version`.' },
+  { type: 'pod', label: 'Pod', text: 'Create a Pod and run files and scripts.' },
+  { type: 'vm', label: 'Linux VM', text: 'Start a Linux VM and check the Python version.' },
   { type: 'app', label: 'App', text: 'Build me a drum machine I can play in the browser.' },
 ];
 

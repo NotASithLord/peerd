@@ -158,6 +158,7 @@ import './unit/options/memory-safety.test.js';
 import './unit/options/activity-window.test.js';
 import './unit/options/settings-form-names.test.js';
 import './unit/options/settings-focus-contrast.test.js';
+import './unit/options/settings-polish-round20.test.js';
 
 // --- home (chassis): the full-tab Library page ---
 import './unit/home/library-section.test.js';

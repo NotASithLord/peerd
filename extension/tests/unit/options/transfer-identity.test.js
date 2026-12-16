@@ -251,7 +251,8 @@ describe('options.transfer: artifact import', () => {
       await flushUntil(() => !!root.querySelector('[role="alert"]'), 'invalid file error rendered');
       const errText = root.querySelector('[role="alert"]')?.textContent ?? '';
       expect(errText.toLowerCase().includes('envelope')).toBe(false);
-      expect(errText).toContain('.peerd');
+      expect(errText.includes('.peerd')).toBe(false);
+      expect(errText).toContain('Peerd export file');
 
       // 2. Valid file review -> plain isolation copy without "sandboxed realm".
       Object.defineProperty(input, 'files', {
@@ -591,7 +592,7 @@ describe('options.transfer — portable identity restore', () => {
       /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
         .find((button) => button.textContent === 'Apply import')).click();
       await flush();
-      expect(root.textContent).toContain('2 setting(s), 1 stored credential(s), 0 provider endpoint(s), 3 memory doc(s), and 4 hook(s)');
+      expect(root.textContent).toContain('2 setting(s), 1 stored credential(s), 0 custom provider(s), 3 memory doc(s), and 4 hook(s)');
       expect(root.textContent).toContain('peer identity was not changed');
       expect(root.textContent).toContain('peer network could not be paused safely');
       expect(root.querySelector('#restore-summary')).toBeFalsy();

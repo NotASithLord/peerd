@@ -2741,7 +2741,7 @@ export const STATES = [
                   'overflow', 'position', 'zIndex'].map((key) => [key, style[key]])) };
             };
             const buttons = [...document.querySelectorAll('button')].filter((button) =>
-              ['Export debug bundle', 'Export OTel trace'].includes(button.textContent.trim()));
+              ['Export debug bundle', 'Export trace'].includes(button.textContent.trim()));
             return { theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
               visibility: document.visibilityState, viewport: { width: innerWidth, height: innerHeight },
               buttons: buttons.map((button) => ({ ...describe(button),
@@ -9293,14 +9293,16 @@ export const STATES = [
           const rows = [...document.querySelectorAll('.set-row')].map((row) => ({
             label: row.querySelector('.set-row-label')?.textContent ?? '',
             pill: row.querySelector('.set-pill')?.textContent ?? '',
+            checked: row.querySelector('button[role="switch"]')?.getAttribute('aria-checked') ?? '',
             named: row.querySelector('button[role="switch"]')?.getAttribute('aria-label') ?? '',
           }));
           return { rows, headings: document.querySelectorAll('.options-page h3').length };
         })()`);
-        rec.check('the network and agent settings both read as rows',
+        rec.check('the network and agent settings both read as rows without repeated ON/OFF pills',
           shape?.rows?.length === 2
             && shape.rows[0].label === 'Participate in the dweb'
-            && shape.rows[1].label === 'dweb agent',
+            && shape.rows[1].label === 'dweb agent'
+            && shape.rows.every((row) => row.pill === ''),
           JSON.stringify(shape?.rows));
         rec.check('each switch is named for its STATE, not its inverse action',
           // The bug the row pattern exists to kill: a control labelled
@@ -9333,13 +9335,15 @@ export const STATES = [
           return {
             label: el?.querySelector('.set-row-label')?.textContent ?? '',
             pill: el?.querySelector('.set-pill')?.textContent ?? '',
+            checked: toggle?.getAttribute('aria-checked') ?? '',
             named: toggle?.getAttribute('aria-label') ?? '',
             headings: document.querySelectorAll('.memory-pane h3').length,
           };
         })()`);
-        rec.check('auto-memory reads as a row that states where you stand',
+        rec.check('auto-memory reads as a row that states where you stand without a repeated ON/OFF pill',
           row?.label === 'Auto-memory'
-            && row?.pill === 'ON'
+            && row?.pill === ''
+            && row?.checked === 'true'
             && / - (on|off)$/.test(row?.named ?? ''),
           JSON.stringify(row));
         await rec.visualPage('options-memory', page);
@@ -9748,19 +9752,21 @@ export const STATES = [
               && document.querySelector('.skills-status')?.textContent.includes('Installed')`);
         });
         await rec.shotPage('skills-installed', page);
+        rec.check('Skills renders a single section heading and Settings switch rows', await evalIn(page,
+          `document.querySelectorAll('.options-page h2').length === 1 && !!document.querySelector('.skills-list .set-row button.pd-switch[role="switch"]')`));
         for (const enabled of [false, true]) {
-          await clickAndSyncRedraw(page, `.skills-list input[aria-label="Enable ${skillName}"]`);
+          await clickAndSyncRedraw(page, `.skills-list button[role="switch"][aria-label="Enable ${skillName}"]`);
           await expectEventually(`Options ${enabled ? 'enables' : 'disables'} the installed skill`, async () => {
             const state = await rpc(page, { type: 'skills/list' });
             return state?.ok && state.skills.some((skill) => skill.name === skillName && skill.enabled === enabled)
-              && await evalIn(page, `document.querySelector('.skills-list input[aria-label="Enable ${skillName}"]')?.checked === ${enabled}`);
+              && await evalIn(page, `document.querySelector('.skills-list button[role="switch"][aria-label="Enable ${skillName}"]')?.getAttribute('aria-checked') === ${JSON.stringify(String(enabled))}`);
           });
         }
         await clickAndSyncRedraw(page, `.skills-list button[aria-label="Remove ${skillName}"]`);
         await expectEventually('Options Remove deletes the installed skill and its row', async () => {
           const state = await rpc(page, { type: 'skills/list' });
           return state?.ok && !state.skills.some((skill) => skill.name === skillName)
-            && await evalIn(page, `!document.querySelector('.skills-list input[aria-label="Enable ${skillName}"]')`);
+            && await evalIn(page, `!document.querySelector('.skills-list button[role="switch"][aria-label="Enable ${skillName}"]')`);
         });
         await retirePrivateTransferPage(page);
         page = await openWidePage(ctx, 'options/options.html#!/hooks');
@@ -13847,6 +13853,22 @@ Promise.resolve().then(async () => {
         rec.check('composer textarea and Send stay inside 420x840 viewport with voice offer and paths',
           offerMetrics.offer && offerMetrics.paths >= 6 && inViewport(offerMetrics),
           JSON.stringify(offerMetrics));
+        const cardQuality = await evalIn(ctx.page, `(() => {
+          const voiceText = document.querySelector('.onboarding-card')?.textContent ?? '';
+          const cards = [...document.querySelectorAll('.path-card-text')].map((el) => ({
+            text: el.textContent ?? '',
+            clipped: el.scrollHeight > el.clientHeight + 1,
+          }));
+          return {
+            voicePlain: !/vendored|Moonshine|Web Speech API/.test(voiceText) && /audio/i.test(voiceText),
+            noBackticks: cards.every((c) => !c.text.includes('\`') && !c.text.includes('WASI') && !/\\bpipeline\\b/i.test(c.text)),
+            unclipped: cards.length === 6 && cards.every((c) => !c.clipped),
+            cards,
+          };
+        })()`);
+        rec.check('assistant voice offer and starter cards use plain copy and fit without clipping at 420x840',
+          cardQuality?.voicePlain && cardQuality?.noBackticks && cardQuality?.unclipped,
+          JSON.stringify(cardQuality));
 
         // 2) Restored multi-line draft after side panel reload.
         const draft = '/init workspace\nLine two of restored draft\nLine three';

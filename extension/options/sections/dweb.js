@@ -333,7 +333,7 @@ export const DwebSection = {
     const networkRow = settingsRow({
       id: 'dweb-network',
       label: 'Participate in the dweb',
-      pill: networkBusy ? '\u2026' : dwebEnabled ? 'ON' : 'OFF',
+      pill: networkBusy ? '\u2026' : null,
       badge: ui.dwebOutcomeUnknown ? 'STATUS UNKNOWN' : stopFailed ? 'STILL RUNNING' : null,
       summary: networkBusy
         ? 'Saving\u2026'

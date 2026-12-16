@@ -134,27 +134,26 @@ export const SkillsView = {
     const vnode = { state: ui, attrs };
     const skills = ui.skills;
 
-    return m('.skills-view', { style: 'padding:12px; overflow-y:auto;' }, [
-      m('h2', { style: 'margin:0 0 4px;' }, 'Skills'),
-      m('p.muted', { style: 'margin:0 0 12px; font-size:12px; opacity:.7;' },
+    return m('.skills-view', [
+      m('p.muted',
         'Installed skills add task playbooks. Only their descriptions load '
         + 'at startup; the agent reads a full skill on demand.'),
 
       // --- install panel ---
-      m('.skills-install', { style: 'border:1px solid var(--border,#333); border-radius:8px; padding:10px; margin-bottom:14px;' }, [
+      m('.skills-install', [
         m('label', { style: 'display:block;' }, [
           m('span.sr-only', 'SKILL.md text'),
           m('textarea', {
             'aria-label': 'SKILL.md text',
             placeholder: '---\nname: my-skill\ndescription: ...\n---\n# instructions',
             rows: 6,
-            style: 'width:100%; font-family:monospace; font-size:12px;',
             value: ui.localText,
             oninput: (/** @type {Event} */ e) => { ui.localText = /** @type {HTMLTextAreaElement} */ (e.target).value; },
           }),
         ]),
 
         m('button.primary', {
+          type: 'button',
           style: 'margin-top:8px;',
           disabled: ui.busy,
           onclick: () => SkillsView.install(vnode),
@@ -163,7 +162,7 @@ export const SkillsView = {
         ui.status ? m('.skills-status', {
           role: 'status',
           'aria-live': 'polite',
-          style: `margin-top:8px; font-size:12px; color:${ui.status.ok ? 'var(--ok,#4caf50)' : 'var(--err,#e57373)'};`,
+          class: ui.status.ok ? 'key-msg ok' : 'key-msg err',
         }, ui.status.text) : null,
       ]),
 
@@ -179,38 +178,37 @@ export const SkillsView = {
         : skills === null
           ? m('p.muted', 'Loading…')
           : skills.length === 0
-            ? m('p.muted', { style: 'opacity:.6;' }, 'No skills installed yet.')
-            : m('ul.skills-list', { style: 'list-style:none; padding:0; margin:0;' },
-              skills.map((s) => m('li', {
-                key: s.id,
-                style: 'border:1px solid var(--border,#333); border-radius:8px; padding:10px; margin-bottom:8px;',
-              }, [
-                m('.skills-row', { style: 'display:flex; align-items:center; gap:8px;' }, [
-                  m('strong', { style: s.enabled ? '' : 'opacity:.5;' }, s.name),
-                  m('span.badge', {
-                    style: 'font-size:10px; padding:1px 5px; border-radius:4px; background:var(--chip,#333);',
-                  }, s.source),
-                  s.version ? m('span.muted', { style: 'font-size:10px; opacity:.6;' }, `v${s.version}`) : null,
-                  m('.spacer', { style: 'flex:1;' }),
-                  m('label', { style: 'font-size:11px; display:flex; gap:4px; align-items:center;' }, [
-                    m('input', {
-                      type: 'checkbox',
-                      checked: s.enabled,
-                      'aria-label': `Enable ${s.name}`,
-                      onchange: (/** @type {Event} */ e) => SkillsView.toggle(vnode, s.name, /** @type {HTMLInputElement} */ (e.target).checked),
-                    }),
-                    'on',
+            ? m('p.muted', 'No skills installed yet.')
+            : m('ul.skills-list',
+              skills.map((s) => m('li.set-row', { key: s.id }, [
+                m('.set-row-main', [
+                  m('.set-row-text', [
+                    m('.set-row-head', [
+                      m('span.set-row-label', { style: s.enabled ? '' : 'opacity:.6;' }, s.name),
+                      m('span.set-badge', s.source),
+                      s.version ? m('span.skills-version', `v${s.version}`) : null,
+                    ]),
+                    s.description ? m('p.set-row-summary', s.description) : null,
+                    m('p.skills-meta',
+                      `${(s.sizeBytes / 1024).toFixed(1)} KB${s.origin ? ` · ${s.origin}` : ''}`),
                   ]),
-                  m('button.icon', {
-                    'aria-label': `Remove ${s.name}`,
-                    title: 'Remove',
-                    style: 'color:var(--err,#e57373);',
-                    onclick: () => SkillsView.remove(vnode, s.name),
-                  }, '✕'),
+                  m('.set-row-control.skills-row-controls', [
+                    m('button.pd-switch.set-toggle', {
+                      type: 'button',
+                      role: 'switch',
+                      'aria-checked': s.enabled ? 'true' : 'false',
+                      'aria-label': `Enable ${s.name}`,
+                      class: s.enabled ? 'is-on' : '',
+                      onclick: () => SkillsView.toggle(vnode, s.name, !s.enabled),
+                    }),
+                    m('button.icon.skills-remove', {
+                      type: 'button',
+                      'aria-label': `Remove ${s.name}`,
+                      title: 'Remove',
+                      onclick: () => SkillsView.remove(vnode, s.name),
+                    }, '✕'),
+                  ]),
                 ]),
-                m('p', { style: 'margin:6px 0 0; font-size:12px; opacity:.8;' }, s.description),
-                m('.muted', { style: 'font-size:10px; opacity:.5; margin-top:4px;' },
-                  `${(s.sizeBytes / 1024).toFixed(1)} KB${s.origin ? ` · ${s.origin}` : ''}`),
               ]))),
     ]);
   },

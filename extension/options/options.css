@@ -121,7 +121,12 @@
 }
 .options-page > button.options-lock { float: right; margin-inline-start: 12px; }
 
-.options-page h3 { margin: 22px 0 6px; font: 600 14px/1.3 var(--font-ui); }
+.options-page h3 {
+  margin: 24px 0 8px;
+  font: 700 20px/26px var(--font-title);
+  letter-spacing: -0.035em;
+  color: var(--text);
+}
 .options-page h3:first-of-type { margin-top: 10px; }
 .options-page p { margin: 0 0 10px; color: var(--secondary); font-size: 13px; }
 .options-page p.error { color: var(--danger-ink); }
@@ -874,3 +879,13 @@ button.set-why:hover { box-shadow: none; color: var(--text); }
 .set-toggle.is-busy { opacity: .5; cursor: progress; }
 .set-toggle.is-na { cursor: not-allowed; }
 .set-select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.skills-view { display: flex; flex-direction: column; gap: 14px; }
+.skills-install { padding: 0 0 14px; border-bottom: 1px solid var(--border); }
+.skills-install textarea { width: 100%; font-family: var(--font-mono); font-size: 12px; }
+.skills-list { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--border); }
+.skills-list > .set-row:first-child { border-top: 0; }
+.skills-row-controls { display: flex; align-items: center; gap: 10px; }
+.skills-meta { margin: 4px 0 0; font-size: 12px; color: var(--secondary); }
+.skills-version { font-size: 12px; color: var(--secondary); }
+.skills-remove { color: var(--danger-ink); }

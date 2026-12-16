@@ -130,6 +130,15 @@ export const activityEventMeta = (entry) => {
   return EVENT_META[entry.type] ?? { label: entry.type, level: 'info' };
 };
 
+/** @param {AuditEntry} entry */
+const isUnknownOutcome = (entry) => (
+  entry.details?.outcomeKnown === false
+  || entry.details?.outcome === 'unknown'
+  || (entry.type === 'authority_effect_failed' && entry.details?.outcomeKnown !== true)
+  || entry.type === 'browser_child_navigation_unverified'
+  || entry.details?.browserPolicy?.outcome === 'unverified'
+);
+
 /** @param {number} [ms] */
 const fmtTime = (ms) => {
   // why the cast (not `ms ?? 0`): a missing timestamp must stay an
@@ -355,10 +364,18 @@ export const ActivityView = {
         : m('.log-list', shown.slice(0, MAX_ROWS).map((/** @type {AuditEntry} */ e) => {
             const meta = activityEventMeta(e);
             const detail = detailLine(e);
+            const severityCue = isUnknownOutcome(e)
+              ? 'Unknown'
+              : meta.level === 'danger'
+                ? (e.type === 'prompt_injection_suspected' ? 'Alert' : 'Failed')
+                : meta.level === 'warn'
+                  ? 'Warning'
+                  : null;
             return m('.log-row', { key: e.id }, [
-              m(`span.log-dot.log-${meta.level}`),
+              m(`span.log-dot.log-${meta.level}`, { 'aria-hidden': 'true' }),
               m('.log-main', [
                 m('.log-line', [
+                  severityCue ? m(`span.log-severity.log-severity--${meta.level}`, severityCue) : null,
                   m('span.log-label', meta.label),
                   detail ? m('span.log-detail', detail) : null,
                 ]),

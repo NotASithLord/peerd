@@ -158,7 +158,7 @@ export const rowController = (ui) => {
     return settingsRow({
       id,
       label,
-      pill: busy ? '\u2026' : pill ?? (on ? 'ON' : 'OFF'),
+      pill: busy ? '\u2026' : pill,
       badge,
       summary: busy ? 'Saving\u2026' : failure || summary,
       why,

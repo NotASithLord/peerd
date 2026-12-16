@@ -69,6 +69,8 @@ import {
  * @property {StagedAttachment[]} attachments
  * @property {string|null} attachError
  * @property {string|null} sendError
+ * @property {boolean} setupSendError
+ * @property {boolean} _lastCanSend
  * @property {{ kind: 'switch-session' | 'new-session' | 'open-providers', sessionId?: string | null, label: string } | null} sendErrorAction
  * @property {UnconfirmedSend|null} unconfirmedSend
  * @property {string|null} [adoptedOperationId]  the pending record whose text filled the composer
@@ -288,6 +290,7 @@ export const sendAgentWithCustody = async ({ send, message, pending, currentSess
  *     goalArmed?: boolean, onGoalSent?: () => void, onSubmit?: () => void,
  *     onLockedSubmit?: (req: { text: string, goal: boolean }) => void,
  *     adoptDraft?: { text: string, nonce: number } | null,
+ *     setupPromptShown?: boolean,
  *   },
  * }} InputBarVnode
  */
@@ -316,7 +319,7 @@ export const selectActiveComposerDraft = (ui, unlockedKnown) => {
  * when the service marked the failure non-retryable.
  * @param {any} reply
  * @param {{ goal: boolean, sid: string | null | undefined }} ctx
- * @returns {{ message: string, action: InputBarState['sendErrorAction'], knownCode?: boolean }}
+ * @returns {{ message: string, action: InputBarState['sendErrorAction'], knownCode?: boolean, setupError?: boolean }}
  */
 const describeKnownSendRefusal = (reply, { goal, sid }) => {
   const code = typeof reply?.code === 'string' ? reply.code
@@ -338,6 +341,7 @@ const describeKnownSendRefusal = (reply, { goal, sid }) => {
       message: 'Add a provider API key in Settings before sending. Your draft was restored.',
       action: { kind: 'open-providers', label: 'Open Settings' },
       knownCode: true,
+      setupError: true,
     };
   }
   if (code === 'unknown-provider') {
@@ -345,6 +349,7 @@ const describeKnownSendRefusal = (reply, { goal, sid }) => {
       message: 'The selected provider is unavailable. Choose another provider in Settings before sending. Your draft was restored.',
       action: { kind: 'open-providers', label: 'Open Settings' },
       knownCode: true,
+      setupError: true,
     };
   }
   if (code === 'vault-locked' || code === 'locked') {
@@ -417,6 +422,8 @@ export const InputBar = {
     vnode.state.sendError = vnode.state.unconfirmedSend
       ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
       : null;
+    vnode.state.setupSendError = false;
+    vnode.state._lastCanSend = false;
     vnode.state.sendErrorAction = null;
     vnode.state.fileInputEl = null;
     vnode.state.lastAdoptDraftNonce = vnode.attrs.adoptDraft?.nonce ?? 0;
@@ -428,7 +435,7 @@ export const InputBar = {
   },
 
   /** @param {InputBarVnode} vnode */
-  view: ({ attrs: { state, send, voiceManager, goalArmed, onGoalSent, onSubmit, onLockedSubmit, adoptDraft = null }, state: ui }) => {
+  view: ({ attrs: { state, send, voiceManager, goalArmed, onGoalSent, onSubmit, onLockedSubmit, adoptDraft = null, setupPromptShown = false }, state: ui }) => {
     const streaming = !!state.streaming;
     const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
     const unlockedKnown = !vaultLocked && state?.hydrated !== false;
@@ -446,6 +453,8 @@ export const InputBar = {
       ui.attachError = null;
       ui.unconfirmedSend = null;
       ui.sendError = null;
+      ui.sendErrorAction = null;
+      ui.setupSendError = false;
       closePalette(ui);
     } else if (!ui._wasUnlocked && unlockedKnown) {
       ui._wasUnlocked = true;
@@ -471,6 +480,7 @@ export const InputBar = {
         ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
         : null;
       ui.sendErrorAction = null;
+      ui.setupSendError = false;
       closePalette(ui);
     } else if (unlockedKnown && sid !== ui._sid) {
       const freshChatPending = ui._sid == null ? ui.unconfirmedSend : null;
@@ -491,6 +501,7 @@ export const InputBar = {
         ? 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.'
         : null;
       ui.sendErrorAction = null;
+      ui.setupSendError = false;
       ui._sid = sid;
       closePalette(ui);
     }
@@ -513,6 +524,7 @@ export const InputBar = {
         }
         saveDraft(null, '');
         ui.sendError = 'Peerd has an unconfirmed message for this chat. Check delivery before sending again.';
+        ui.setupSendError = false;
         saveUnconfirmed(sid, freshPending);
         saveUnconfirmed(null, null);
       }
@@ -526,6 +538,7 @@ export const InputBar = {
         saveDraft(sid, ui.value);
       }
       ui.sendError = 'Message unconfirmed.';
+      ui.setupSendError = false;
     } else if (unlockedKnown && ui.unconfirmedSend && !persistedPending && !ui.busy) {
       const adopted = ui.unconfirmedSend.source === 'starter'
         || ui.adoptedOperationId === ui.unconfirmedSend.operationId;
@@ -535,6 +548,8 @@ export const InputBar = {
       }
       ui.unconfirmedSend = null;
       ui.sendError = null;
+      ui.sendErrorAction = null;
+      ui.setupSendError = false;
     }
     const prefill = unlockedKnown ? state.composerPrefill : null;
     if (prefill && prefill.nonce !== consumedPrefillNonce) {
@@ -547,7 +562,15 @@ export const InputBar = {
     const composer = composerForState(state);
     const canSend = unlockedKnown && !!composer.canSend;
     const canSubmit = canSend || (vaultLocked && typeof onLockedSubmit === 'function');
+    const becameReady = canSend && !ui._lastCanSend;
+    ui._lastCanSend = canSend;
+    if (becameReady && ui.setupSendError) {
+      ui.sendError = null;
+      ui.sendErrorAction = null;
+      ui.setupSendError = false;
+    }
     const unavailableCopy = canSubmit ? null : composerUnavailableCopy(composer, { compact: true });
+    const passiveUnavailableCopy = setupPromptShown ? null : unavailableCopy;
     const warningCopy = unlockedKnown ? composerWarningCopy(composer) : null;
     const canAttach = canSend && composer.provider === 'anthropic';
     const documentReaderAvailable = state.capabilities?.documentReader?.status === 'available';
@@ -561,12 +584,25 @@ export const InputBar = {
       const draft = selectActiveComposerDraft(ui, unlockedKnown);
       const fromStaged = draft.source === 'staged';
       const text = draft.text;
-      if (!text || ui.busy || ui.unconfirmedSend || !canSubmit) return;
+      if (!text || ui.busy || ui.unconfirmedSend) return;
+      if (!canSubmit) {
+        if (setupPromptShown && unavailableCopy) {
+          ui.sendError = unavailableCopy;
+          // EmptyState already shows the single Open settings setup route.
+          ui.sendErrorAction = null;
+          ui.setupSendError = true;
+          m.redraw();
+        }
+        return;
+      }
       if (vaultLocked && typeof onLockedSubmit === 'function') {
         onLockedSubmit({ text, goal: !!goalArmed });
         return;
       }
-      ui.sendError = null; onSubmit?.();
+      ui.sendError = null;
+      ui.sendErrorAction = null;
+      ui.setupSendError = false;
+      onSubmit?.();
       const operationId = `send.${Date.now().toString(36)}.${crypto.randomUUID()}`;
 
       // Goal-armed (mode-row toggle): this send starts an autonomous goal run
@@ -606,6 +642,7 @@ export const InputBar = {
           if (reply?.ok) {
             ui.sendError = null;
             ui.sendErrorAction = null;
+            ui.setupSendError = false;
             onGoalSent?.();
           } else {
             const unresolved = reply?.outcomeKnown === false ? pending : null;
@@ -619,12 +656,14 @@ export const InputBar = {
               saveStagedLockedDraft(text);
               ui.sendError = errMsg;
               ui.sendErrorAction = refusal?.action ?? null;
+              ui.setupSendError = !unresolved && !!refusal?.setupError;
               if (unresolved) ui.unconfirmedSend = unresolved;
             } else if (ui._sid === sid) {
               ui.value = text;
               saveDraft(sid, text);
               ui.sendError = errMsg;
               ui.sendErrorAction = refusal?.action ?? null;
+              ui.setupSendError = !unresolved && !!refusal?.setupError;
               if (unresolved) ui.unconfirmedSend = unresolved;
             } else {
               saveDraft(sid, text);
@@ -638,6 +677,8 @@ export const InputBar = {
           } else if (ui._sid === sid) ui.value = text;
           else saveDraft(sid, text);
           ui.sendError = 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.';
+          ui.sendErrorAction = null;
+          ui.setupSendError = false;
           if (fromStaged || ui._sid === sid) ui.unconfirmedSend = pending;
         } finally {
           ui.busy = false;
@@ -686,6 +727,7 @@ export const InputBar = {
         if (reply?.ok) {
           ui.sendError = null;
           ui.sendErrorAction = null;
+          ui.setupSendError = false;
           return;
         }
         const unknownOutcome = reply?.outcomeKnown === false;
@@ -703,6 +745,7 @@ export const InputBar = {
             : attachRefusalCopy(reply?.error, refusal?.knownCode);
           ui.sendError = errMsg;
           ui.sendErrorAction = refusal?.action ?? null;
+          ui.setupSendError = !unknownOutcome && !!refusal?.setupError;
           if (unknownOutcome) {
             ui.unconfirmedSend = pending;
             saveUnconfirmed(sid, ui.unconfirmedSend);
@@ -718,6 +761,7 @@ export const InputBar = {
             : attachRefusalCopy(reply?.error, refusal?.knownCode);
           ui.sendError = errMsg;
           ui.sendErrorAction = refusal?.action ?? null;
+          ui.setupSendError = !unknownOutcome && !!refusal?.setupError;
           if (unknownOutcome) {
             ui.unconfirmedSend = pending;
             saveUnconfirmed(sid, ui.unconfirmedSend);
@@ -733,6 +777,8 @@ export const InputBar = {
           ui.value = text;
           if (attachments) ui.attachments = attachments;
           ui.sendError = 'Peerd could not confirm whether the message started. Check this chat before sending the restored draft again.';
+          ui.sendErrorAction = null;
+          ui.setupSendError = false;
           ui.unconfirmedSend = pending;
           saveUnconfirmed(sid, ui.unconfirmedSend);
         } else {
@@ -969,7 +1015,7 @@ export const InputBar = {
     };
 
     const placeholder = !canSend
-      ? composerUnavailableCopy(composer, { compact: true })
+      ? (setupPromptShown ? 'Message Peerd…' : composerUnavailableCopy(composer, { compact: true }))
       : goalArmed
         ? 'Describe a goal to run autonomously…'
         : streaming
@@ -992,15 +1038,22 @@ export const InputBar = {
     const hasDraft = !!activeDraft.text;
     const armed = hasDraft && canSubmit && !listening;
 
+    const readinessNote = ui.sendError ?? passiveUnavailableCopy ?? warningCopy;
+    const showSendErrorAction = Boolean(
+      ui.sendError
+      && ui.sendErrorAction
+      && !(setupPromptShown && ui.sendErrorAction.kind === 'open-providers'),
+    );
+
     return m('form.input-bar', { onsubmit: submit }, [
-      unavailableCopy || warningCopy || ui.sendError ? m('p.composer-readiness-note', {
+      readinessNote ? m('p.composer-readiness-note', {
         id: 'composer-readiness-note',
-        role: unavailableCopy || ui.sendError ? 'alert' : 'status',
-        'aria-live': unavailableCopy || ui.sendError ? 'assertive' : 'polite',
+        role: ui.sendError ? 'alert' : 'status',
+        'aria-live': ui.sendError ? 'assertive' : 'polite',
       }, [
-        ui.sendError ?? unavailableCopy ?? warningCopy,
-        ui.sendError && ui.sendErrorAction ? ' ' : null,
-        ui.sendError && ui.sendErrorAction ? m('button.linklike', {
+        readinessNote,
+        showSendErrorAction ? ' ' : null,
+        showSendErrorAction && ui.sendErrorAction ? m('button.linklike', {
           type: 'button',
           disabled: ui.busy,
           onclick: async () => {
@@ -1025,6 +1078,7 @@ export const InputBar = {
               if (reply?.ok && ui.sendErrorAction === action) {
                 ui.sendError = null;
                 ui.sendErrorAction = null;
+                ui.setupSendError = false;
               }
             } catch {
               // Keep the notice and draft intact when the action fails.
@@ -1078,7 +1132,7 @@ export const InputBar = {
             'aria-expanded': paletteOpen ? 'true' : 'false',
             'aria-controls': paletteOpen ? 'composer-palette' : undefined,
             'aria-activedescendant': activeDesc,
-            'aria-describedby': unavailableCopy || warningCopy || ui.sendError
+            'aria-describedby': readinessNote
               ? 'composer-readiness-note' : undefined,
             oncreate: (/** @type {{ dom: HTMLTextAreaElement }} */ vnode) => {
               ui.el = vnode.dom;
@@ -1111,12 +1165,12 @@ export const InputBar = {
               if (ui.showingStagedLockedDraft) {
                 ui.stagedLockedDraft = nextValue;
                 saveStagedLockedDraft(nextValue);
-                if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; }
+                if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; ui.setupSendError = false; }
                 ui.transcriptBaseline = nextValue;
                 return;
               }
               ui.value = nextValue;
-              if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; }
+              if (!ui.unconfirmedSend) { ui.sendError = null; ui.sendErrorAction = null; ui.setupSendError = false; }
               saveDraft(sid, ui.value);
               ui.transcriptBaseline = ui.value;
               refreshTrigger();

@@ -88,7 +88,8 @@ describe('options.dweb live-stop status', () => {
     };
     m.mount(root, { view: () => m(DwebSection, { state, send, loadStatus: async () => null }) });
     try {
-      expect(rowState(root).pill).toBe('ON');
+      expect(rowState(root).pill).toBe('');
+      expect(rowState(root).checked).toBe('true');
       networkSwitch(root).click();
       await settle();
 
@@ -106,7 +107,7 @@ describe('options.dweb live-stop status', () => {
       await settle();
       expect(root.querySelector('[role="alert"]')).toBe(null);
       expect(rowState(root).badge).toBe('');
-      expect(rowState(root).pill).toBe('OFF');
+      expect(rowState(root).pill).toBe('');
       expect(rowState(root).checked).toBe('false');
       expect(calls.map((call) => call.patch)).toEqual([
         { dwebEnabled: false },
@@ -275,13 +276,15 @@ describe('options.dweb live-stop status', () => {
     try {
       await settle();
       expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(0);
-      expect(rowState(root).pill).toBe('OFF');
+      expect(rowState(root).pill).toBe('');
+      expect(rowState(root).checked).toBe('false');
 
       // Off -> On without reopening Settings must read the current setting and refresh status.
       networkSwitch(root).click();
       await waitFor(() => (root.textContent ?? '').includes('Peerd is connected'));
       expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(1);
-      expect(rowState(root).pill).toBe('ON');
+      expect(rowState(root).pill).toBe('');
+      expect(rowState(root).checked).toBe('true');
       const cloneOn = /** @type {HTMLElement} */ (root.cloneNode(true));
       for (const el of cloneOn.querySelectorAll('details')) el.remove();
       expect(cloneOn.textContent ?? '').toContain('Peerd is connected');
@@ -290,9 +293,10 @@ describe('options.dweb live-stop status', () => {
 
       // On -> Off without reopening Settings must clear live connection state without querying info.
       networkSwitch(root).click();
-      await waitFor(() => rowState(root).pill === 'OFF');
+      await waitFor(() => rowState(root).checked === 'false');
       expect(sent.filter((msg) => msg.type === 'dweb/distributed/info').length).toBe(1);
-      expect(rowState(root).pill).toBe('OFF');
+      expect(rowState(root).pill).toBe('');
+      expect(rowState(root).checked).toBe('false');
       expect(root.textContent ?? '').toContain('Off. Turn this on to discover, add, and share apps with other people.');
       expect((root.textContent ?? '').includes('Peerd is connected')).toBe(false);
 

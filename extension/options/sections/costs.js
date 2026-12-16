@@ -74,8 +74,8 @@ export const CostsSection = {
 
     return m('div', [
       m('h3', 'Total usage'),
-      m('p', 'Total usage with your own API keys across every chat, calculated locally '
-        + 'from the built-in pricing table. Usage never leaves your browser.'),
+      m('p', 'Estimated spend across your chats using your own provider keys, calculated locally '
+        + 'from built-in rate estimates. Usage never leaves your browser.'),
       ui.usage
         ? m('.logs-usage', [
             m('span.logs-usage-label', 'Total usage'),
@@ -94,9 +94,9 @@ export const CostsSection = {
 
       m('.settings-divider'),
       m('h3', 'Spend limit'),
-      m('p', 'Optional hard cap on per-session spend. When a conversation’s '
-        + 'accumulated cost crosses this amount, Peerd halts the agent mid-turn. '
-        + 'Set to 0 (or blank) for no limit.'),
+      m('p', 'Optional cap on how much a single chat can spend. When a conversation '
+        + 'reaches this amount, Peerd stops before continuing. '
+        + 'Leave blank or set to 0 for no limit.'),
       m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
         m('span', { style: 'opacity:0.7;' }, '$'),
         m('input', {
@@ -187,9 +187,9 @@ const PricingOverrides = {
           ? m('span.muted', { style: 'font-size:12px; font-weight:400;' }, `(${overrideCount} overridden)`)
           : null,
       ]),
-      m('p', 'Rates used for the cost meter, in USD per 1M tokens. Override any '
-        + 'value to correct stale pricing; leave blank to use the built-in '
-        + 'default. Local only.'),
+      m('p', 'Estimated rates used for the cost meter, in US dollars per million tokens. '
+        + 'Override any value to match current pricing, or leave blank for the built-in '
+        + 'default. Stored only on this device.'),
       m('button.secondary', {
         type: 'button',
         'aria-expanded': String(ui.open),

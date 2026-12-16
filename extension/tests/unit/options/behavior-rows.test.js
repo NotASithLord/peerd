@@ -69,12 +69,12 @@ describe('options.behavior — settings rows', () => {
     } finally { unmount(); }
   });
 
-  it('states where you stand without reading prose: a pill and a switch per toggle row', async () => {
+  it('states where you stand without reading prose: a switch with accessible state per toggle row and no repeated ON/OFF pill', async () => {
     const { root, unmount } = mount();
     try {
       const pills = [...root.querySelectorAll('.set-pill')].map((e) => e.textContent);
-      expect(pills.includes('ON')).toBe(true);
-      expect(pills.includes('OFF')).toBe(true);
+      expect(pills.includes('ON')).toBe(false);
+      expect(pills.includes('OFF')).toBe(false);
       const sw = /** @type {HTMLElement} */ (root.querySelector('.set-toggle'));
       expect(sw.getAttribute('role')).toBe('switch');
       expect(sw.getAttribute('aria-checked')).toBe('false');   // confirmActions: false

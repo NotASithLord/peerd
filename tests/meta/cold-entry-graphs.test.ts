@@ -44,10 +44,11 @@ const richUiEntries = {
 // Public-route setup gate, Discover network-choice-only mount, visible Finish setup,
 // rail deep-link activeView persistence, shared modal unlock prompts (shared/ui/dialog.js),
 // window-scoped panel visibility, explicit known-refusal send guidance, Recent caption
-// stacking, release size tracking, and Network technical details disclosure. Exact.
+// stacking, release size tracking, Network technical details disclosure, and single-route
+// provider setup + plain assistant cards. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 64, graphBytes: 688_623 },
-  home: { modules: 69, graphBytes: 804_501 },
+  sidepanel: { modules: 64, graphBytes: 691_905 },
+  home: { modules: 69, graphBytes: 807_783 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';

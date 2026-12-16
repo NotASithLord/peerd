@@ -136,10 +136,11 @@ export const MemoryView = {
     const { toggleRow } = rowController(ui);
 
     return m('.memory-pane', [
-      m('p.muted', { style: 'font-size:12px; margin:0 0 10px;' }, [
-        'Durable ', m('code', 'AGENTS.md'), ' memory, loaded into every prompt. ',
-        `User + project scopes are always loaded (≤${ALWAYS_LOADED_LINE_BUDGET} lines each); `,
-        'subtree notes load on demand. Your edits here save directly — no confirmation.',
+      m('p.muted', { style: 'font-size:12px; margin:0 0 8px;' },
+        `Saved notes Peerd remembers across chats. Personal and project notes are included automatically (up to ${ALWAYS_LOADED_LINE_BUDGET} lines each); folder notes load only when needed. Edits here save right away without asking.`),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', ['Stored locally as ', m('code', 'AGENTS.md'), ' notes by scope (user, project, and subtree). You can also draft project notes from chat with ', m('code', '/init'), '.']),
       ]),
 
       // Pending auto-memory suggestions. Proposed when a chat wraps up;
@@ -171,7 +172,7 @@ export const MemoryView = {
       m('.memory-actions', [
         m('button.secondary', {
           disabled: ui.memBusy || ui.memUncertain,
-          title: 'Scan the active workspace and draft a project AGENTS.md - the draft arrives in the Peerd panel for you to confirm, so open the panel first',
+          title: 'Scan the active workspace and draft project notes - the draft arrives in the Peerd panel for you to confirm, so open the panel first',
           onclick: () => act({ type: 'memory/init' },
             '/init started - open the Peerd panel and watch the chat for the draft to confirm.'),
         }, 'Draft project memory (/init)'),
