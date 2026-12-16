@@ -414,12 +414,13 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     await h.flush();
     expect(h.messagesBox.hidden).toBe(false);
     expect(h.lines).toEqual([]); // old epoch 5 transcript discarded!
-    expect(h.input.disabled).toBe(false);
+    expect(h.input.disabled).toBe(true); // pre-lock send is still in flight until delivery is known
 
-    // Pre-lock send from epoch 5 resolves late -> MUST be discarded!
+    // Pre-lock send from epoch 5 resolves late -> stale text MUST be discarded, then Send unblocks!
     resolveChat({ ok: true, content: 'STALE PRE-LOCK ANSWER' });
     await preLockSend;
     expect(h.lines).toEqual([]);
+    expect(h.input.disabled).toBe(false);
     expect(h.getChatSendCalls()).toBe(2);
 
     // 4. Reverse order: check #1 (stale unlocked 6) arrives AFTER check #2 (locked 7) started -> ignored!
@@ -834,49 +835,77 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(h.input.disabled).toBe(false);
   });
 
-  test('unknown outcome from a discarded epoch does not set deliveryUnconfirmed in the new epoch, while current-epoch unknown outcome stays protected', async () => {
+  test('unknown outcome across a lock or vault check stays blocked with Check status until a matching receipt arrives, while transcript stays cleared', async () => {
     let statusResponder: () => Promise<any> = async () => ({
       ok: true, vault: { initialized: true, locked: false, lockEpoch: 10 },
     });
     let resolveChat!: (v: any) => void;
     let rejectChat!: (e: any) => void;
+    let lastSendOpId = '';
+    const seenCheckOpIds: string[] = [];
     const h = await makeAppTabHarness({
       statusResponder: () => statusResponder(),
-      chatResponder: () => new Promise((res, rej) => { resolveChat = res; rejectChat = rej; }),
+      chatResponder: (msg: any) => {
+        if (msg?.checkOnly) {
+          seenCheckOpIds.push(msg.operationId);
+        } else if (typeof msg?.operationId === 'string') {
+          lastSendOpId = msg.operationId;
+        }
+        return new Promise((res, rej) => { resolveChat = res; rejectChat = rej; });
+      },
     });
     await h.api.checkChatVaultStatus();
 
-    // 1. Send in epoch 10 -> lock -> unlock (epoch 11) -> old send times out with outcomeKnown: false.
+    // 1. Send in epoch 10 -> lock -> unlock (epoch 11) -> old send times out with outcomeKnown: false AFTER unlock.
     h.input.value = 'slow message before lock';
     const oldSend = h.api.sendActorChatMessage();
+    const firstOpId = lastSendOpId;
     statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: true, lockEpoch: 11 } });
     await h.api.checkChatVaultStatus();
     statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 11 } });
     await h.api.checkChatVaultStatus();
-    expect(h.input.disabled).toBe(false);
-    expect(h.sendBtn.disabled).toBe(false);
+    // Still in flight after unlock -> Send MUST stay blocked and transcript cleared.
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.lines).toEqual([]);
 
     // Old epoch-10 request now times out (outcomeKnown: false) in epoch 11!
     rejectChat(Object.assign(new Error('Peerd could not confirm whether the requested change finished.'), {
       code: 'ui-runtime-timeout', outcomeKnown: false, outcomeKind: 'unknown', retryable: false,
     }));
     await oldSend;
-    // MUST NOT disable input/send or set deliveryUnconfirmed in epoch 11!
+    // MUST keep Send blocked, show Check status for the original opId, and keep transcript/draft empty!
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
+    expect(h.input.value).toBe('');
+    expect(h.lines).toEqual([]);
+    const callsWhileBlocked1 = h.getChatSendCalls();
+    h.input.value = 'slow message before lock';
+    await h.api.sendActorChatMessage();
+    expect(h.getChatSendCalls()).toBe(callsWhileBlocked1);
+
+    // Resolve with matching receipt to allow epoch 11 to send again.
+    const check1 = h.api.checkActorChatDelivery();
+    expect(seenCheckOpIds.at(-1)).toBe(firstOpId);
+    resolveChat({ ok: true, outcomeKnown: true, status: 'replied', operationId: firstOpId, content: 'delivered after unlock' });
+    await check1;
     expect(h.input.disabled).toBe(false);
     expect(h.sendBtn.disabled).toBe(false);
-    expect(h.status.textContent).not.toContain('Delivery unconfirmed');
-    expect(h.lines).toEqual([]);
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
 
-    // New send in epoch 11 works normally!
+    // New send in epoch 11 works normally once receipt matched!
     h.input.value = 'new conversation message';
     const newSend = h.api.sendActorChatMessage();
     resolveChat({ ok: true, content: 'new conversation reply' });
     await newSend;
-    expect(h.lines.map((n) => n.textContent)).toEqual(['new conversation message', 'new conversation reply']);
+    expect(h.lines.map((n) => n.textContent)).toEqual(['delivered after unlock', 'new conversation message', 'new conversation reply']);
 
-    // 2. Send in epoch 11 -> unknown outcome arrives WHILE check is pending -> check confirms NEW epoch 12 -> MUST NOT disable epoch 12!
+    // 2. Send in epoch 11 -> unknown outcome arrives WHILE check is pending -> check confirms NEW epoch 12 -> MUST keep Check status and block epoch 12!
     h.input.value = 'message during lock race';
     const raceSend = h.api.sendActorChatMessage();
+    const secondOpId = lastSendOpId;
     let resolveRaceCheck!: (v: any) => void;
     statusResponder = () => new Promise((r) => { resolveRaceCheck = r; });
     h.api.onMessage({ type: 'vault/state' }, {});
@@ -884,9 +913,21 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     await raceSend;
     resolveRaceCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 12 } });
     await h.flush();
+    expect(h.input.disabled).toBe(true);
+    expect(h.sendBtn.disabled).toBe(true);
+    expect(h.checkDeliveryBtn.hidden).toBe(false);
+    expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
+    expect(h.lines).toEqual([]);
+    expect(h.input.value).toBe('');
+
+    const check2 = h.api.checkActorChatDelivery();
+    expect(seenCheckOpIds.at(-1)).toBe(secondOpId);
+    resolveChat({ ok: false, outcomeKnown: true, status: 'failed', operationId: secondOpId });
+    await check2;
     expect(h.input.disabled).toBe(false);
     expect(h.sendBtn.disabled).toBe(false);
-    expect(h.status.textContent).not.toContain('Delivery unconfirmed');
+    expect(h.checkDeliveryBtn.hidden).toBe(true);
+    expect(h.input.value).toBe('message during lock race');
 
     // 3. Unknown outcome in the CURRENT epoch 12 STILL sets deliveryUnconfirmed and blocks resending!
     h.input.value = 'current epoch uncertain send';
@@ -1271,10 +1312,10 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
 
     // 3. Uncertain reply AND late success across a lock (driven via real Send button click & message listener):
     let epoch = 4;
-    for (const lateReply of [
-      { ok: true, content: 'late success reply' },
-      { ok: false, error: 'vault-locked', outcomeKnown: false },
-    ]) {
+    for (const [lateReply, expectBlocked] of [
+      [{ ok: true, content: 'late success reply' }, false],
+      [{ ok: false, error: 'vault-locked', outcomeKnown: false }, true],
+    ] as const) {
       const callsBefore = h.getChatSendCalls();
       h.input.value = 'uncertain prompt';
       h.input.dispatch('input');
@@ -1295,13 +1336,15 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       expect(h.lockedBox.hidden).toBe(false);
       expect(h.getChatSendCalls()).toBe(callsBefore + 1);
 
-      // Unlocking in the new epoch leaves draft empty (never restores uncertain prompt), never replays, and stays usable!
+      // Unlocking in the new epoch leaves transcript and draft empty, never replays;
+      // late success unblocks Send while an unknown outcome keeps Check status and Send blocked!
       statusResponder = async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: epoch } });
       h.api.onMessage({ type: 'vault/state' }, {});
       await h.flush();
       expect(h.input.value).toBe('');
-      expect(h.input.disabled).toBe(false);
-      expect(h.sendBtn.disabled).toBe(false);
+      expect(h.input.disabled).toBe(expectBlocked);
+      expect(h.sendBtn.disabled).toBe(expectBlocked);
+      expect(h.checkDeliveryBtn.hidden).toBe(!expectBlocked);
       expect(h.lines).toEqual([]);
       expect(h.getChatSendCalls()).toBe(callsBefore + 1);
     }
@@ -1572,9 +1615,10 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(errorDisplay).not.toContain('Actor recovery');
     expect(host).toContain("actorChatName.textContent = appMeta.name || 'App chat'");
 
-    // Exercise the actual drawer status check flow: resend stays blocked while pending or unknown
-    // (never restoring the draft on unknown), then resolves once checkOnly reports replied.
-    let phase: 'timeout' | 'pending' | 'unknown' | 'replied' = 'timeout';
+    // Exercise the actual drawer status check flow: resend stays blocked while pending, unknown,
+    // or when a replied status lacks a matching operationId, then resolves once checkOnly reports
+    // replied with the matching operationId.
+    let phase: 'timeout' | 'pending' | 'unknown' | 'replied-no-id' | 'replied-wrong-id' | 'replied' = 'timeout';
     const seenMessages: any[] = [];
     const h = await makeAppTabHarness({
       chatResponder: async (msg: any) => {
@@ -1582,7 +1626,9 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
         if (phase === 'timeout') return { ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' };
         if (phase === 'pending') return { ok: false, outcomeKnown: false, status: 'pending', retryable: false };
         if (phase === 'unknown') return { ok: false, outcomeKnown: false, status: 'unknown', retryable: false };
-        return { ok: true, outcomeKnown: true, status: 'replied', content: 'Confirmed app reply' };
+        if (phase === 'replied-no-id') return { ok: true, outcomeKnown: true, status: 'replied', content: 'Unmatched reply without ID' };
+        if (phase === 'replied-wrong-id') return { ok: true, outcomeKnown: true, status: 'replied', operationId: 'other-operation-id', content: 'Unmatched reply wrong ID' };
+        return { ok: true, outcomeKnown: true, status: 'replied', operationId: msg.operationId, content: 'Confirmed app reply' };
       },
     });
     await h.api.checkChatVaultStatus();
@@ -1607,6 +1653,17 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(h.sendBtn.disabled).toBe(true);
     expect(h.input.value).toBe('');
     expect(h.lines.at(-1)?.textContent).toContain('reload this tab');
+
+    // A successful status reply WITHOUT an operationId or with a DIFFERENT operationId must NOT unblock Send.
+    for (const badPhase of ['replied-no-id', 'replied-wrong-id'] as const) {
+      phase = badPhase;
+      await h.api.checkActorChatDelivery();
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(h.checkDeliveryBtn.hidden).toBe(false);
+      expect(h.input.value).toBe('');
+      expect(h.lines.at(-1)?.textContent).not.toContain('Unmatched reply');
+    }
 
     phase = 'replied';
     await h.api.checkActorChatDelivery();
@@ -1665,13 +1722,18 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(h.input.value).toBe('');
     expect(h.lines.at(-1)?.textContent).not.toContain('did not go through');
 
-    // 3. Failed receipt for a DIFFERENT operationId must not restore this draft.
-    nextReply = { ok: false, outcomeKnown: true, status: 'failed', operationId: 'other-operation-id' };
-    await h.api.checkActorChatDelivery();
-    expect(h.input.disabled).toBe(true);
-    expect(h.sendBtn.disabled).toBe(true);
-    expect(h.checkDeliveryBtn.hidden).toBe(false);
-    expect(h.input.value).toBe('');
+    // 3. Failed receipt without an operationId or for a DIFFERENT operationId must not restore this draft.
+    for (const unmatchedFailed of [
+      { ok: false, outcomeKnown: true, status: 'failed' },
+      { ok: false, outcomeKnown: true, status: 'failed', operationId: 'other-operation-id' },
+    ]) {
+      nextReply = unmatchedFailed;
+      await h.api.checkActorChatDelivery();
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(h.checkDeliveryBtn.hidden).toBe(false);
+      expect(h.input.value).toBe('');
+    }
 
     // 4. Only a matching failed receipt for THIS operationId restores the draft and re-enables Send.
     nextReply = { ok: false, outcomeKnown: true, status: 'failed', operationId: sentOperationId };
@@ -1774,6 +1836,165 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     expect(h.checkDeliveryBtn.hidden).toBe(true);
     expect(h.lines.at(-1)?.textContent).toBe('Budget updated once');
     expect(messageActorCalls).toBe(1);
+  });
+
+  test('B27: lock before send timeout (timeout while locked, during vault check, or after unlock) preserves operation ID and blocks duplicates until matching receipt', async () => {
+    for (const order of ['timeout-while-locked', 'timeout-during-check', 'timeout-after-unlock'] as const) {
+      let locked = false;
+      let lockEpoch = 1;
+      let messageActorCalls = 0;
+      let resolveActorDelivery!: (reply: any) => void;
+      let actorStarted!: () => void;
+      const startedPromise = new Promise<void>((resolve) => { actorStarted = resolve; });
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => locked,
+        appTabTracker: {
+          parseIdFromUrl: () => 'app-1',
+          parseOwnerFromUrl: () => 'owner-1',
+          getTabId: () => 42,
+          getOwnedTabId: () => 42,
+        },
+        ensureAppActorBinding: async () => 'actor-session-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        messageActor: () => {
+          messageActorCalls += 1;
+          actorStarted();
+          return new Promise((resolve) => { resolveActorDelivery = resolve; });
+        },
+        timeoutMs: 40,
+      });
+      const sender = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app=app-1&owner=owner-1' } };
+      let sendOpId = '';
+      const seenChecks: any[] = [];
+      let statusOverride: (() => Promise<any>) | null = null;
+      let checkReplyOverride: ((msg: any) => any) | null = null;
+      const h = await makeAppTabHarness({
+        statusResponder: () => statusOverride
+          ? statusOverride()
+          : Promise.resolve({ ok: true, vault: { initialized: true, locked, lockEpoch } }),
+        chatResponder: async (msg: any) => {
+          if (msg.checkOnly) {
+            seenChecks.push(msg);
+            if (checkReplyOverride) return checkReplyOverride(msg);
+          } else if (typeof msg.operationId === 'string') {
+            sendOpId = msg.operationId;
+          }
+          return handler(msg, sender);
+        },
+      });
+      await h.api.checkChatVaultStatus();
+
+      // Start the send and wait until messageActor has actually begun running.
+      h.input.value = 'Transfer once';
+      const sendTask = h.api.sendActorChatMessage();
+      await startedPromise;
+      expect(messageActorCalls).toBe(1);
+      expect(sendOpId.length).toBeGreaterThan(0);
+
+      if (order === 'timeout-while-locked') {
+        locked = true;
+        lockEpoch = 2;
+        h.api.onMessage({ type: 'vault/state' }, {});
+        await h.flush();
+        expect(h.lockedBox.hidden).toBe(false);
+        expect(h.lines).toEqual([]);
+
+        // Wait for the send timeout while locked.
+        await sendTask;
+        expect(h.lines).toEqual([]);
+
+        // Unlock after the timeout: transcript stays empty, Check status stays, Send stays blocked.
+        locked = false;
+        h.api.onMessage({ type: 'vault/state' }, {});
+        await h.flush();
+      } else if (order === 'timeout-during-check') {
+        let resolveVaultCheck!: (v: any) => void;
+        statusOverride = () => new Promise((resolve) => { resolveVaultCheck = resolve; });
+        h.api.onMessage({ type: 'vault/state' }, {});
+
+        // Wait for the send timeout while the vault check is still pending.
+        await sendTask;
+
+        // Vault check resolves to a new lock epoch (unlocked).
+        locked = false;
+        lockEpoch = 2;
+        statusOverride = null;
+        resolveVaultCheck({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 2 } });
+        await h.flush();
+      } else {
+        // Lock, then unlock BEFORE the send timeout fires.
+        locked = true;
+        lockEpoch = 2;
+        h.api.onMessage({ type: 'vault/state' }, {});
+        await h.flush();
+        expect(h.lockedBox.hidden).toBe(false);
+        expect(h.lines).toEqual([]);
+
+        locked = false;
+        h.api.onMessage({ type: 'vault/state' }, {});
+        await h.flush();
+        // Even before timeout fires, Send must already be blocked so no duplicate can start.
+        expect(h.input.disabled).toBe(true);
+        expect(h.sendBtn.disabled).toBe(true);
+        expect(h.checkDeliveryBtn.hidden).toBe(true);
+        expect(h.lines).toEqual([]);
+        h.input.value = 'Transfer once';
+        await h.api.sendActorChatMessage();
+        expect(messageActorCalls).toBe(1);
+
+        // Now wait for the send timeout AFTER unlock.
+        await sendTask;
+      }
+
+      // In all three orders: transcript is cleared, Check status is visible, Send stays blocked,
+      // and attempting to send the same text again does NOT call messageActor a second time.
+      expect(h.lockedBox.hidden).toBe(true);
+      expect(h.lines).toEqual([]);
+      expect(h.checkDeliveryBtn.hidden).toBe(false);
+      expect(h.checkDeliveryBtn.disabled).toBe(false);
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(h.status.textContent).toBe('Delivery unconfirmed. Check status before sending again.');
+      h.input.value = 'Transfer once';
+      await h.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      // Status reply without an operationId or with a different operationId must NEVER unblock Send or restore draft.
+      for (const badReply of [
+        { ok: true, outcomeKnown: true, status: 'replied', content: 'Forged reply without ID' },
+        { ok: true, outcomeKnown: true, status: 'replied', operationId: 'different-op-id', content: 'Forged reply wrong ID' },
+        { ok: false, outcomeKnown: true, status: 'failed' },
+        { ok: false, outcomeKnown: true, status: 'failed', operationId: 'different-op-id' },
+      ]) {
+        checkReplyOverride = () => badReply;
+        await h.api.checkActorChatDelivery();
+        expect(seenChecks.at(-1)?.operationId).toBe(sendOpId);
+        expect(h.input.disabled).toBe(true);
+        expect(h.sendBtn.disabled).toBe(true);
+        expect(h.checkDeliveryBtn.hidden).toBe(false);
+        expect(h.input.value).toBe('');
+      }
+      checkReplyOverride = null;
+
+      // Real handler check while still pending keeps Send blocked with the original operationId.
+      await h.api.checkActorChatDelivery();
+      expect(seenChecks.at(-1)?.operationId).toBe(sendOpId);
+      expect(h.input.disabled).toBe(true);
+      expect(h.sendBtn.disabled).toBe(true);
+      expect(messageActorCalls).toBe(1);
+
+      // Only once the real matching receipt settles does Check status unblock Send.
+      resolveActorDelivery({ ok: true, content: `Confirmed once (${order})` });
+      await h.flush();
+      await h.api.checkActorChatDelivery();
+      expect(seenChecks.at(-1)?.operationId).toBe(sendOpId);
+      expect(h.input.disabled).toBe(false);
+      expect(h.sendBtn.disabled).toBe(false);
+      expect(h.checkDeliveryBtn.hidden).toBe(true);
+      expect(h.lines.at(-1)?.textContent).toBe(`Confirmed once (${order})`);
+      expect(messageActorCalls).toBe(1);
+    }
   });
 
   test('B27 copy: known attach failures render plain text and never leak internal actor or retry wording', async () => {

@@ -207,7 +207,7 @@ let vaultPromptScope = 'agent';
 /**
  * @typedef {'checking' | 'unlocked' | 'locked' | 'failed'} ChatVaultMode
  * @typedef {{ role: 'user' | 'actor' | 'status', text: string }} ChatEntry
- * @typedef {{ epoch: number, operationId: string, prompt: string, settled: null | { kind: 'reply' | 'error', value: any } }} PendingChatSend
+ * @typedef {{ epoch: number, operationId: string, prompt: string, settled: null | { kind: 'reply' | 'error', value: any }, stale: boolean }} PendingChatSend
  */
 const chat = {
   mode: /** @type {ChatVaultMode} */ ('checking'),
@@ -231,12 +231,32 @@ const chat = {
 const isKnownEpoch = (value) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
-const discardTranscriptAndPending = () => {
+/** @param {PendingChatSend} item */
+const applyStaleSettledSend = (item) => {
+  const settled = item.settled;
+  if (!settled) return;
+  const failure = /** @type {{outcomeKnown?:boolean}} */ (settled.value);
+  if (failure?.outcomeKnown === false) {
+    chat.deliveryUnconfirmed = true;
+    chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
+  }
+};
+
+const discardTranscript = () => {
   chat.transcriptEpoch = null;
   chat.entries = [];
-  chat.pendingSend = null;
-  // why: keep deliveryUnconfirmed + unconfirmedOp across lock/unlock so a
-  // vault/state event never clears an unresolved send block before a receipt.
+  if (chat.pendingSend) {
+    if (chat.pendingSend.settled) {
+      const ready = chat.pendingSend;
+      chat.pendingSend = null;
+      applyStaleSettledSend(ready);
+    } else {
+      chat.pendingSend.stale = true;
+    }
+  }
+  // why: keep in-flight pendingSend and deliveryUnconfirmed + unconfirmedOp
+  // across lock/unlock so a vault/state event never clears an unresolved send
+  // block before a matching receipt arrives.
   chat.deliveryCheckSeq += 1;
   chat.checkingDelivery = false;
 };
@@ -397,7 +417,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   }
 
   if (v.initialized === false || v.locked === true) {
-    discardTranscriptAndPending();
+    discardTranscript();
     chat.mode = 'locked';
     chat.epoch = isKnownEpoch(v.lockEpoch) ? v.lockEpoch : null;
     if (vaultPromptOpen && vaultPromptState) {
@@ -410,7 +430,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   }
 
   if (!isKnownEpoch(v.lockEpoch)) {
-    discardTranscriptAndPending();
+    discardTranscript();
     chat.epoch = null;
     chat.mode = 'failed';
     renderChat();
@@ -419,8 +439,9 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   }
 
   const epoch = v.lockEpoch;
-  if (chat.transcriptEpoch !== null && chat.transcriptEpoch !== epoch) {
-    discardTranscriptAndPending();
+  if ((chat.transcriptEpoch !== null && chat.transcriptEpoch !== epoch)
+      || (chat.pendingSend !== null && chat.pendingSend.epoch !== epoch)) {
+    discardTranscript();
   }
   chat.mode = 'unlocked';
   chat.epoch = epoch;
@@ -433,7 +454,8 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   if (chat.pendingSend?.settled) {
     const ready = chat.pendingSend;
     chat.pendingSend = null;
-    applySettledSend(ready);
+    if (ready.stale) applyStaleSettledSend(ready);
+    else applySettledSend(ready);
   }
   renderChat();
   focusChatControl(finishedAgentPrompt);
@@ -523,13 +545,14 @@ const sendActorChatMessage = async () => {
     ? `app-chat-${globalThis.crypto.randomUUID()}`
     : `app-chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   /** @type {PendingChatSend} */
-  const mySend = { epoch, operationId, prompt, settled: null };
+  const mySend = { epoch, operationId, prompt, settled: null, stale: false };
   chat.pendingSend = mySend;
   renderChat();
 
   /** @param {'reply' | 'error'} kind @param {any} value */
   const settle = (kind, value) => {
-    const confirmedLockRefusal = value?.ok !== true
+    const confirmedLockRefusal = kind === 'reply'
+      && value?.ok !== true
       && value?.error === 'vault-locked'
       && value?.outcomeKnown !== false;
     if (confirmedLockRefusal) {
@@ -552,6 +575,16 @@ const sendActorChatMessage = async () => {
     }
     if (chat.pendingSend !== mySend) return;
     mySend.settled = { kind, value };
+    if (mySend.stale) {
+      chat.pendingSend = null;
+      applyStaleSettledSend(mySend);
+      renderChat();
+      if (!actorChatInput.disabled && !actorChatDrawer.hidden
+          && (isBodyFocus() || isChatElement(document.activeElement))) {
+        actorChatInput.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (chat.mode !== 'unlocked') {
       renderChat();
       return;
@@ -596,7 +629,7 @@ const checkActorChatDelivery = async () => {
       chat.entries = [];
     }
     if (reply?.ok === true && typeof reply.content === 'string'
-        && (reply.operationId === undefined || reply.operationId === op.operationId)) {
+        && reply.operationId === op.operationId) {
       chat.deliveryUnconfirmed = false;
       chat.unconfirmedOp = null;
       chat.entries.push({ role: 'actor', text: reply.content });
@@ -673,7 +706,7 @@ document.addEventListener('focusin', (event) => {
   }
 });
 actorChatInput.addEventListener('input', () => {
-  if (chat.mode === 'unlocked' && !chat.pendingSend) chat.draft = actorChatInput.value;
+  if (chat.mode === 'unlocked' && !chat.pendingSend && !chat.deliveryUnconfirmed) chat.draft = actorChatInput.value;
 });
 actorChatInput.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
