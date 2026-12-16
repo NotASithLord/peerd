@@ -291,6 +291,56 @@ describe('R6 import gates', () => {
     expect(notices.some((n) => n.includes('Dropped 3'))).toBe(true);
     expect(notices.some((n) => n.includes('custom provider(s)'))).toBe(true);
     expect(notices.some((n) => /provider endpoint/i.test(n))).toBe(false);
+    const keptNotice = notices.find((n) => n.includes('Kept custom provider(s)'));
+    expect(keptNotice).toBeDefined();
+    expect(keptNotice).toContain('https://api.good.example/v1');
+    expect(keptNotice).toContain('http://localhost:11434');
+    expect(keptNotice).not.toContain('http://evil.example/steal');
+    const droppedNotice = notices.find((n) => n.includes('Dropped 3'));
+    expect(droppedNotice).toContain('http://evil.example/steal');
+    expect(droppedNotice).not.toContain('https://api.good.example/v1');
+    expect(notices.some((n) => n.includes('Only proceed if you recognize them'))).toBe(false);
+  });
+
+  test('inspectImport and applyImport keep accepted and skipped custom providers separate', async () => {
+    const payload = makePayload({
+      providerEndpoints: {
+        endpoints: [
+          { url: 'https://api.custom.example/v1' },
+          { url: 'http://evil.example/steal' },
+        ],
+      },
+    });
+    const inspected = inspectImport({ payload, channel: 'preview', knownSettingKeys: KNOWN_KEYS });
+    if (!inspected.ok || !inspected.summary) throw new Error('expected ok summary');
+    expect(inspected.summary.endpointUrls).toEqual(['https://api.custom.example/v1']);
+    expect((inspected.summary as any).skippedEndpointUrls).toEqual(['http://evil.example/steal']);
+    const requestNotice = inspected.summary.notices.find((n) => n.includes('send requests to'));
+    expect(requestNotice).toBeDefined();
+    expect(requestNotice).toContain('https://api.custom.example/v1');
+    expect(requestNotice).not.toContain('http://evil.example/steal');
+    const skipNotice = inspected.summary.notices.find((n) => n.includes('http://evil.example/steal'));
+    expect(skipNotice).toBeDefined();
+    expect(skipNotice).toContain('skip');
+    expect(skipNotice).not.toContain('send requests to');
+    expect(skipNotice).not.toContain('https://api.custom.example/v1');
+
+    const { calls, io } = stubIo();
+    const applied = await applyImport({ payload, channel: 'preview', knownSettingKeys: KNOWN_KEYS, io });
+    if (!applied.ok || !('notices' in applied)) throw new Error('expected applied notices');
+    expect(calls.setProviderEndpoints).toHaveLength(1);
+    expect(calls.setProviderEndpoints[0].endpoints.map((e: any) => e.url)).toEqual(['https://api.custom.example/v1']);
+    const afterNotices = applied.notices as string[];
+    expect(afterNotices.some((n) => n.includes('Only proceed if you recognize them'))).toBe(false);
+    expect(afterNotices.some((n) => n.includes('This import adds'))).toBe(false);
+    const keptNotice = afterNotices.find((n) => n.includes('Kept custom provider(s)'));
+    expect(keptNotice).toBeDefined();
+    expect(keptNotice).toContain('https://api.custom.example/v1');
+    expect(keptNotice).not.toContain('http://evil.example/steal');
+    const droppedNotice = afterNotices.find((n) => n.includes('Dropped 1'));
+    expect(droppedNotice).toBeDefined();
+    expect(droppedNotice).toContain('http://evil.example/steal');
+    expect(droppedNotice).not.toContain('https://api.custom.example/v1');
   });
 
   test('imported declarative hooks land disabled for explicit review', async () => {
@@ -442,7 +492,9 @@ describe('dweb identity section', () => {
     const inspected = inspectImport({ payload, channel: 'store', knownSettingKeys: KNOWN_KEYS });
     if (!inspected.ok || !inspected.summary) throw new Error('expected summary');
     const summaryNotices = inspected.summary.notices.join(' ');
-    expect(summaryNotices).toContain('Device-bound state');
+    expect(summaryNotices).toContain('Some data stays on the original device. This backup does not include it.');
+    expect(summaryNotices).not.toContain('Device-bound state');
+    expect(summaryNotices).not.toContain('recreates it');
     expect(summaryNotices).toContain('custom provider(s)');
     expect(summaryNotices).toContain('peer identity');
     expect(summaryNotices).toContain('will be skipped');

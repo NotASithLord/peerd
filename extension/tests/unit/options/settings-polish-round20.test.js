@@ -344,9 +344,11 @@ describe('Round 20 polish: B44-B51 and B53', () => {
       let overrideInspectSummary = null;
       /** @type {any} */
       let overrideImportReply = null;
+      /** @type {any[]} */
+      const savedProviderEndpoints = [];
       const transferIo = {
         applySettings: async () => {},
-        setProviderEndpoints: async () => {},
+        setProviderEndpoints: async (/** @type {any} */ value) => { savedProviderEndpoints.push(value); },
         setSecret: async () => {},
         importMemory: async (/** @type {any} */ p) => ({ written: p?.docs?.length ?? 0, skipped: 0 }),
         saveHook: async () => {},
@@ -446,11 +448,26 @@ describe('Round 20 polish: B44-B51 and B53', () => {
       await selectBackupPayload(customProviderBackup);
       expect(root.querySelector('#restore-summary') !== null).toBe(true);
       const customSummaryVisible = visibleTextOutsideDetails();
+      const customSummaryHints = [...root.querySelectorAll('#restore-summary > p.hint')]
+        .map((el) => el.textContent ?? '');
       expect(/provider endpoint/i.test(customSummaryVisible)).toBe(false);
       expect(customSummaryVisible).toContain('custom provider(s)');
       expect(customSummaryVisible).toContain('send requests to');
       expect(customSummaryVisible).toContain('https://api.custom.example/v1');
+      expect(customSummaryVisible).toContain('http://evil.example/steal');
       expect(customSummaryVisible).toContain('Only proceed if you recognize them');
+      expect(customSummaryVisible).toContain('Some data stays on the original device. This backup does not include it.');
+      expect(customSummaryVisible.includes('Device-bound state')).toBe(false);
+      expect(customSummaryVisible.includes('recreates it')).toBe(false);
+      const beforeRequestHint = customSummaryHints.find((t) => t.includes('send requests to'));
+      expect(beforeRequestHint !== undefined).toBe(true);
+      expect(beforeRequestHint?.includes('https://api.custom.example/v1')).toBe(true);
+      expect(beforeRequestHint?.includes('http://evil.example/steal')).toBe(false);
+      const beforeSkipHint = customSummaryHints.find((t) => t.includes('http://evil.example/steal'));
+      expect(beforeSkipHint !== undefined).toBe(true);
+      expect(beforeSkipHint?.includes('Will skip 1')).toBe(true);
+      expect(beforeSkipHint?.includes('send requests to')).toBe(false);
+      expect(beforeSkipHint?.includes('https://api.custom.example/v1')).toBe(false);
       expect(customSummaryVisible.includes('dpop-keys')).toBe(false);
       expect(customSummaryVisible.includes('opfs-workspaces')).toBe(false);
       expect(customSummaryVisible.includes('device-key')).toBe(false);
@@ -462,11 +479,30 @@ describe('Round 20 polish: B44-B51 and B53', () => {
       expect(customSummaryDetails.includes('opfs-workspaces')).toBe(true);
 
       await clickApplyImport('real custom provider import');
+      expect(savedProviderEndpoints.length).toBe(1);
+      expect(savedProviderEndpoints[0].endpoints.map((/** @type {any} */ e) => e.url))
+        .toEqual(['https://api.custom.example/v1']);
       const customAfterVisible = visibleTextOutsideDetails();
+      const customAfterHints = [...root.querySelectorAll('p.hint')]
+        .filter((el) => !el.closest('details'))
+        .map((el) => el.textContent ?? '');
       expect(/provider endpoint/i.test(customAfterVisible)).toBe(false);
       expect(customAfterVisible).toContain('custom provider(s)');
       expect(customAfterVisible).toContain('https://api.custom.example/v1');
       expect(customAfterVisible).toContain('http://evil.example/steal');
+      expect(customAfterVisible).toContain('Some data stays on the original device. This backup does not include it.');
+      expect(customAfterVisible.includes('Device-bound state')).toBe(false);
+      expect(customAfterVisible.includes('recreates it')).toBe(false);
+      expect(customAfterVisible.includes('Only proceed if you recognize them')).toBe(false);
+      expect(customAfterVisible.includes('This import adds')).toBe(false);
+      const afterKeptHint = customAfterHints.find((t) => t.includes('Kept custom provider(s)'));
+      expect(afterKeptHint !== undefined).toBe(true);
+      expect(afterKeptHint?.includes('https://api.custom.example/v1')).toBe(true);
+      expect(afterKeptHint?.includes('http://evil.example/steal')).toBe(false);
+      const afterDroppedHint = customAfterHints.find((t) => t.includes('Dropped 1'));
+      expect(afterDroppedHint !== undefined).toBe(true);
+      expect(afterDroppedHint?.includes('http://evil.example/steal')).toBe(true);
+      expect(afterDroppedHint?.includes('https://api.custom.example/v1')).toBe(false);
       expect(customAfterVisible.includes('dpop-keys')).toBe(false);
       expect(customAfterVisible.includes('opfs-workspaces')).toBe(false);
       expect(customAfterVisible.includes('device-key')).toBe(false);

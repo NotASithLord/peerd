@@ -354,6 +354,10 @@ export const buildExport = async ({
  * @property {string | null} identityDid
  * @property {number} memoryDocs
  * @property {number} hooks
+ * @property {string[]} [hookIds]
+ * @property {string[]} [unsupportedHookIds]
+ * @property {string[]} endpointUrls
+ * @property {string[]} skippedEndpointUrls
  * @property {string[]} skills
  * @property {boolean} dwebPresent
  * @property {boolean} dwebDropped
@@ -361,6 +365,60 @@ export const buildExport = async ({
  * @property {string[]} omittedDeviceBound device-bound surfaces not carried
  * @property {string[]} notices
  */
+
+/**
+ * Split custom provider entries into the ones applyImport keeps (HTTPS or
+ * local loopback HTTP) and the ones it skips.
+ * @param {unknown} rawEndpoints
+ */
+const partitionProviderEndpoints = (rawEndpoints) => {
+  /** @type {any[]} */
+  const accepted = [];
+  /** @type {string[]} */
+  const acceptedUrls = [];
+  /** @type {string[]} */
+  const skippedUrls = [];
+  for (const endpoint of (Array.isArray(rawEndpoints) ? rawEndpoints : [])) {
+    const raw = String(endpoint?.url ?? '');
+    const url = (() => { try { return new URL(raw); } catch { return null; } })();
+    const localLoopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url && (url.protocol === 'https:' || localLoopback)) {
+      accepted.push(endpoint);
+      if (raw) acceptedUrls.push(raw);
+    } else {
+      skippedUrls.push(raw || '(unparseable)');
+    }
+  }
+  return { accepted, acceptedUrls, skippedUrls };
+};
+
+/** @param {unknown} rawHost */
+const normalizeOllamaOrigin = (rawHost) => {
+  if (typeof rawHost !== 'string') return null;
+  try {
+    const configured = new URL(rawHost.trim());
+    if (configured.protocol === 'http:' || configured.protocol === 'https:') {
+      return configured.origin;
+    }
+  } catch { /* malformed settings are normalized or dropped before apply */ }
+  return null;
+};
+
+/** @param {string[]} urls */
+const formatPlannedProviderAddNotice = (urls) =>
+  `This import adds custom provider(s) that Peerd will send requests to: ${urls.join(', ')}. Only proceed if you recognize them.`;
+
+/** @param {string[]} urls */
+const formatPlannedProviderSkipNotice = (urls) =>
+  `Will skip ${urls.length} custom provider(s) that do not use HTTPS or a local address: ${urls.join(', ')}.`;
+
+/** @param {string[]} urls */
+const formatAppliedProviderKeptNotice = (urls) =>
+  `Kept custom provider(s) that Peerd will send requests to: ${urls.join(', ')}.`;
+
+/** @param {string[]} urls */
+const formatAppliedProviderDroppedNotice = (urls) =>
+  `Dropped ${urls.length} custom provider(s) that do not use HTTPS or a local address: ${urls.join(', ')}.`;
 
 /**
  * Pure pre-flight: what would an import do? The UI shows this BEFORE
@@ -444,18 +502,16 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
   // sections that can redirect authority — provider endpoints (egress
   // targets) and hooks (code that vetoes/permits tool calls) — are named
   // LOUDLY in the summary the user approves, not buried in counts.
+  const { acceptedUrls, skippedUrls } = partitionProviderEndpoints(payload.providerEndpoints?.endpoints);
   /** @type {string[]} */
-  const endpointUrls = (Array.isArray(payload.providerEndpoints?.endpoints) ? payload.providerEndpoints.endpoints : [])
-    .map((/** @type {any} */ e) => String(e?.url ?? '')).filter(Boolean);
-  if (typeof settings.ollamaHost === 'string') {
-    try {
-      const configured = new URL(settings.ollamaHost.trim());
-      if ((configured.protocol === 'http:' || configured.protocol === 'https:')
-          && !endpointUrls.includes(configured.origin)) endpointUrls.push(configured.origin);
-    } catch { /* malformed settings are normalized or dropped before apply */ }
-  }
+  const endpointUrls = [...acceptedUrls];
+  const ollamaOrigin = known.has('ollamaHost') ? normalizeOllamaOrigin(settings.ollamaHost) : null;
+  if (ollamaOrigin && !endpointUrls.includes(ollamaOrigin)) endpointUrls.push(ollamaOrigin);
   if (endpointUrls.length > 0) {
-    notices.push(`This import adds custom provider(s) that Peerd will send requests to: ${endpointUrls.join(', ')}. Only proceed if you recognize them.`);
+    notices.push(formatPlannedProviderAddNotice(endpointUrls));
+  }
+  if (skippedUrls.length > 0) {
+    notices.push(formatPlannedProviderSkipNotice(skippedUrls));
   }
   /** @type {string[]} */
   const hookIds = (Array.isArray(payload.hooks) ? payload.hooks : [])
@@ -477,7 +533,7 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
     ? durability.omittedDeviceBound.map((/** @type {unknown} */ s) => String(s))
     : [];
   if (omittedDeviceBound.length > 0) {
-    notices.push('Device-bound state cannot travel and was not exported. Peerd recreates it locally.');
+    notices.push('Some data stays on the original device. This backup does not include it.');
   }
   return {
     ok: true,
@@ -496,6 +552,7 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
       hookIds,
       unsupportedHookIds,
       endpointUrls,
+      skippedEndpointUrls: skippedUrls,
       skills: skills.map((s) => s?.name ?? s?.id ?? 'unknown'),
       dwebPresent,
       dwebDropped: channel === 'store' && dwebPresent,
@@ -544,9 +601,14 @@ export const applyImport = async ({
   const inspected = inspectImport({ payload, channel, knownSettingKeys });
   if (!inspected.ok) return inspected;
   // why: the `!ok` early-return guarantees the ok:true branch, whose
-  // `summary` is always present — TS doesn't propagate that through the
+  // `summary` is always present - TS doesn't propagate that through the
   // inferred union, so assert the shape the runtime guarantees here.
   const summary = /** @type {ImportSummary} */ (inspected.summary);
+  const plannedProviderNotices = new Set([
+    ...(summary.endpointUrls.length > 0 ? [formatPlannedProviderAddNotice(summary.endpointUrls)] : []),
+    ...(summary.skippedEndpointUrls.length > 0 ? [formatPlannedProviderSkipNotice(summary.skippedEndpointUrls)] : []),
+  ]);
+  summary.notices = summary.notices.filter((notice) => !plannedProviderNotices.has(notice));
   const imported = {
     settings: 0, secrets: 0, providerEndpoints: 0,
     memoryWritten: 0, hooks: 0, dwebIdentity: 0,
@@ -691,6 +753,8 @@ export const applyImport = async ({
     for (const [k, v] of Object.entries(payload.settings ?? {})) {
       if (known.has(k)) patch[k] = v;
     }
+    /** @type {string[]} */
+    const keptProviderUrls = [];
     if (Object.keys(patch).length > 0) {
       const applied = await io.applySettings(patch);
       const appliedResult = applied && typeof applied === 'object' ? applied : null;
@@ -699,29 +763,35 @@ export const applyImport = async ({
         ? /** @type {number} */ (appliedCount)
         : Object.keys(patch).length;
       if (Array.isArray(appliedResult?.notices)) summary.notices.push(...appliedResult.notices);
+      const appliedOllamaOrigin = normalizeOllamaOrigin(patch.ollamaHost);
+      if (appliedOllamaOrigin && !keptProviderUrls.includes(appliedOllamaOrigin)) {
+        keptProviderUrls.push(appliedOllamaOrigin);
+      }
     }
 
+    /** @type {string[]} */
+    let droppedProviderUrls = [];
     if (payload.providerEndpoints?.endpoints) {
       // R6: an imported endpoint becomes an egress target the agent sends
       // API traffic (and headers) to. Only https (or local-loopback http for
       // Ollama-style daemons) parses through; anything else is dropped and
       // named. This blocks scheme smuggling; the https hosts themselves were
       // shown to the user in the inspect summary they approved.
-      const accepted = [];
-      const dropped = [];
-      for (const endpoint of payload.providerEndpoints.endpoints) {
-        const url = (() => { try { return new URL(String(endpoint?.url ?? '')); } catch { return null; } })();
-        const localLoopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-        if (url && (url.protocol === 'https:' || localLoopback)) accepted.push(endpoint);
-        else dropped.push(String(endpoint?.url ?? '(unparseable)'));
-      }
+      const { accepted, acceptedUrls, skippedUrls } = partitionProviderEndpoints(payload.providerEndpoints.endpoints);
+      droppedProviderUrls = skippedUrls;
       if (accepted.length > 0) {
         await io.setProviderEndpoints({ ...payload.providerEndpoints, endpoints: accepted });
         imported.providerEndpoints = accepted.length;
+        for (const url of acceptedUrls) {
+          if (!keptProviderUrls.includes(url)) keptProviderUrls.push(url);
+        }
       }
-      if (dropped.length > 0) {
-        summary.notices.push(`Dropped ${dropped.length} custom provider(s) that do not use HTTPS or a local address: ${dropped.join(', ')}.`);
-      }
+    }
+    if (keptProviderUrls.length > 0) {
+      summary.notices.push(formatAppliedProviderKeptNotice(keptProviderUrls));
+    }
+    if (droppedProviderUrls.length > 0) {
+      summary.notices.push(formatAppliedProviderDroppedNotice(droppedProviderUrls));
     }
 
     if (payload.secrets != null) {
