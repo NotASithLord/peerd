@@ -333,33 +333,245 @@ describe('App-native actor chat route', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(Object.keys(store.get('appActorChatPending.v1') ?? {})).toEqual([]);
 
-    // Bounded storage: TTL expiration and maxPending cap prevent unbounded growth.
+    // Bounded storage: cap refuses new sends rather than evicting unresolved records; TTL expires them.
     const worker2 = makeScopedHandler({
       messageActor: async () => { throw new Error('post-dispatch drop'); },
     });
+    const capResults: any[] = [];
     for (let i = 1; i <= 5; i += 1) {
       const appId = `app-cap-${i}`;
       const tabId = 100 + i;
       liveTabs.set(appId, { tabId, ownerRoot: 'owner-1' });
       const sender = { tab: { id: tabId, url: `chrome-extension://peerd/engine-tabs/app-tab/index.html#${appId}?owner=owner-1` } };
-      await worker2({
+      capResults.push(await worker2({
         type: 'app/actor-chat', appId, message: `msg-${i}`, operationId: `op-cap-${i}`,
-      }, sender);
+      }, sender));
       clock += 1000;
     }
+    expect(capResults[3]).toMatchObject({ ok: false, outcomeKnown: true, error: 'app_actor_chat_pending_limit' });
+    expect(capResults[4]).toMatchObject({ ok: false, outcomeKnown: true, error: 'app_actor_chat_pending_limit' });
     const capped = store.get('appActorChatPending.v1') ?? {};
-    expect(Object.keys(capped).length).toBeLessThanOrEqual(3);
+    expect(Object.keys(capped).length).toBe(3);
+
+    // First unresolved record must NOT have been evicted.
+    const firstCapSender = { tab: { id: 101, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-cap-1?owner=owner-1' } };
+    expect(await worker2({
+      type: 'app/actor-chat', appId: 'app-cap-1', checkOnly: true, recoverPending: true,
+    }, firstCapSender)).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', operationId: 'op-cap-1' });
 
     // Advancing clock past receiptTtlMs expires remaining pending records and receipts.
     clock += 61_000;
-    const latestSender = { tab: { id: 105, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-cap-5?owner=owner-1' } };
+    const latestSender = { tab: { id: 103, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-cap-3?owner=owner-1' } };
     const afterTtl = await worker2({
-      type: 'app/actor-chat', appId: 'app-cap-5', checkOnly: true, recoverPending: true,
+      type: 'app/actor-chat', appId: 'app-cap-3', checkOnly: true, recoverPending: true,
     }, latestSender);
     expect(afterTtl).toEqual({ ok: true, status: 'idle', operationId: null });
     const checkExpiredReceipt = await worker2({
-      type: 'app/actor-chat', appId: 'app-cap-5', checkOnly: true, operationId: 'op-cap-5',
+      type: 'app/actor-chat', appId: 'app-cap-3', checkOnly: true, operationId: 'op-cap-3',
     }, latestSender);
     expect(checkExpiredReceipt).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
+  });
+
+  test('B27 review: storage read/write failures block dispatch and never report idle', async () => {
+    const store = new Map<string, any>();
+    let failGetOnce = false;
+    let failSet = false;
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        if (failGetOnce && key === 'appActorChatPending.v1') {
+          failGetOnce = false;
+          throw new Error('storage read failed');
+        }
+        const value = store.get(key);
+        return value === undefined ? undefined : structuredClone(value);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (failSet) throw new Error('storage write failed');
+        store.set(key, structuredClone(value));
+      },
+    };
+
+    let actorCalls = 0;
+    const makeWorker = (over: Record<string, unknown> = {}) => makeHarness({
+      sessionCache,
+      messageActor: async () => { actorCalls += 1; throw new Error('post-dispatch drop'); },
+      ...over,
+    });
+
+    // Failed write before dispatch must NOT call messageActor and must return unknown storage failure.
+    failSet = true;
+    const w0 = makeWorker();
+    const blockedWrite = await w0.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-write-fail',
+    }, w0.sender);
+    expect(actorCalls).toBe(0);
+    expect(blockedWrite).toMatchObject({ ok: false, outcomeKnown: false, error: 'app_actor_chat_storage_unavailable' });
+    expect(store.get('appActorChatPending.v1')).toBeUndefined();
+
+    // Once storage works, send records pending ID; after restart a failed read must NOT return idle.
+    failSet = false;
+    const unknownSend = await w0.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-read-fail',
+    }, w0.sender);
+    expect(actorCalls).toBe(1);
+    expect(unknownSend).toMatchObject({ ok: false, outcomeKnown: false });
+
+    const restarted = makeWorker();
+    failGetOnce = true;
+    const failedRecover = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, restarted.sender);
+    expect(failedRecover).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', error: 'app_actor_chat_storage_unavailable' });
+
+    // Retrying recovery once reads succeed returns the saved op ID.
+    const retriedRecover = await restarted.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, restarted.sender);
+    expect(retriedRecover).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', operationId: 'op-read-fail' });
+
+    // Failed write AFTER dispatch (persisting the settled receipt) is retried on the next call and survives restart.
+    let resolveLate!: (v: any) => void;
+    const wLate = makeWorker({
+      timeoutMs: 15,
+      messageActor: () => new Promise((resolve) => { resolveLate = resolve; }),
+    });
+    const lateTimeout = await wLate.handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Late retry persist', operationId: 'op-late-retry',
+    }, wLate.sender);
+    expect(lateTimeout).toMatchObject({ ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' });
+    failSet = true;
+    resolveLate({ ok: true, content: 'Persisted on retry' });
+    await new Promise((r) => setTimeout(r, 15));
+    // Storage write failed while settling; next call retries the write once storage recovers.
+    failSet = false;
+    const checked = await wLate.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-late-retry',
+    }, wLate.sender);
+    expect(checked).toMatchObject({ ok: true, status: 'replied', operationId: 'op-late-retry', content: 'Persisted on retry' });
+    const afterRestart = makeWorker();
+    expect(await afterRestart.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-late-retry',
+    }, afterRestart.sender)).toMatchObject({ ok: true, status: 'replied', operationId: 'op-late-retry', content: 'Persisted on retry' });
+  });
+
+  test('B27 review: caps never evict unresolved IDs or unclaimed receipts and evict only claimed receipts by age', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    // 1) 65 unresolved sends in separate tabs: 65th is refused without calling messageActor, 1st stays unknown.
+    {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let clock = 1_000_000;
+      const liveTabs = new Map<string, { tabId: number; ownerRoot: string }>();
+      let actorCalls = 0;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => liveTabs.get(id)?.tabId ?? null,
+          getOwnedTabId: (id: string, root: string) => (liveTabs.get(id)?.ownerRoot === root ? liveTabs.get(id)!.tabId : null),
+        },
+        ensureAppActorBinding: async (appId: string, owner: string) => `actor:${appId}:${owner}`,
+        sessions: { get: async (actorId: string) => ({ parentSessionId: actorId.split(':')[2] }) },
+        sessionCache,
+        messageActor: async () => { actorCalls += 1; throw new Error('post-dispatch unknown'); },
+        now: () => clock,
+      } as any);
+
+      for (let i = 1; i <= 65; i += 1) {
+        const appId = `tab-app-${i}`;
+        const tabId = 200 + i;
+        liveTabs.set(appId, { tabId, ownerRoot: 'owner-1' });
+        const sender = { tab: { id: tabId, url: `chrome-extension://peerd/engine-tabs/app-tab/index.html#${appId}?owner=owner-1` } };
+        const res = await handler({
+          type: 'app/actor-chat', appId, message: `msg-${i}`, operationId: `op-unresolved-${i}`,
+        }, sender);
+        if (i <= 64) {
+          expect(res).toMatchObject({ ok: false, outcomeKnown: false });
+        } else {
+          expect(res).toMatchObject({ ok: false, outcomeKnown: true, error: 'app_actor_chat_pending_limit' });
+        }
+        clock += 1000;
+      }
+      expect(actorCalls).toBe(64);
+      const firstSender = { tab: { id: 201, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#tab-app-1?owner=owner-1' } };
+      expect(await handler({
+        type: 'app/actor-chat', appId: 'tab-app-1', checkOnly: true, recoverPending: true,
+      }, firstSender)).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', operationId: 'op-unresolved-1' });
+    }
+
+    // 2) 1 unclaimed success + 64 later claimed successes: claimed receipts evict by age, 1st unclaimed receipt stays available.
+    {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let clock = 2_000_000;
+      const liveTabs = new Map<string, { tabId: number; ownerRoot: string }>();
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => liveTabs.get(id)?.tabId ?? null,
+          getOwnedTabId: (id: string, root: string) => (liveTabs.get(id)?.ownerRoot === root ? liveTabs.get(id)!.tabId : null),
+        },
+        ensureAppActorBinding: async (appId: string, owner: string) => `actor:${appId}:${owner}`,
+        sessions: { get: async (actorId: string) => ({ parentSessionId: actorId.split(':')[2] }) },
+        sessionCache,
+        messageActor: async (req: any) => ({ ok: true, content: `reply:${req.message}` }),
+        now: () => clock,
+      } as any);
+
+      liveTabs.set('app-first', { tabId: 301, ownerRoot: 'owner-1' });
+      const firstSender = { tab: { id: 301, url: 'chrome-extension://peerd/engine-tabs/app-tab/index.html#app-first?owner=owner-1' } };
+      expect(await handler({
+        type: 'app/actor-chat', appId: 'app-first', message: 'first', operationId: 'op-unclaimed-first',
+      }, firstSender)).toMatchObject({ ok: true, content: 'reply:first' });
+      clock += 1000;
+
+      for (let i = 1; i <= 64; i += 1) {
+        const appId = `app-claimed-${i}`;
+        const tabId = 400 + i;
+        liveTabs.set(appId, { tabId, ownerRoot: 'owner-1' });
+        const sender = { tab: { id: tabId, url: `chrome-extension://peerd/engine-tabs/app-tab/index.html#${appId}?owner=owner-1` } };
+        const opId = `op-claimed-${i}`;
+        expect(await handler({
+          type: 'app/actor-chat', appId, message: `m-${i}`, operationId: opId,
+        }, sender)).toMatchObject({ ok: true, content: `reply:m-${i}` });
+        expect(await handler({
+          type: 'app/actor-chat', appId, checkOnly: true, ackPending: true, operationId: opId,
+        }, sender)).toMatchObject({ ok: true, status: 'acknowledged', operationId: opId });
+        clock += 1000;
+      }
+
+      // First unclaimed receipt must STILL be found by Check status and by recoverPending!
+      expect(await handler({
+        type: 'app/actor-chat', appId: 'app-first', checkOnly: true, recoverPending: true,
+      }, firstSender)).toMatchObject({ ok: false, outcomeKnown: false, status: 'pending', operationId: 'op-unclaimed-first' });
+      expect(await handler({
+        type: 'app/actor-chat', appId: 'app-first', checkOnly: true, operationId: 'op-unclaimed-first',
+      }, firstSender)).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', operationId: 'op-unclaimed-first', content: 'reply:first' });
+    }
   });
 });

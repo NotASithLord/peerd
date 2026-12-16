@@ -232,15 +232,37 @@ const chat = {
 const isKnownEpoch = (value) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+/** @param {string} operationId */
+const acknowledgePendingOperation = async (operationId) => {
+  if (!operationId) return;
+  try {
+    await uiRuntime.send({
+      type: 'app/actor-chat',
+      appId,
+      checkOnly: true,
+      ackPending: true,
+      operationId,
+    });
+  } catch { /* next reload safely recovers any unacknowledged receipt */ }
+};
+
 /** @param {PendingChatSend} item */
 const applyStaleSettledSend = (item) => {
   const settled = item.settled;
-  if (!settled) return;
-  const failure = /** @type {{outcomeKnown?:boolean}} */ (settled.value);
+  if (!settled) return null;
+  const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (settled.value);
+  if (failure?.error === 'app_actor_chat_storage_unavailable') {
+    chat.pendingRecovered = false;
+    chat.mode = 'failed';
+    return null;
+  }
   if (failure?.outcomeKnown === false) {
     chat.deliveryUnconfirmed = true;
     chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
+    return null;
   }
+  if (settled.kind === 'reply') return acknowledgePendingOperation(item.operationId);
+  return null;
 };
 
 const discardTranscript = () => {
@@ -281,6 +303,8 @@ const hideChatForSuspension = () => {
   chat.focusOnSettle = false;
   chat.focusOrigin = null;
   chat.checkSeq += 1;
+  chat.deliveryCheckSeq += 1;
+  chat.checkingDelivery = false;
   chat.mode = 'checking';
   renderChat();
 };
@@ -353,13 +377,18 @@ const focusChatControl = (extraFocus = false) => {
 /** @param {PendingChatSend} item */
 const applySettledSend = (item) => {
   const settled = item.settled;
-  if (!settled) return;
+  if (!settled) return null;
   const cause = settled.value;
   if (settled.kind === 'reply' && cause?.ok === true && typeof cause.content === 'string') {
     chat.entries.push({ role: 'actor', text: cause.content });
-    return;
+    return acknowledgePendingOperation(item.operationId);
   }
   const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (cause);
+  if (failure?.error === 'app_actor_chat_storage_unavailable') {
+    chat.pendingRecovered = false;
+    chat.mode = 'failed';
+    return null;
+  }
   if (failure?.outcomeKnown === false) {
     chat.deliveryUnconfirmed = true;
     chat.unconfirmedOp = { operationId: item.operationId, prompt: item.prompt };
@@ -373,9 +402,15 @@ const applySettledSend = (item) => {
     role: 'status',
     text: chat.deliveryUnconfirmed
       ? `Peerd could not confirm whether ${appLabel} received that message. Check status before sending another.`
-      : fixed ? mapped.replace(/\p{Dash_Punctuation}/gu, '-') : cause instanceof Error
-        ? 'The chat connection was interrupted. Try again.' : 'No reply came back. Try again.',
+      : failure?.error === 'app_actor_chat_pending_limit'
+        ? 'Too many app messages are waiting for confirmation. Check status in an open app tab before sending another.'
+        : fixed ? mapped.replace(/\p{Dash_Punctuation}/gu, '-') : cause instanceof Error
+          ? 'The chat connection was interrupted. Try again.' : 'No reply came back. Try again.',
   });
+  if (settled.kind === 'reply' && !chat.deliveryUnconfirmed) {
+    return acknowledgePendingOperation(item.operationId);
+  }
+  return null;
 };
 
 /** @param {{ focus?: boolean }} [options] @returns {Promise<{ ok: boolean, mode: ChatVaultMode, vault: any }>} */
@@ -494,15 +529,16 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
     vaultPromptState = null;
     closeVaultPrompt(!finishedAgentPrompt || !actorChatDrawer.hidden);
   }
+  let ackTask = null;
   if (chat.pendingSend?.settled) {
     const ready = chat.pendingSend;
     chat.pendingSend = null;
-    if (ready.stale) applyStaleSettledSend(ready);
-    else applySettledSend(ready);
+    ackTask = ready.stale ? applyStaleSettledSend(ready) : applySettledSend(ready);
   }
   renderChat();
   focusChatControl(finishedAgentPrompt);
-  return { ok: true, mode: 'unlocked', vault: v };
+  if (ackTask) await ackTask;
+  return { ok: chat.mode === 'unlocked', mode: chat.mode, vault: v };
 };
 
 /** @param {{ promptScope?: 'agent' | 'share' | 'join' }} [options] */
@@ -620,34 +656,35 @@ const sendActorChatMessage = async () => {
     mySend.settled = { kind, value };
     if (mySend.stale) {
       chat.pendingSend = null;
-      applyStaleSettledSend(mySend);
+      const ackTask = applyStaleSettledSend(mySend);
       renderChat();
       if (!actorChatInput.disabled && !actorChatDrawer.hidden
           && (isBodyFocus() || isChatElement(document.activeElement))) {
         actorChatInput.focus({ preventScroll: true });
       }
-      return;
+      return ackTask;
     }
     if (chat.mode !== 'unlocked') {
       renderChat();
-      return;
+      return null;
     }
     chat.pendingSend = null;
-    applySettledSend(mySend);
+    const ackTask = applySettledSend(mySend);
     renderChat();
     if (!actorChatInput.disabled && !actorChatDrawer.hidden
         && (isBodyFocus() || isChatElement(document.activeElement))) {
       actorChatInput.focus({ preventScroll: true });
     }
+    return ackTask;
   };
 
   try {
     const reply = /** @type {any} */ (await uiRuntime.send({
       type: 'app/actor-chat', appId, message: prompt, operationId,
     }));
-    settle('reply', reply);
+    await settle('reply', reply);
   } catch (cause) {
-    settle('error', cause);
+    await settle('error', cause);
   }
 };
 
@@ -658,6 +695,7 @@ const checkActorChatDelivery = async () => {
   const myDeliveryCheckSeq = ++chat.deliveryCheckSeq;
   chat.checkingDelivery = true;
   renderChat();
+  /** @type {string | null} */ let ackOpId = null;
   try {
     const reply = /** @type {any} */ (await uiRuntime.send({
       type: 'app/actor-chat',
@@ -676,6 +714,7 @@ const checkActorChatDelivery = async () => {
       chat.deliveryUnconfirmed = false;
       chat.unconfirmedOp = null;
       chat.entries.push({ role: 'actor', text: reply.content });
+      ackOpId = op.operationId;
     } else if (reply?.status === 'failed'
         && reply?.outcomeKnown === true
         && reply?.operationId === op.operationId) {
@@ -693,6 +732,7 @@ const checkActorChatDelivery = async () => {
             ? 'The earlier message did not go through. Your draft was restored.'
             : 'The earlier message did not go through. You can send a new message.',
       });
+      ackOpId = op.operationId;
     } else if (reply?.status === 'pending') {
       chat.entries.push({
         role: 'status',
@@ -703,7 +743,8 @@ const checkActorChatDelivery = async () => {
         role: 'status',
         text: 'Could not check message status while the vault is locked. Unlock and check status again.',
       });
-    } else if (reply?.phase === 'startup' || (reply?.ok === false && reply?.status !== 'unknown')) {
+    } else if (reply?.phase === 'startup' || reply?.error === 'app_actor_chat_storage_unavailable'
+        || (reply?.ok === false && reply?.status !== 'unknown')) {
       chat.entries.push({
         role: 'status',
         text: 'Could not check message status right now. Try checking status again in a moment.',
@@ -732,6 +773,7 @@ const checkActorChatDelivery = async () => {
       renderChat();
     }
   }
+  if (ackOpId) await acknowledgePendingOperation(ackOpId);
 };
 
 renderChat();

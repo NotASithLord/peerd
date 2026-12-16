@@ -266,6 +266,10 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
               if (opts.forwardRecoverToChat) return chatResponder(msg);
               return Promise.resolve({ ok: true, status: 'idle', operationId: null });
             }
+            if (msg.ackPending === true) {
+              if (opts.forwardRecoverToChat) return chatResponder(msg);
+              return Promise.resolve({ ok: true, status: 'acknowledged', operationId: msg.operationId });
+            }
             chatSendCalls += 1;
             return chatResponder(msg);
           }
@@ -2289,6 +2293,345 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       expect(dFail.input.disabled).toBe(true);
       expect(dFail.sendBtn.disabled).toBe(true);
       expect(dFail.checkBox.hidden).toBe(false);
+    }
+  });
+
+  test('B27 review: late success after UI timeout (before or after pagehide), stale Check status replies, storage failures, and cap refusals never lose an unresolved send', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    // 1. Late success after UI timeout (skipping Check status), both before pagehide and between pagehide and recovery.
+    for (const timing of ['before-pagehide', 'between-pagehide-and-recovery'] as const) {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let messageActorCalls = 0;
+      let resolveTurn!: (value: any) => void;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        sessionCache,
+        messageActor: () => {
+          messageActorCalls += 1;
+          return new Promise((resolve) => { resolveTurn = resolve; });
+        },
+      });
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const uiClient = makeUiRuntimeClient({
+        browser: { runtime: { sendMessage: (msg: any) => handler(msg, sender1) } },
+        effectTimeoutMs: 40,
+      });
+      const mount = () => makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => uiClient.send(msg),
+      });
+
+      const d1 = await mount();
+      await d1.api.checkChatVaultStatus();
+      d1.input.value = 'Transfer once';
+      await d1.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+      expect(d1.input.disabled).toBe(true);
+      expect(d1.checkDeliveryBtn.hidden).toBe(false);
+
+      if (timing === 'before-pagehide') {
+        resolveTurn({ ok: true, content: `Settled ${timing}` });
+        await d1.flush();
+        await new Promise((r) => setTimeout(r, 15));
+        d1.win.dispatch('pagehide');
+      } else {
+        d1.win.dispatch('pagehide');
+        resolveTurn({ ok: true, content: `Settled ${timing}` });
+        await d1.flush();
+        await new Promise((r) => setTimeout(r, 15));
+      }
+
+      const d2 = await mount();
+      await d2.api.checkChatVaultStatus();
+      expect(d2.input.disabled).toBe(true);
+      expect(d2.sendBtn.disabled).toBe(true);
+      expect(d2.checkDeliveryBtn.hidden).toBe(false);
+      expect(d2.lines).toEqual([]);
+
+      d2.input.value = 'Transfer once';
+      await d2.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      await d2.api.checkActorChatDelivery();
+      expect(d2.input.disabled).toBe(false);
+      expect(d2.sendBtn.disabled).toBe(false);
+      expect(d2.checkDeliveryBtn.hidden).toBe(true);
+      expect(d2.lines.at(-1)?.textContent).toBe(`Settled ${timing}`);
+      expect(messageActorCalls).toBe(1);
+
+      // Only after the drawer accepted the receipt does a subsequent reload start idle.
+      const d3 = await mount();
+      await d3.api.checkChatVaultStatus();
+      expect(d3.input.disabled).toBe(false);
+      expect(d3.sendBtn.disabled).toBe(false);
+      expect(d3.checkDeliveryBtn.hidden).toBe(true);
+    }
+
+    // 2. Stale Check status reply ignored by drawer (vault lock or pagehide) leaves the stored ID intact for reload.
+    for (const interrupt of ['lock', 'pagehide'] as const) {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let locked = false;
+      let lockEpoch = 1;
+      let messageActorCalls = 0;
+      let resolveTurn!: (value: any) => void;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => locked,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        sessionCache,
+        messageActor: () => {
+          messageActorCalls += 1;
+          return new Promise((resolve) => { resolveTurn = resolve; });
+        },
+        timeoutMs: 20,
+      });
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      let holdNextCheck = false;
+      let releaseHeldCheck!: () => void;
+      let checkStarted!: () => void;
+      const checkStartedPromise = new Promise<void>((resolve) => { checkStarted = resolve; });
+      const heldCheckGate = new Promise<void>((resolve) => { releaseHeldCheck = resolve; });
+      const mount = () => makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked, lockEpoch } }),
+        chatResponder: async (msg: any) => {
+          const reply = await handler(msg, sender1);
+          if (holdNextCheck && msg.checkOnly && !msg.recoverPending && !msg.ackPending) {
+            holdNextCheck = false;
+            checkStarted();
+            await heldCheckGate;
+          }
+          return reply;
+        },
+      });
+
+      const d1 = await mount();
+      await d1.api.checkChatVaultStatus();
+      d1.input.value = 'Transfer once';
+      await d1.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+      resolveTurn({ ok: true, content: `Final after ${interrupt}` });
+      await d1.flush();
+
+      holdNextCheck = true;
+      const checkTask = d1.api.checkActorChatDelivery();
+      await checkStartedPromise;
+
+      if (interrupt === 'lock') {
+        locked = true;
+        lockEpoch = 2;
+        d1.api.onMessage({ type: 'vault/state' }, {});
+        await d1.flush();
+        releaseHeldCheck();
+        await checkTask;
+        locked = false;
+        d1.api.onMessage({ type: 'vault/state' }, {});
+        await d1.flush();
+        expect(d1.input.disabled).toBe(true);
+        expect(d1.sendBtn.disabled).toBe(true);
+        expect(d1.checkDeliveryBtn.hidden).toBe(false);
+        d1.win.dispatch('pagehide');
+      } else {
+        d1.win.dispatch('pagehide');
+        releaseHeldCheck();
+        await checkTask;
+      }
+
+      // Reload MUST still recover the unaccepted receipt and keep Send blocked.
+      const d2 = await mount();
+      await d2.api.checkChatVaultStatus();
+      expect(d2.input.disabled).toBe(true);
+      expect(d2.sendBtn.disabled).toBe(true);
+      expect(d2.checkDeliveryBtn.hidden).toBe(false);
+      d2.input.value = 'Transfer once';
+      await d2.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      await d2.api.checkActorChatDelivery();
+      expect(d2.input.disabled).toBe(false);
+      expect(d2.checkDeliveryBtn.hidden).toBe(true);
+      expect(d2.lines.at(-1)?.textContent).toBe(`Final after ${interrupt}`);
+      expect(messageActorCalls).toBe(1);
+
+      const d3 = await mount();
+      await d3.api.checkChatVaultStatus();
+      expect(d3.input.disabled).toBe(false);
+      expect(d3.checkDeliveryBtn.hidden).toBe(true);
+    }
+
+    // 3. Storage read failure during recovery and storage write failure on send block Send and keep retrying.
+    {
+      const store = new Map<string, any>();
+      let failPendingRead = false;
+      let failWrite = false;
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          if (failPendingRead && key === 'appActorChatPending.v1') throw new Error('read failed');
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => {
+          if (failWrite) throw new Error('write failed');
+          store.set(key, structuredClone(value));
+        },
+      };
+      let actorCalls = 0;
+      const makeHandler = () => makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        sessionCache,
+        messageActor: async () => { actorCalls += 1; throw new Error('post-dispatch unknown'); },
+      });
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      let activeHandler = makeHandler();
+      const mount = () => makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => activeHandler(msg, sender1),
+      });
+
+      // Write failure on send: blocks Send, never calls messageActor, keeps retrying via checkChatVaultStatus.
+      const dWrite = await mount();
+      await dWrite.api.checkChatVaultStatus();
+      failWrite = true;
+      dWrite.input.value = 'Blocked by storage write failure';
+      await dWrite.api.sendActorChatMessage();
+      expect(actorCalls).toBe(0);
+      expect(dWrite.input.disabled).toBe(true);
+      expect(dWrite.sendBtn.disabled).toBe(true);
+      expect(dWrite.checkBox.hidden).toBe(false);
+
+      // Once storage recovers, retrying unblocks Send and allows the real send.
+      failWrite = false;
+      await dWrite.api.checkChatVaultStatus();
+      expect(dWrite.input.disabled).toBe(false);
+      dWrite.input.value = 'Transfer once';
+      await dWrite.api.sendActorChatMessage();
+      expect(actorCalls).toBe(1);
+
+      // Restart handler and fail recovery read: Send stays blocked and keeps retrying until read succeeds.
+      activeHandler = makeHandler();
+      failPendingRead = true;
+      const dRead = await mount();
+      await dRead.api.checkChatVaultStatus();
+      expect(dRead.input.disabled).toBe(true);
+      expect(dRead.sendBtn.disabled).toBe(true);
+      expect(dRead.checkBox.hidden).toBe(false);
+      dRead.input.value = 'Transfer once';
+      await dRead.api.sendActorChatMessage();
+      expect(actorCalls).toBe(1);
+
+      failPendingRead = false;
+      await dRead.api.checkChatVaultStatus();
+      expect(dRead.input.disabled).toBe(true);
+      expect(dRead.sendBtn.disabled).toBe(true);
+      expect(dRead.checkDeliveryBtn.hidden).toBe(false);
+      expect(actorCalls).toBe(1);
+    }
+
+    // 4. Cap refusal shows a plain message and restores the draft without dispatching.
+    {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      const liveTabs = new Map<string, { tabId: number; ownerRoot: string }>([
+        ['app-1', { tabId: 41, ownerRoot: 'owner-1' }],
+        ['app-2', { tabId: 42, ownerRoot: 'owner-1' }],
+      ]);
+      let actorCalls = 0;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => liveTabs.get(id)?.tabId ?? null,
+          getOwnedTabId: (id: string, root: string) => liveTabs.get(id)?.ownerRoot === root ? liveTabs.get(id)!.tabId : null,
+        },
+        ensureAppActorBinding: async (id: string, owner: string) => `actor:${id}:${owner}`,
+        sessions: { get: async (actorId: string) => ({ parentSessionId: actorId.split(':')[2] }) },
+        sessionCache,
+        messageActor: async () => { actorCalls += 1; throw new Error('post-dispatch unknown'); },
+        maxPending: 1,
+        maxReceipts: 1,
+      });
+      const sender1 = { tab: { id: 41, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const sender2 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-2?owner=owner-1' } };
+      await handler({ type: 'app/actor-chat', appId: 'app-1', message: 'First', operationId: 'op-cap-ui-1' }, sender1);
+      expect(actorCalls).toBe(1);
+
+      const dCap = await makeAppTabHarness({
+        appId: 'app-2',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => handler(msg, sender2),
+      });
+      await dCap.api.checkChatVaultStatus();
+      dCap.input.value = 'Blocked by cap';
+      await dCap.api.sendActorChatMessage();
+      expect(actorCalls).toBe(1);
+      expect(dCap.input.disabled).toBe(false);
+      expect(dCap.input.value).toBe('Blocked by cap');
+      const statusText = dCap.lines.at(-1)?.textContent ?? '';
+      expect(statusText).toContain('waiting for confirmation');
+      expect(statusText).not.toMatch(/actor|operationId|pending_limit/i);
     }
   });
 
