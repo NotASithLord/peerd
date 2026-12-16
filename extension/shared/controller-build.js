@@ -1,3 +1,3 @@
 // @ts-check
 // Cold identity leaf. Protocol and structured-clone validation stay demand-owned.
-export const CONTROLLER_BUILD_DIGEST = 'a90958e3283d4efe524020dbd861cbec4e77cc36a7716a50572e638723085d00';
+export const CONTROLLER_BUILD_DIGEST = '6a17ecd98d4f610284cc27997268842610e59998325af30bb70fb3dca8529bea';

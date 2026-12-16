@@ -144,6 +144,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     });
     const lockedBox = makeBox(true, () => { dropFocusIfNeeded(unlockBtn); });
     const checkBox = makeBox(true, () => { dropFocusIfNeeded(retryBtn); });
+    const checkMsg = { textContent: 'Could not check whether your agent is unlocked.' };
     const input = makeFocusable({ value: '' }, {
       hasDisabled: true, initialDisabled: false, isHidden: () => drawer.hidden || compose.hidden,
     });
@@ -240,6 +241,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       actorChatLocked: lockedBox,
       actorChatUnlock: unlockBtn,
       actorChatCheck: checkBox,
+      actorChatCheckMsg: checkMsg,
       actorChatRetry: retryBtn,
       actorChatDrawer: drawer,
       actorChatToggle: toggle,
@@ -285,7 +287,7 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
     );
     const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
     return {
-      api, lines, messagesBox, input, compose, lockedBox, unlockBtn, checkBox, retryBtn, sendBtn, checkDeliveryBtn: context.actorChatCheckDelivery, status, drawer, toggle, closeBtn, toggleBtn, promptRoot, frame, editorInput, doc, win, notices, fails, flush,
+      api, lines, messagesBox, input, compose, lockedBox, unlockBtn, checkBox, checkMsg, retryBtn, sendBtn, checkDeliveryBtn: context.actorChatCheckDelivery, status, drawer, toggle, closeBtn, toggleBtn, promptRoot, frame, editorInput, doc, win, notices, fails, flush,
       getStatusCalls: () => statusCalls,
       getChatSendCalls: () => chatSendCalls,
       setStatusResponder: (fn: () => Promise<any>) => { statusResponder = fn; },
@@ -2632,6 +2634,218 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
       const statusText = dCap.lines.at(-1)?.textContent ?? '';
       expect(statusText).toContain('waiting for confirmation');
       expect(statusText).not.toMatch(/actor|operationId|pending_limit/i);
+    }
+  });
+
+  test('B27 save-before-start: held sessions.get across UI timeout and reload never allows a duplicate send', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+
+    // 1) Hold first send at sessions.get -> UI times out -> reload same tab -> recovery finishes first
+    //    -> must recover pending ID, keep Send disabled and Check status visible -> only one actor turn.
+    {
+      const store = new Map<string, any>();
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => { store.set(key, structuredClone(value)); },
+      };
+      let holdNextSessionGet = false;
+      let firstSessionHeld!: () => void;
+      let releaseFirstSession!: () => void;
+      const firstSessionHeldPromise = new Promise<void>((resolve) => { firstSessionHeld = resolve; });
+      const firstSessionGate = new Promise<void>((resolve) => { releaseFirstSession = resolve; });
+      let messageActorCalls = 0;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: {
+          get: async () => {
+            if (holdNextSessionGet) {
+              holdNextSessionGet = false;
+              firstSessionHeld();
+              await firstSessionGate;
+            }
+            return { parentSessionId: 'owner-1' };
+          },
+        },
+        sessionCache,
+        messageActor: async () => {
+          messageActorCalls += 1;
+          return { ok: true, content: `Completed turn ${messageActorCalls}` };
+        },
+      });
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const uiClient = makeUiRuntimeClient({
+        browser: { runtime: { sendMessage: (msg: any) => handler(msg, sender1) } },
+        effectTimeoutMs: 40,
+      });
+      const mount = () => makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => uiClient.send(msg),
+      });
+
+      const d1 = await mount();
+      await d1.api.checkChatVaultStatus();
+      holdNextSessionGet = true;
+      d1.input.value = 'Transfer once';
+      const sendTask = d1.api.sendActorChatMessage();
+      await firstSessionHeldPromise;
+      await sendTask;
+      expect(d1.input.disabled).toBe(true);
+      expect(d1.checkDeliveryBtn.hidden).toBe(false);
+
+      // Reload the same tab while the first send is STILL held at sessions.get.
+      d1.win.dispatch('pagehide');
+      const d2 = await mount();
+      await d2.api.checkChatVaultStatus();
+      expect(d2.input.disabled).toBe(true);
+      expect(d2.sendBtn.disabled).toBe(true);
+      expect(d2.checkDeliveryBtn.hidden).toBe(false);
+
+      // Release the held sessions.get and let the first turn succeed.
+      releaseFirstSession();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(messageActorCalls).toBe(1);
+
+      // Send must remain blocked; attempting to send again must NOT start a second turn.
+      d2.input.value = 'Transfer once';
+      await d2.api.sendActorChatMessage();
+      expect(messageActorCalls).toBe(1);
+
+      await d2.api.checkActorChatDelivery();
+      expect(d2.input.disabled).toBe(false);
+      expect(d2.sendBtn.disabled).toBe(false);
+      expect(d2.checkDeliveryBtn.hidden).toBe(true);
+      expect(d2.lines.at(-1)?.textContent).toBe('Completed turn 1');
+      expect(messageActorCalls).toBe(1);
+    }
+  });
+
+  test('B27 save-before-start: failed pending-ID and acknowledgment writes keep draft, omit fake user message, explain save failure, and keep Retry blocked while writes fail', async () => {
+    const parseIdFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const hashIdx = url.indexOf('#');
+      return hashIdx < 0 ? null : (url.slice(hashIdx + 1).split(/[?&]/)[0] || null);
+    };
+    const parseOwnerFromUrl = (url?: string) => {
+      if (typeof url !== 'string') return null;
+      const query = url.split('#', 2)[1]?.split('?', 2)[1] ?? '';
+      return new URLSearchParams(query).get('owner') || null;
+    };
+    {
+      const store = new Map<string, any>();
+      let failWrite = false;
+      const sessionCache = {
+        sessionGet: async (key: string) => {
+          const v = store.get(key);
+          return v === undefined ? undefined : structuredClone(v);
+        },
+        sessionSet: async (key: string, value: any) => {
+          if (failWrite) throw new Error('storage write failed');
+          store.set(key, structuredClone(value));
+        },
+      };
+      let actorCalls = 0;
+      const handler = makeAppActorChatHandler({
+        isTrustedSender: () => true,
+        isVaultLocked: () => false,
+        appTabTracker: {
+          parseIdFromUrl,
+          parseOwnerFromUrl,
+          getTabId: (id: string) => id === 'app-1' ? 42 : null,
+          getOwnedTabId: (id: string, root: string) => id === 'app-1' && root === 'owner-1' ? 42 : null,
+        },
+        ensureAppActorBinding: async () => 'actor-1',
+        sessions: { get: async () => ({ parentSessionId: 'owner-1' }) },
+        sessionCache,
+        messageActor: async () => {
+          actorCalls += 1;
+          // Simulate writes failing right before acknowledgment on the real send below.
+          if (failAckOnReply) failWrite = true;
+          return { ok: true, content: 'Saved reply' };
+        },
+      });
+      let failAckOnReply = false;
+      const sender1 = { tab: { id: 42, url: 'chrome-extension://ext/engine-tabs/app-tab/index.html#app-1?owner=owner-1' } };
+      const d = await makeAppTabHarness({
+        appId: 'app-1',
+        forwardRecoverToChat: true,
+        statusResponder: async () => ({ ok: true, vault: { initialized: true, locked: false, lockEpoch: 1 } }),
+        chatResponder: (msg: any) => handler(msg, sender1),
+      });
+      await d.api.checkChatVaultStatus();
+
+      failWrite = true;
+      d.input.value = 'Keep this unsent draft';
+      await d.api.sendActorChatMessage();
+      expect(actorCalls).toBe(0);
+      expect(d.input.disabled).toBe(true);
+      expect(d.sendBtn.disabled).toBe(true);
+      expect(d.checkBox.hidden).toBe(false);
+      expect(d.lines).toEqual([]);
+      expect(d.checkMsg.textContent).toMatch(/could not save/i);
+      expect(d.checkMsg.textContent).toMatch(/retry/i);
+      expect(d.checkMsg.textContent).not.toMatch(/vault|agent|unlock/i);
+
+      // Clicking Retry while writes still fail must KEEP Send blocked and keep the draft.
+      await d.api.checkChatVaultStatus({ focus: true });
+      expect(d.input.disabled).toBe(true);
+      expect(d.sendBtn.disabled).toBe(true);
+      expect(d.checkBox.hidden).toBe(false);
+      expect(d.checkMsg.textContent).toMatch(/could not save/i);
+      expect(d.checkMsg.textContent).not.toMatch(/vault|agent|unlock/i);
+
+      // Once writes work again, Retry unblocks Send, restores the draft, and shows no fake user message.
+      failWrite = false;
+      await d.api.checkChatVaultStatus({ focus: true });
+      expect(d.input.disabled).toBe(false);
+      expect(d.sendBtn.disabled).toBe(false);
+      expect(d.checkBox.hidden).toBe(true);
+      expect(d.input.value).toBe('Keep this unsent draft');
+      expect(d.lines).toEqual([]);
+
+      // Now let the send succeed, but fail writes during ackPending: Send must stay blocked until writes recover.
+      failAckOnReply = true;
+      await d.api.sendActorChatMessage();
+      expect(actorCalls).toBe(1);
+      expect(d.input.disabled).toBe(true);
+      expect(d.sendBtn.disabled).toBe(true);
+      expect(d.checkBox.hidden).toBe(false);
+      expect(d.checkMsg.textContent).toMatch(/could not save/i);
+      expect(d.checkMsg.textContent).not.toMatch(/vault|agent|unlock/i);
+
+      // Retry while writes still fail keeps Send blocked.
+      await d.api.checkChatVaultStatus({ focus: true });
+      expect(d.input.disabled).toBe(true);
+      expect(d.sendBtn.disabled).toBe(true);
+      expect(d.checkBox.hidden).toBe(false);
+
+      // Once writes work again, Retry flushes the ack and re-enables Send.
+      failWrite = false;
+      await d.api.checkChatVaultStatus({ focus: true });
+      expect(d.input.disabled).toBe(false);
+      expect(d.sendBtn.disabled).toBe(false);
+      expect(d.checkBox.hidden).toBe(true);
     }
   });
 

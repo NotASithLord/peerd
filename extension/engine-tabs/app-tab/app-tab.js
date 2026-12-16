@@ -70,6 +70,7 @@ const actorChatStatus = byId('actor-chat-status');
 const actorChatLocked = byId('actor-chat-locked');
 const actorChatUnlock = /** @type {HTMLButtonElement} */ (byId('actor-chat-unlock'));
 const actorChatCheck = byId('actor-chat-check');
+const actorChatCheckMsg = byId('actor-chat-check-msg');
 const actorChatRetry = /** @type {HTMLButtonElement} */ (byId('actor-chat-retry'));
 const vaultPromptRoot = byId('vault-prompt-root');
 
@@ -206,16 +207,19 @@ let vaultPromptScope = 'agent';
 
 /**
  * @typedef {'checking' | 'unlocked' | 'locked' | 'failed'} ChatVaultMode
+ * @typedef {'vault' | 'storage' | null} ChatFailureKind
  * @typedef {{ role: 'user' | 'actor' | 'status', text: string }} ChatEntry
- * @typedef {{ epoch: number, operationId: string, prompt: string, settled: null | { kind: 'reply' | 'error', value: any }, stale: boolean }} PendingChatSend
+ * @typedef {{ epoch: number, operationId: string, prompt: string, row: ChatEntry, settled: null | { kind: 'reply' | 'error', value: any }, stale: boolean }} PendingChatSend
  */
 const chat = {
   mode: /** @type {ChatVaultMode} */ ('checking'),
+  failureKind: /** @type {ChatFailureKind} */ (null),
   epoch: /** @type {number | null} */ (null),
   transcriptEpoch: /** @type {number | null} */ (null),
   entries: /** @type {ChatEntry[]} */ ([]),
   draft: '',
   pendingSend: /** @type {PendingChatSend | null} */ (null),
+  pendingAcks: 0,
   deliveryUnconfirmed: false,
   unconfirmedOp: /** @type {{ operationId: string, prompt: string } | null} */ (null),
   pendingRecovered: false,
@@ -235,25 +239,51 @@ const isKnownEpoch = (value) =>
 /** @param {string} operationId */
 const acknowledgePendingOperation = async (operationId) => {
   if (!operationId) return;
+  chat.pendingAcks += 1;
+  renderChat();
   try {
-    await uiRuntime.send({
+    const ackReply = /** @type {any} */ (await uiRuntime.send({
       type: 'app/actor-chat',
       appId,
       checkOnly: true,
       ackPending: true,
       operationId,
-    });
+    }));
+    if (ackReply?.error === 'app_actor_chat_storage_unavailable') {
+      chat.pendingRecovered = false;
+      if (chat.mode !== 'locked') {
+        chat.failureKind = 'storage';
+        chat.mode = 'failed';
+      }
+    }
   } catch { /* next reload safely recovers any unacknowledged receipt */ }
+  finally {
+    chat.pendingAcks = Math.max(0, chat.pendingAcks - 1);
+    renderChat();
+    if (chat.mode === 'failed') {
+      focusChatControl();
+    } else if (!actorChatInput.disabled && !actorChatDrawer.hidden
+        && (isBodyFocus() || isChatElement(document.activeElement))) {
+      actorChatInput.focus({ preventScroll: true });
+    }
+  }
 };
 
 /** @param {PendingChatSend} item */
 const applyStaleSettledSend = (item) => {
   const settled = item.settled;
   if (!settled) return null;
-  const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (settled.value);
+  const failure = /** @type {{outcomeKnown?:boolean,error?:string,pendingOperationId?:string}} */ (settled.value);
   if (failure?.error === 'app_actor_chat_storage_unavailable') {
     chat.pendingRecovered = false;
+    chat.failureKind = 'storage';
     chat.mode = 'failed';
+    return null;
+  }
+  if (failure?.error === 'app_actor_chat_pending_exists'
+      && typeof failure.pendingOperationId === 'string' && failure.pendingOperationId.length > 0) {
+    chat.deliveryUnconfirmed = true;
+    chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '' };
     return null;
   }
   if (failure?.outcomeKnown === false) {
@@ -324,8 +354,13 @@ const renderChat = () => {
   actorChatCompose.hidden = locked || failed;
   actorChatLocked.hidden = !locked;
   if (typeof actorChatCheck !== 'undefined' && actorChatCheck) actorChatCheck.hidden = !failed;
+  if (typeof actorChatCheckMsg !== 'undefined' && actorChatCheckMsg) {
+    actorChatCheckMsg.textContent = chat.failureKind === 'storage'
+      ? 'Peerd could not save this send and will retry. Select Retry to try again.'
+      : 'Could not check whether your agent is unlocked.';
+  }
   if (typeof actorChatRetry !== 'undefined' && actorChatRetry) actorChatRetry.disabled = !failed;
-  const disabled = !unlocked || chat.pendingSend !== null || chat.deliveryUnconfirmed;
+  const disabled = !unlocked || chat.pendingSend !== null || chat.deliveryUnconfirmed || chat.pendingAcks > 0;
   actorChatInput.disabled = disabled;
   actorChatSend.disabled = disabled;
   if (typeof actorChatCheckDelivery !== 'undefined' && actorChatCheckDelivery) {
@@ -383,11 +418,29 @@ const applySettledSend = (item) => {
     chat.entries.push({ role: 'actor', text: cause.content });
     return acknowledgePendingOperation(item.operationId);
   }
-  const failure = /** @type {{outcomeKnown?:boolean,error?:string}} */ (cause);
+  const failure = /** @type {{outcomeKnown?:boolean,error?:string,pendingOperationId?:string}} */ (cause);
   if (failure?.error === 'app_actor_chat_storage_unavailable') {
+    const idx = chat.entries.lastIndexOf(item.row);
+    if (idx >= 0) chat.entries.splice(idx, 1);
+    if (!chat.draft) chat.draft = item.prompt;
     chat.pendingRecovered = false;
+    chat.failureKind = 'storage';
     chat.mode = 'failed';
     return null;
+  }
+  if (failure?.error === 'app_actor_chat_pending_exists') {
+    const idx = chat.entries.lastIndexOf(item.row);
+    if (idx >= 0) chat.entries.splice(idx, 1);
+    if (!chat.draft) chat.draft = item.prompt;
+    if (typeof failure.pendingOperationId === 'string' && failure.pendingOperationId.length > 0) {
+      chat.deliveryUnconfirmed = true;
+      chat.unconfirmedOp = { operationId: failure.pendingOperationId, prompt: '' };
+      chat.entries.push({
+        role: 'status',
+        text: 'An earlier message is still waiting for confirmation. Check status before sending another.',
+      });
+      return null;
+    }
   }
   if (failure?.outcomeKnown === false) {
     chat.deliveryUnconfirmed = true;
@@ -426,6 +479,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
     chat.focusOrigin = isBodyFocus() || isChatElement(activeBefore) || activeBefore === frame
       ? activeBefore : null;
   }
+  const verifyStorageWrite = chat.failureKind === 'storage';
   const mySeq = ++chat.checkSeq;
   chat.mode = 'checking';
   renderChat();
@@ -436,6 +490,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
     statusReply = await uiRuntime.send({ type: 'vault/prfStatus', includeVault: true });
   } catch {
     if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+    chat.failureKind = 'vault';
     chat.mode = 'failed';
     renderChat();
     focusChatControl();
@@ -446,6 +501,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   const v = statusReply?.ok === true && statusReply.vault && typeof statusReply.vault === 'object'
     ? statusReply.vault : null;
   if (!v || typeof v.initialized !== 'boolean' || typeof v.locked !== 'boolean') {
+    chat.failureKind = 'vault';
     chat.mode = 'failed';
     renderChat();
     focusChatControl();
@@ -454,6 +510,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
 
   if (v.initialized === false || v.locked === true) {
     discardTranscript();
+    chat.failureKind = null;
     chat.mode = 'locked';
     chat.epoch = isKnownEpoch(v.lockEpoch) ? v.lockEpoch : null;
     if (vaultPromptOpen && vaultPromptState) {
@@ -468,6 +525,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
   if (!isKnownEpoch(v.lockEpoch)) {
     discardTranscript();
     chat.epoch = null;
+    chat.failureKind = 'vault';
     chat.mode = 'failed';
     renderChat();
     focusChatControl();
@@ -488,9 +546,11 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
         appId,
         checkOnly: true,
         recoverPending: true,
+        ...(verifyStorageWrite ? { verifyStorageWrite: true } : {}),
       });
     } catch {
       if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
+      chat.failureKind = verifyStorageWrite ? 'storage' : 'vault';
       chat.mode = 'failed';
       renderChat();
       focusChatControl();
@@ -499,6 +559,7 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
     if (chat.checkSeq !== mySeq) return { ok: false, mode: chat.mode, vault: null };
     if (recoveryReply?.error === 'vault-locked') {
       discardTranscript();
+      chat.failureKind = null;
       chat.mode = 'locked';
       chat.epoch = null;
       renderChat();
@@ -515,12 +576,14 @@ const checkChatVaultStatus = async ({ focus = false } = {}) => {
       chat.deliveryUnconfirmed = true;
       chat.unconfirmedOp = { operationId: recoveryReply.operationId, prompt: '' };
     } else {
+      chat.failureKind = recoveryReply?.error === 'app_actor_chat_storage_unavailable' ? 'storage' : 'vault';
       chat.mode = 'failed';
       renderChat();
       focusChatControl();
       return { ok: false, mode: 'failed', vault: v };
     }
   }
+  chat.failureKind = null;
   chat.mode = 'unlocked';
   chat.epoch = epoch;
   let finishedAgentPrompt = false;
@@ -611,7 +674,8 @@ const openVaultPrompt = async ({ promptScope = 'agent' } = {}) => {
 const sendActorChatMessage = async () => {
   const prompt = actorChatInput.value.trim();
   if (!prompt || actorChatInput.disabled || chat.mode !== 'unlocked'
-      || !isKnownEpoch(chat.epoch) || chat.pendingSend !== null || chat.deliveryUnconfirmed) return;
+      || !isKnownEpoch(chat.epoch) || chat.pendingSend !== null
+      || chat.deliveryUnconfirmed || chat.pendingAcks > 0) return;
   const epoch = chat.epoch;
   const row = { role: /** @type {'user'} */ ('user'), text: prompt };
   if (chat.transcriptEpoch !== epoch) {
@@ -624,7 +688,7 @@ const sendActorChatMessage = async () => {
     ? `app-chat-${globalThis.crypto.randomUUID()}`
     : `app-chat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   /** @type {PendingChatSend} */
-  const mySend = { epoch, operationId, prompt, settled: null, stale: false };
+  const mySend = { epoch, operationId, prompt, row, settled: null, stale: false };
   chat.pendingSend = mySend;
   renderChat();
 

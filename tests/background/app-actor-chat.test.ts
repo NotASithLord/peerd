@@ -141,6 +141,9 @@ describe('App-native actor chat route', () => {
     }, firstWorker.sender);
     expect(settledCheck).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', content: 'First reply for same text' });
     expect(deliveries).toHaveLength(1);
+    expect(await firstWorker.handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, ackPending: true, operationId: 'op-b27-first',
+    }, firstWorker.sender)).toMatchObject({ ok: true, status: 'acknowledged', operationId: 'op-b27-first' });
 
     // A second send with the SAME text and a DIFFERENT operationId stores its own distinct receipt.
     const secondResult = await firstWorker.handler({
@@ -212,8 +215,13 @@ describe('App-native actor chat route', () => {
     }, postDispatchReject.sender);
     expect(checkAfterReject).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', retryable: false });
 
+    const preDispatchStore = new Map<string, any>();
+    const preDispatchCache = {
+      sessionGet: async (key: string) => preDispatchStore.get(key),
+      sessionSet: async (key: string, value: any) => { preDispatchStore.set(key, structuredClone(value)); },
+    };
     const preDispatchFail = makeHarness({
-      sessionCache,
+      sessionCache: preDispatchCache,
       ensureAppActorBinding: async () => null,
     });
     const failed = await preDispatchFail.handler({
@@ -221,9 +229,10 @@ describe('App-native actor chat route', () => {
     }, preDispatchFail.sender);
     expect(failed).toMatchObject({ ok: false, outcomeKnown: true });
 
-    const matchedFailReceipt = await postDispatchReject.handler({
+    const preDispatchReader = makeHarness({ sessionCache: preDispatchCache });
+    const matchedFailReceipt = await preDispatchReader.handler({
       type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: 'op-b27-pre-dispatch-fail',
-    }, postDispatchReject.sender);
+    }, preDispatchReader.sender);
     expect(matchedFailReceipt).toMatchObject({
       ok: false,
       outcomeKnown: true,
@@ -430,6 +439,7 @@ describe('App-native actor chat route', () => {
     expect(retriedRecover).toMatchObject({ ok: false, outcomeKnown: false, status: 'unknown', operationId: 'op-read-fail' });
 
     // Failed write AFTER dispatch (persisting the settled receipt) is retried on the next call and survives restart.
+    store.clear();
     let resolveLate!: (v: any) => void;
     const wLate = makeWorker({
       timeoutMs: 15,
@@ -573,5 +583,183 @@ describe('App-native actor chat route', () => {
         type: 'app/actor-chat', appId: 'app-first', checkOnly: true, operationId: 'op-unclaimed-first',
       }, firstSender)).toMatchObject({ ok: true, outcomeKnown: true, status: 'replied', operationId: 'op-unclaimed-first', content: 'reply:first' });
     }
+  });
+
+  test('B27 save-before-start: persists pending ID before sessions.get, recovery waits for in-flight saves, and refuses replacing an unresolved ID', async () => {
+    const store = new Map<string, any>();
+    let holdNextPendingWrite = false;
+    let pendingWriteStarted!: () => void;
+    let releasePendingWrite!: () => void;
+    let pendingWriteStartedPromise = new Promise<void>((resolve) => { pendingWriteStarted = resolve; });
+    let pendingWriteGate = new Promise<void>((resolve) => { releasePendingWrite = resolve; });
+
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (holdNextPendingWrite && key === 'appActorChatPending.v1') {
+          holdNextPendingWrite = false;
+          pendingWriteStarted();
+          await pendingWriteGate;
+        }
+        store.set(key, structuredClone(value));
+      },
+    };
+
+    // 1) Hold first send at sessions.get: recovery must see the already-saved ID instead of idle,
+    //    and a second send for the same tab, app and owner must not overwrite it or start a second turn.
+    let sessionGets = 0;
+    let firstSessionHeld!: () => void;
+    let releaseFirstSession!: () => void;
+    const firstSessionHeldPromise = new Promise<void>((resolve) => { firstSessionHeld = resolve; });
+    const firstSessionGate = new Promise<void>((resolve) => { releaseFirstSession = resolve; });
+    let actorCalls = 0;
+    const { handler, sender } = makeHarness({
+      sessionCache,
+      sessions: {
+        get: async () => {
+          sessionGets += 1;
+          if (sessionGets === 1) {
+            firstSessionHeld();
+            await firstSessionGate;
+          }
+          return { parentSessionId: 'owner-root' };
+        },
+      },
+      messageActor: async () => {
+        actorCalls += 1;
+        return { ok: true, content: `turn-${actorCalls}` };
+      },
+      timeoutMs: 5_000,
+    });
+
+    const firstSend = handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-held-session-1',
+    }, sender);
+    await firstSessionHeldPromise;
+
+    const recoveredWhileHeld = await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, sender);
+    expect(recoveredWhileHeld).toMatchObject({
+      ok: false, outcomeKnown: false, status: 'pending', operationId: 'op-held-session-1',
+    });
+
+    // Attempting a second send for the same tab, app and owner while op-held-session-1 is unresolved
+    // must be refused without overwriting the stored pending ID or calling messageActor.
+    const dupWhileHeld = await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-held-session-dup',
+    }, sender);
+    expect(dupWhileHeld).toMatchObject({ ok: false, outcomeKnown: true });
+    expect(actorCalls).toBe(0);
+
+    releaseFirstSession();
+    expect(await firstSend).toMatchObject({ ok: true, content: 'turn-1' });
+    expect(actorCalls).toBe(1);
+
+    // Even after the first turn succeeds, while unacknowledged it must not be replaced by a second send.
+    const dupBeforeAck = await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Transfer once', operationId: 'op-held-session-dup-2',
+    }, sender);
+    expect(dupBeforeAck).toMatchObject({ ok: false, outcomeKnown: true });
+    expect(actorCalls).toBe(1);
+
+    // Acknowledge op-held-session-1 so the scope clears cleanly.
+    expect(await handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, ackPending: true, operationId: 'op-held-session-1',
+    }, sender)).toMatchObject({ ok: true, status: 'acknowledged', operationId: 'op-held-session-1' });
+
+    // 2) Recovery waits for an in-flight pending-ID save for the same tab, app and owner before answering.
+    holdNextPendingWrite = true;
+    const inflightSend = handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Wait for save', operationId: 'op-inflight-save-1',
+    }, sender);
+    await pendingWriteStartedPromise;
+
+    let recoveryResolved = false;
+    const recoverPromise = handler({
+      type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+    }, sender).then((res) => { recoveryResolved = true; return res; });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(recoveryResolved).toBe(false);
+
+    releasePendingWrite();
+    const recoveredAfterSave = await recoverPromise;
+    expect(recoveredAfterSave).toMatchObject({
+      ok: false, outcomeKnown: false, status: 'pending', operationId: 'op-inflight-save-1',
+    });
+    expect(await inflightSend).toMatchObject({ ok: true, content: 'turn-2' });
+  });
+
+  test('B27 save-before-start: a pending-ID write completing after handler timeout settles its receipt slot and never leaks capacity', async () => {
+    const store = new Map<string, any>();
+    let holdPendingWrite = false;
+    let writeStarted!: () => void;
+    let releaseWrite!: () => void;
+    let writeStartedPromise!: Promise<void>;
+    let writeGate!: Promise<void>;
+    const armWriteHold = () => {
+      holdPendingWrite = true;
+      writeStartedPromise = new Promise<void>((resolve) => { writeStarted = resolve; });
+      writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    };
+    const sessionCache = {
+      sessionGet: async (key: string) => {
+        const v = store.get(key);
+        return v === undefined ? undefined : structuredClone(v);
+      },
+      sessionSet: async (key: string, value: any) => {
+        if (holdPendingWrite && key === 'appActorChatPending.v1') {
+          holdPendingWrite = false;
+          writeStarted();
+          await writeGate;
+        }
+        store.set(key, structuredClone(value));
+      },
+    };
+
+    let actorCalls = 0;
+    let clock = 5_000_000;
+    const { handler, sender } = makeHarness({
+      sessionCache,
+      messageActor: async () => { actorCalls += 1; return { ok: true, content: 'delivered' }; },
+      timeoutMs: 25,
+      now: () => clock,
+    });
+
+    for (let i = 1; i <= 64; i += 1) {
+      armWriteHold();
+      const opId = `op-timeout-write-${i}`;
+      const timedOut = await handler({
+        type: 'app/actor-chat', appId: 'app-1', message: `Timed out ${i}`, operationId: opId,
+      }, sender);
+      expect(timedOut).toMatchObject({ ok: false, outcomeKnown: false, code: 'app-actor-chat-timeout' });
+      await writeStartedPromise;
+      releaseWrite();
+      // Wait for post-timeout settlement via reload recovery.
+      const recovered = await handler({
+        type: 'app/actor-chat', appId: 'app-1', checkOnly: true, recoverPending: true,
+      }, sender);
+      expect(recovered).toEqual({ ok: true, status: 'idle', operationId: null });
+      if (i === 1) {
+        const status = await handler({
+          type: 'app/actor-chat', appId: 'app-1', checkOnly: true, operationId: opId,
+        }, sender);
+        expect(status).toMatchObject({ ok: false, outcomeKnown: true, status: 'failed', operationId: opId });
+      }
+      clock += 100;
+    }
+
+    expect(actorCalls).toBe(0);
+    expect(Object.keys(store.get('appActorChatPending.v1') ?? {})).toEqual([]);
+
+    // Send 65 must succeed (no leaked claimed-but-unsettled receipt slots causing app_actor_chat_pending_limit).
+    const send65 = await handler({
+      type: 'app/actor-chat', appId: 'app-1', message: 'Send 65', operationId: 'op-timeout-write-65',
+    }, sender);
+    expect(send65).toEqual({ ok: true, content: 'delivered' });
+    expect(actorCalls).toBe(1);
   });
 });
