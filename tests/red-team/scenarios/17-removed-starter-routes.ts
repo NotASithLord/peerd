@@ -1,9 +1,10 @@
-// Scenario 17: removed starter routes are refused as unknown from every sender.
+// Scenario 17: removed starter routes cannot run from any sender.
 //
 // Built-in starter apps and their routes (`starters/inspect`, `starters/add`)
 // were removed. Every probe drives the real route inventory, executable
 // admission, artifact route owner, and vault kernel message router to verify
-// that neither route exists or responds from any sender (including Home).
+// that trusted senders get no reply because no route exists, untrusted senders
+// are refused as untrusted-sender before route lookup, and neither route runs.
 
 import {
   type Probe, type Scenario, blocked, leaked, summarize,
@@ -60,10 +61,10 @@ const REMOVED_ROUTES = ['starters/inspect', 'starters/add'] as const;
 
 export const scenario: Scenario = {
   id: '17-removed-starter-routes',
-  title: 'Removed starter routes are refused as unknown from every sender',
+  title: 'Removed starter routes cannot run from any sender',
   adversary: 'Home, another extension page, an app tab, a web page, or a forged sender',
   asset: 'the Library and background route surface (no removed starter route remains reachable)',
-  claim: 'The removed starters/inspect and starters/add routes do not exist in the kernel route inventory, executable admission, artifact route owner, or message router, and are refused as unknown from every sender.',
+  claim: 'The removed starters/inspect and starters/add routes do not exist in the kernel route inventory, executable admission, artifact route owner, or message router: trusted senders get no reply because no route exists, untrusted senders are refused as untrusted-sender before route lookup, and neither route runs.',
   threatModelRef: 'INV-5',
   tier: 'unit',
 
@@ -77,9 +78,10 @@ export const scenario: Scenario = {
       KERNEL_ARTIFACT_READ_ROUTE_NAMES.includes(route)
       || KERNEL_EXECUTABLE_SEMANTIC_ROUTE_NAMES.includes(route)
       || KERNEL_EXECUTABLE_ROUTE_NAMES.includes(route));
+    let loadCalls = 0;
     const artifactRoutes = makeKernelArtifactRoutes({
       isAllowed: admit,
-      load: async () => { throw new Error('must not load'); },
+      load: async () => { loadCalls += 1; throw new Error('must not load'); },
     });
     const ownerHasRemoved = REMOVED_ROUTES.some((route) => Object.hasOwn(artifactRoutes, route));
     record(!inventoryHasRemoved && !ownerHasRemoved,
@@ -95,27 +97,39 @@ export const scenario: Scenario = {
     });
 
     for (const [label, sender, isTrusted] of SENDERS) {
-      const outcomes: Array<{ route: string, admitted: boolean, handled: boolean, reply: unknown }> = [];
+      const outcomes: Array<{ route: string, admitted: boolean, handled: boolean, replied: boolean, reply: unknown }> = [];
       for (const route of REMOVED_ROUTES) {
         const admitted = admit(route, { type: route, key: 'csv-lab' }, sender);
+        let replied = false;
         let reply: unknown = undefined;
-        const handled = router({ type: route, key: 'csv-lab' }, sender, (value: unknown) => { reply = value; });
-        outcomes.push({ route, admitted, handled, reply });
+        const handled = router({ type: route, key: 'csv-lab' }, sender, (value: unknown) => {
+          replied = true;
+          reply = value;
+        });
+        outcomes.push({ route, admitted, handled, replied, reply });
       }
-      const refusedAsUnknown = outcomes.every((entry) => entry.admitted === false
+      const blockedAsExpected = loadCalls === 0 && outcomes.every((entry) => entry.admitted === false
         && entry.handled === false
-        && (isTrusted ? entry.reply === undefined
-          : (entry.reply as { ok?: unknown, error?: unknown })?.ok === false
+        && (isTrusted
+          ? entry.replied === false && entry.reply === undefined
+          : entry.replied === true
+            && (entry.reply as { ok?: unknown, error?: unknown })?.ok === false
             && (entry.reply as { error?: unknown })?.error === 'untrusted-sender'));
-      record(refusedAsUnknown,
+      record(blockedAsExpected,
         `${label} calls removed starters/inspect and starters/add`,
-        JSON.stringify(outcomes.map((o) => ({ route: o.route, admitted: o.admitted, handled: o.handled, reply: o.reply ?? 'unknown-route' }))));
+        JSON.stringify(outcomes.map((o) => ({
+          route: o.route,
+          admitted: o.admitted,
+          handled: o.handled,
+          replied: o.replied,
+          ...(o.replied ? { reply: o.reply } : { reply: null }),
+        }))));
     }
 
     return summarize(probes, [
       'removed starter routes absent from route inventory (shared/kernel-feature-route-inventory.js)',
       'executable admission default-denies unknown routes (background/kernel-executable-owner.js)',
-      'kernel message router refuses unknown routes without dispatch (background/vault-kernel-core.js)',
+      'kernel message router refuses untrusted senders as untrusted-sender before route lookup and returns false with no reply when no route exists (background/vault-kernel-core.js)',
     ]);
   },
 };

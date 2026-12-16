@@ -86,7 +86,7 @@ const keptState = (mode, narrow) => ({
       return;
     }
     const fixture = mode === 'home'
-      ? 'tests/fixtures/explore.html?state=off'
+      ? 'tests/fixtures/discover-home.html'
       : `tests/fixtures/explore.html${mode === 'empty' ? '?empty=1' : ''}`;
     const page = await openExtPage(ctx, fixture);
     try {

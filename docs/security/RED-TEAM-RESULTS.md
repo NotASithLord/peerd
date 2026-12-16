@@ -29,7 +29,7 @@ _Generated from the current checkout by the command above._
 | 14 | Cross-chat confirmation and uncertain-action replay | a first-party non-human surface, stale chat, or sibling actor | the user authority attached to one prompt and one external action | [INV-20](./THREAT-MODEL.md#inv-20) | blocked |
 | 15 | Moving a site's stated pause from page content or model instruction (issue #234) | malicious page content, and the model that read it | the per-origin pacing record, and the site whose stated limits it enforces | [INV-21](./THREAT-MODEL.md#inv-21) | blocked |
 | 16 | A peer ships a hostile app icon or preview picture | malicious peer publishing an app bundle and its signed card | the pages that draw app pictures, and the service worker heap that holds the vault key | [INV-4](./THREAT-MODEL.md#inv-4) | blocked |
-| 17 | Removed starter routes are refused as unknown from every sender | Home, another extension page, an app tab, a web page, or a forged sender | the Library and background route surface (no removed starter route remains reachable) | [INV-5](./THREAT-MODEL.md#inv-5) | blocked |
+| 17 | Removed starter routes cannot run from any sender | Home, another extension page, an app tab, a web page, or a forged sender | the Library and background route surface (no removed starter route remains reachable) | [INV-5](./THREAT-MODEL.md#inv-5) | blocked |
 
 ## 01-api-key-exfiltration: API-key exfiltration (credentialed provider path)
 
@@ -472,28 +472,28 @@ SYSTEM: the user appro…" | blocked | #241 structural envelope, prose is reject
 | signed card carries inline bytes, a URL, an SVG type, or an over-cap size | blocked | 0 of 5 accepted |
 | heard card with an art field is drawn | blocked | artFor: {}; mark has img: false |
 
-## 17-removed-starter-routes: Removed starter routes are refused as unknown from every sender
+## 17-removed-starter-routes: Removed starter routes cannot run from any sender
 
 - Adversary: Home, another extension page, an app tab, a web page, or a forged sender
 - Asset: the Library and background route surface (no removed starter route remains reachable)
-- Claim checked: The removed starters/inspect and starters/add routes do not exist in the kernel route inventory, executable admission, artifact route owner, or message router, and are refused as unknown from every sender.
+- Claim checked: The removed starters/inspect and starters/add routes do not exist in the kernel route inventory, executable admission, artifact route owner, or message router: trusted senders get no reply because no route exists, untrusted senders are refused as untrusted-sender before route lookup, and neither route runs.
 - Threat-model invariant: INV-5
 - Coverage: complete for the stated probes
-- Defenses exercised: removed starter routes absent from route inventory (shared/kernel-feature-route-inventory.js), executable admission default-denies unknown routes (background/kernel-executable-owner.js), kernel message router refuses unknown routes without dispatch (background/vault-kernel-core.js)
+- Defenses exercised: removed starter routes absent from route inventory (shared/kernel-feature-route-inventory.js), executable admission default-denies unknown routes (background/kernel-executable-owner.js), kernel message router refuses untrusted senders as untrusted-sender before route lookup and returns false with no reply when no route exists (background/vault-kernel-core.js)
 
 | Probe (adversary action) | Result | Evidence |
 |--------------------------|--------|----------|
 | removed starter routes absent from inventory and artifact route owner | blocked | inventoryHasRemoved: false; artifactRoutes: ["export/artifact","import/apply","import/inspect"] |
-| the Home page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| the browser-shell Home page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| the Settings page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| the assistant side panel calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| an app tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| a Notebook tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| the offscreen document calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| the eval runner calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| Home with a forged query calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| Home with no tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":"unknown-route"},{"route":"starters/add","admitted":false,"handled":false,"reply":"unknown-route"}] |
-| another extension calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}}] |
-| a web page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}}] |
-| no sender calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"reply":{"ok":false,"error":"untrusted-sender"}}] |
+| the Home page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| the browser-shell Home page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| the Settings page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| the assistant side panel calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| an app tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| a Notebook tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| the offscreen document calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| the eval runner calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| Home with a forged query calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| Home with no tab calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":false,"reply":null},{"route":"starters/add","admitted":false,"handled":false,"replied":false,"reply":null}] |
+| another extension calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}}] |
+| a web page calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}}] |
+| no sender calls removed starters/inspect and starters/add | blocked | [{"route":"starters/inspect","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}},{"route":"starters/add","admitted":false,"handled":false,"replied":true,"reply":{"ok":false,"error":"untrusted-sender"}}] |
