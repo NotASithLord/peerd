@@ -345,6 +345,7 @@ export const buildExport = async ({
  * @typedef {Object} ImportSummary
  * @property {string | null} exportedAt
  * @property {string | null} sourceChannel
+ * @property {'store'|'preview'} targetChannel
  * @property {string[]} settingsKeys
  * @property {string[]} settingsDropped
  * @property {boolean} hasSecrets
@@ -356,8 +357,8 @@ export const buildExport = async ({
  * @property {string[]} skills
  * @property {boolean} dwebPresent
  * @property {boolean} dwebDropped
- * @property {Record<string, string>} durabilityTiers  §12 labels ({} on older files)
- * @property {string[]} omittedDeviceBound             device-bound surfaces not carried
+ * @property {Record<string, string>} durabilityTiers §12 labels ({} on older files)
+ * @property {string[]} omittedDeviceBound device-bound surfaces not carried
  * @property {string[]} notices
  */
 
@@ -423,8 +424,8 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
   const notices = [];
   if (channel === 'store' && dwebPresent) {
     notices.push(identityRecord != null
-      ? 'The peer identity in this preview backup cannot be restored by the store build and will be skipped.'
-      : 'Dweb state in this export is not supported in the store package and was skipped.');
+      ? 'The peer identity in this backup cannot be restored on this install and will be skipped.'
+      : 'Peer network data in this backup is not supported on this install and will be skipped.');
   }
   if (hasIdentityRecord) {
     // §10 transparency: an identity is the most consequential thing an
@@ -432,7 +433,7 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
     notices.push('This export carries a dweb identity record — if this install has no dweb identity yet, importing restores that identity (same did as the exporting install).');
   }
   if (settingsDropped.length > 0) {
-    notices.push(`Settings not recognized by this build were skipped: ${settingsDropped.join(', ')}.`);
+    notices.push(`Settings not recognized by this install were skipped: ${settingsDropped.join(', ')}.`);
   }
   /** @type {Array<{ name?: string, id?: string }>} */
   const skills = Array.isArray(payload.skills) ? payload.skills : [];
@@ -454,7 +455,7 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
     } catch { /* malformed settings are normalized or dropped before apply */ }
   }
   if (endpointUrls.length > 0) {
-    notices.push(`This import adds provider endpoint(s) the agent will send API traffic to: ${endpointUrls.join(', ')} — only proceed if you recognize them.`);
+    notices.push(`This import adds custom provider(s) that Peerd will send requests to: ${endpointUrls.join(', ')}. Only proceed if you recognize them.`);
   }
   /** @type {string[]} */
   const hookIds = (Array.isArray(payload.hooks) ? payload.hooks : [])
@@ -468,9 +469,7 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
   if (unsupportedHookIds.length > 0) {
     notices.push(`Unsupported legacy or reserved hook record(s) will remain DISABLED and appear as retired until removed or replaced: ${unsupportedHookIds.join(', ')}.`);
   }
-  // §12 durability labels. Additive to the format, so an export written
-  // before this section existed is fully valid: absent means "unlabelled",
-  // never "nothing was omitted" — hence the empty defaults and no notice.
+  // §12 durability labels (additive; older files lack this block, so absent means unlabelled).
   const durability = (payload.durability && typeof payload.durability === 'object') ? payload.durability : null;
   const durabilityTiers = (durability?.tiers && typeof durability.tiers === 'object') ? durability.tiers : {};
   /** @type {string[]} */
@@ -478,13 +477,14 @@ export const inspectImport = ({ payload, channel, knownSettingKeys }) => {
     ? durability.omittedDeviceBound.map((/** @type {unknown} */ s) => String(s))
     : [];
   if (omittedDeviceBound.length > 0) {
-    notices.push(`Device-bound state cannot travel and was not exported (${omittedDeviceBound.join(', ')}) — this build re-creates it locally.`);
+    notices.push('Device-bound state cannot travel and was not exported. Peerd recreates it locally.');
   }
   return {
     ok: true,
     summary: {
       exportedAt: payload.exportedAt ?? null,
       sourceChannel: payload.channel ?? null,
+      targetChannel: channel,
       settingsKeys: Object.keys(settings).filter((k) => known.has(k)),
       settingsDropped,
       hasSecrets: payload.secrets != null,
@@ -720,7 +720,7 @@ export const applyImport = async ({
         imported.providerEndpoints = accepted.length;
       }
       if (dropped.length > 0) {
-        summary.notices.push(`Dropped ${dropped.length} provider endpoint(s) that are not https or local loopback: ${dropped.join(', ')}.`);
+        summary.notices.push(`Dropped ${dropped.length} custom provider(s) that do not use HTTPS or a local address: ${dropped.join(', ')}.`);
       }
     }
 

@@ -179,8 +179,9 @@ describe('inspectImport', () => {
     });
     if (!res.summary) throw new Error('expected ok result'); // narrow inspectImport union for TS
     expect(res.summary.dwebDropped).toBe(true);
+    expect(res.summary.targetChannel).toBe('store');
     expect(res.summary.notices[0]).toBe(
-      'Dweb state in this export is not supported in the store package and was skipped.',
+      'Peer network data in this backup is not supported on this install and will be skipped.',
     );
   });
 
@@ -286,7 +287,10 @@ describe('R6 import gates', () => {
     const applied = calls.setProviderEndpoints[0].endpoints.map((e: any) => e.url);
     expect(applied).toEqual(['https://api.good.example/v1', 'http://localhost:11434']);
     if (!('notices' in res)) throw new Error('expected notices');
-    expect((res.notices as string[]).some((n) => n.includes('Dropped 3'))).toBe(true);
+    const notices = res.notices as string[];
+    expect(notices.some((n) => n.includes('Dropped 3'))).toBe(true);
+    expect(notices.some((n) => n.includes('custom provider(s)'))).toBe(true);
+    expect(notices.some((n) => /provider endpoint/i.test(n))).toBe(false);
   });
 
   test('imported declarative hooks land disabled for explicit review', async () => {
@@ -322,7 +326,11 @@ describe('R6 import gates', () => {
     expect((res.summary as any).endpointUrls).toEqual(['https://api.custom.example/v1']);
     expect((res.summary as any).hookIds).toEqual(['h1', 'h2']);
     const joined = res.summary.notices.join(' ');
+    expect(joined).toContain('custom provider(s)');
+    expect(joined).toContain('send requests to');
     expect(joined).toContain('api.custom.example');
+    expect(joined).toContain('Only proceed if you recognize them');
+    expect(/provider endpoint/i.test(joined)).toBe(false);
     expect(joined).toContain('DISABLED');
   });
 
@@ -404,9 +412,12 @@ describe('dweb identity section', () => {
     const store = inspectImport({ payload: makePayload({ dweb: { identityRecord: record } }), channel: 'store', knownSettingKeys: KNOWN_KEYS });
     if (!store.ok || !store.summary) throw new Error('expected summary');
     expect(store.summary.dwebDropped).toBe(true);
+    expect(store.summary.targetChannel).toBe('store');
     expect(store.summary.notices[0]).toBe(
-      'The peer identity in this preview backup cannot be restored by the store build and will be skipped.',
+      'The peer identity in this backup cannot be restored on this install and will be skipped.',
     );
+    expect(store.summary.notices.join(' ')).not.toContain('preview backup');
+    expect(store.summary.notices.join(' ')).not.toContain('store build');
     const preview = inspectImport({ payload: makePayload({ dweb: { identityRecord: record } }), channel: 'preview', knownSettingKeys: KNOWN_KEYS });
     if (!preview.ok || !preview.summary) throw new Error('expected summary');
     expect(preview.summary.dwebDropped).toBe(false);
@@ -414,6 +425,52 @@ describe('dweb identity section', () => {
     expect(preview.summary.requiresPassphrase).toBe(true);
     expect(preview.summary.identityDid).toBe(record.did);
     expect(preview.summary.notices.join(' ')).toContain('identity record');
+  });
+
+  test('buildExport notices stay plain while keeping structured channel and storage metadata for Details', async () => {
+    const payload = await buildExport({
+      channel: 'preview',
+      storedSettings: { devMode: true },
+      providerEndpoints: { endpoints: [{ url: 'https://api.custom.example/v1' }] },
+      secrets: {},
+      passphrase: '',
+      memory: null,
+      hooks: [],
+      skills: [],
+      dweb: { identityRecord: record },
+    });
+    const inspected = inspectImport({ payload, channel: 'store', knownSettingKeys: KNOWN_KEYS });
+    if (!inspected.ok || !inspected.summary) throw new Error('expected summary');
+    const summaryNotices = inspected.summary.notices.join(' ');
+    expect(summaryNotices).toContain('Device-bound state');
+    expect(summaryNotices).toContain('custom provider(s)');
+    expect(summaryNotices).toContain('peer identity');
+    expect(summaryNotices).toContain('will be skipped');
+    for (const internalTerm of ['provider endpoint', 'preview backup', 'store build', 'dpop-keys', 'opfs-workspaces', 'device-key', 'engine-registries']) {
+      expect(summaryNotices.toLowerCase()).not.toContain(internalTerm);
+    }
+    expect(inspected.summary.sourceChannel).toBe('preview');
+    expect(inspected.summary.targetChannel).toBe('store');
+    expect(inspected.summary.omittedDeviceBound).toContain('dpop-keys');
+    expect(inspected.summary.omittedDeviceBound).toContain('opfs-workspaces');
+
+    const applied = await applyImport({
+      payload,
+      channel: 'store',
+      knownSettingKeys: KNOWN_KEYS,
+      io: {
+        applySettings: async () => {},
+        setProviderEndpoints: async () => {},
+        setSecret: async () => {},
+        importMemory: async () => ({ written: 0, skipped: 0 }),
+        saveHook: async () => {},
+      },
+    });
+    if (!applied.ok || !('notices' in applied)) throw new Error('expected applied notices');
+    const appliedNotices = (applied.notices as string[]).join(' ');
+    for (const internalTerm of ['provider endpoint', 'preview backup', 'store build', 'dpop-keys', 'opfs-workspaces', 'device-key', 'engine-registries']) {
+      expect(appliedNotices.toLowerCase()).not.toContain(internalTerm);
+    }
   });
 
   test('applyImport adopts on preview via injected IO, passing the file passphrase through', async () => {

@@ -74,6 +74,39 @@ const describeSettingValue = (value) => {
   const encoded = JSON.stringify(value);
   return typeof encoded === 'string' ? encoded : String(value);
 };
+/**
+ * @param {{
+ *   sourceChannel?: string | null,
+ *   targetChannel?: string | null,
+ *   dwebDropped?: boolean,
+ *   identityDid?: string | null,
+ *   omittedDeviceBound?: string[],
+ * }} [source]
+ * @returns {string[]}
+ */
+const collectImportDetails = (source) => {
+  if (!source) return [];
+  const targetChannel = source.targetChannel ?? CHANNEL;
+  /** @type {string[]} */
+  const details = [];
+  /** @param {string} line */
+  const add = (line) => {
+    if (line && !details.includes(line)) details.push(line);
+  };
+  if (source.dwebDropped) {
+    const origin = source.sourceChannel || 'preview';
+    add(source.identityDid
+      ? `Peer identity records from a ${origin} backup are not supported in the ${targetChannel} build.`
+      : `Peer network data from a ${origin} backup is not supported in the ${targetChannel} build.`);
+  }
+  if (source.sourceChannel && source.sourceChannel !== targetChannel) {
+    add(`Exported from the ${source.sourceChannel} build; this install is on the ${targetChannel} build.`);
+  }
+  if (Array.isArray(source.omittedDeviceBound) && source.omittedDeviceBound.length > 0) {
+    add(`Omitted device-bound storage: ${source.omittedDeviceBound.join(', ')}.`);
+  }
+  return details;
+};
 
 /** @typedef {import('./reset-row.js').Send} Send */
 
@@ -94,6 +127,7 @@ export const TransferSection = {
     vnode.state.importInspectBusy = false;
     vnode.state.importMsg = null;             // { ok, text } | null
     vnode.state.importNotices = [];
+    vnode.state.importDetailNotices = [];
     vnode.state.identityConflict = null;
     vnode.state.replacementPending = false;
     vnode.state.importFileInput = null;
@@ -323,6 +357,7 @@ export const TransferSection = {
       ui.importSummary = null;
       ui.importPayload = null;
       ui.importNotices = [];
+      ui.importDetailNotices = [];
       ui.identityConflict = null;
       ui.replacementPending = false;
       const file = e.target.files?.[0];
@@ -479,6 +514,7 @@ export const TransferSection = {
       ui.importPayload = null; ui.importSummary = null; ui.importPass = '';
       ui.identityConflict = null; ui.replacementPending = false;
       ui.importNotices = [];
+      ui.importDetailNotices = [];
       if (ui.importFileInput) ui.importFileInput.value = '';
       if (focusFile) ui.focusImportFileOnUpdate = true;
     };
@@ -503,13 +539,15 @@ export const TransferSection = {
           } : {}),
         });
         if (reply?.ok) {
+          const preImportSummary = ui.importSummary;
           ui.importNotices = reply.notices ?? [];
+          ui.importDetailNotices = collectImportDetails(preImportSummary);
           const identityText = (/** @type {Record<string, string>} */ ({
             restored: ' The peer identity was restored.',
             replaced: ' The previous peer identity was replaced.',
             'already-present': ' The backup’s peer identity was already present.',
             'kept-local': ' The local peer identity was kept.',
-            unsupported: ' The backup’s peer identity was not supported by this build.',
+            unsupported: ' The backup’s peer identity was not supported on this install.',
             'not-present': '',
           }))[reply.identityOutcome ?? 'not-present'] ?? '';
           const recoveryText = reply.runtimeRecoveryPending
@@ -743,15 +781,18 @@ export const TransferSection = {
           ui.importSummary.skills.length > 0 ? m('li', `Skill list (metadata only): ${ui.importSummary.skills.join(', ')}`) : null,
         ]),
         ui.importSummary.notices.map((/** @type {string} */ n) => m('p.hint', n)),
-        ui.importSummary.sourceChannel && ui.importSummary.sourceChannel !== CHANNEL
-          ? [
-              m('p.hint', 'This backup came from a different Peerd install. Your saved settings still carry over, and defaults only apply to settings you have not changed.'),
-              m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
-                m('summary', 'Details'),
-                m('p.hint', `Exported from the ${ui.importSummary.sourceChannel} build; this install is on the ${CHANNEL} build.`),
-              ]),
-            ]
+        ui.importSummary.sourceChannel && ui.importSummary.sourceChannel !== (ui.importSummary.targetChannel ?? CHANNEL)
+          ? m('p.hint', 'This backup came from a different Peerd install. Your saved settings still carry over, and defaults only apply to settings you have not changed.')
           : null,
+        (() => {
+          const summaryDetails = collectImportDetails(ui.importSummary);
+          return summaryDetails.length > 0
+            ? m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+                m('summary', 'Details'),
+                summaryDetails.map((line) => m('p.hint', line)),
+              ])
+            : null;
+        })(),
         ui.importSummary.requiresPassphrase ? m('.input-row', [
           m('label', { for: 'imppass' }, 'File passphrase'),
           m('input', {
@@ -850,6 +891,12 @@ export const TransferSection = {
         ]),
       ]) : null,
       ui.importNotices.map((/** @type {string} */ n) => m('p.hint', n)),
+      Array.isArray(ui.importDetailNotices) && ui.importDetailNotices.length > 0
+        ? m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+            m('summary', 'Details'),
+            ui.importDetailNotices.map((/** @type {string} */ line) => m('p.hint', line)),
+          ])
+        : null,
       ui.importMsg ? m(ui.importMsg.ok ? 'p.transfer-status.transfer-status--success' : 'p.error.transfer-status.transfer-status--error',
         {
           id: 'transfer-import-status', tabindex: -1,

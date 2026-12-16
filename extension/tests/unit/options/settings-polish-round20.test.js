@@ -13,6 +13,7 @@ import { VoiceSection } from '/options/sections/voice.js';
 import { OcrSection } from '/options/sections/ocr.js';
 import { MemoryView } from '/options/sections/memory.js';
 import { TransferSection } from '/options/sections/transfer.js';
+import { applyImport, buildExport, inspectImport } from '/peerd-runtime/transfer/transfer.js';
 import { CostsSection } from '/options/sections/costs.js';
 import { VaultSection } from '/options/sections/vault.js';
 import { ProvidersSection } from '/options/sections/providers.js';
@@ -337,34 +338,39 @@ describe('Round 20 polish: B44-B51 and B53', () => {
 
       // 5. Transfer (Backup, Restore after interaction, invalid file alert, Debug bundle)
       m.mount(root, null);
+      /** @type {'preview' | 'store'} */
+      let importChannel = 'preview';
       /** @type {any} */
-      let transferImportReply = {
-        ok: true,
-        imported: { settings: 2, secrets: 1, providerEndpoints: 1, memoryWritten: 3, hooks: 4, dwebIdentity: 0 },
-        identityOutcome: 'not-present',
-        notices: [],
+      let overrideInspectSummary = null;
+      /** @type {any} */
+      let overrideImportReply = null;
+      const transferIo = {
+        applySettings: async () => {},
+        setProviderEndpoints: async () => {},
+        setSecret: async () => {},
+        importMemory: async (/** @type {any} */ p) => ({ written: p?.docs?.length ?? 0, skipped: 0 }),
+        saveHook: async () => {},
       };
       const artifactInspectReply = { ok: false, error: 'invalid' };
       const transferSend = async (/** @type {any} */ msg) => {
         if (msg?.type === 'session/list') return { ok: true, sessions: [] };
         if (msg?.type === 'transfer/inspectImport') {
-          return {
-            ok: true,
-            summary: {
-              settingsKeys: ['providerName'],
-              hasSecrets: false,
-              hasIdentityRecord: false,
-              dwebDropped: false,
-              memoryDocs: 1,
-              hooks: 0,
-              skills: [],
-              notices: [],
-              sourceChannel: 'other-release',
-              requiresPassphrase: false,
-            },
-          };
+          if (overrideInspectSummary) return { ok: true, summary: overrideInspectSummary };
+          return inspectImport({
+            payload: msg.payload,
+            channel: importChannel,
+            knownSettingKeys: ['providerName'],
+          });
         }
-        if (msg?.type === 'transfer/import') return transferImportReply;
+        if (msg?.type === 'transfer/import') {
+          if (overrideImportReply) return overrideImportReply;
+          return applyImport({
+            payload: msg.payload,
+            channel: importChannel,
+            knownSettingKeys: ['providerName'],
+            io: transferIo,
+          });
+        }
         if (msg?.type === 'import/inspect') return artifactInspectReply;
         return send(msg);
       };
@@ -400,15 +406,149 @@ describe('Round 20 polish: B44-B51 and B53', () => {
       await settle(30);
       expect(visibleTextOutsideDetails().includes('.peerd')).toBe(false);
 
-      // Inspecting a backup from another channel keeps build names behind Details.
       const backupInput = /** @type {HTMLInputElement | null} */ (root.querySelector('#peerd-backup-file'));
       if (!backupInput) throw new Error('backup file input missing');
-      Object.defineProperty(backupInput, 'files', {
-        configurable: true,
-        value: [{ size: 64, text: async () => JSON.stringify({ settings: { providerName: 'anthropic' } }) }],
+      const selectBackupPayload = async (/** @type {any} */ payload) => {
+        const serialized = JSON.stringify(payload);
+        Object.defineProperty(backupInput, 'files', {
+          configurable: true,
+          value: [{ size: serialized.length, text: async () => serialized }],
+        });
+        backupInput.dispatchEvent(new Event('change'));
+        await settle(30);
+      };
+      const clickApplyImport = async (/** @type {string} */ label) => {
+        const btn = /** @type {HTMLButtonElement | undefined} */ (
+          [...root.querySelectorAll('#restore-summary button')].find((b) => b.textContent === 'Apply import')
+        );
+        if (!btn) throw new Error(`Apply import button missing for ${label}`);
+        btn.click();
+        await settle(30);
+      };
+
+      // Real buildExport + inspectImport + applyImport notices with custom providers and device-bound storage.
+      const customProviderBackup = await buildExport({
+        channel: 'preview',
+        storedSettings: { providerName: 'anthropic' },
+        providerEndpoints: {
+          endpoints: [
+            { url: 'https://api.custom.example/v1' },
+            { url: 'http://evil.example/steal' },
+          ],
+        },
+        secrets: {},
+        passphrase: '',
+        memory: { version: 1, docs: [{ id: 'user', body: 'x', updatedAt: 5 }] },
+        hooks: [],
+        skills: [],
       });
-      backupInput.dispatchEvent(new Event('change'));
-      await settle(30);
+      importChannel = 'preview';
+      await selectBackupPayload(customProviderBackup);
+      expect(root.querySelector('#restore-summary') !== null).toBe(true);
+      const customSummaryVisible = visibleTextOutsideDetails();
+      expect(/provider endpoint/i.test(customSummaryVisible)).toBe(false);
+      expect(customSummaryVisible).toContain('custom provider(s)');
+      expect(customSummaryVisible).toContain('send requests to');
+      expect(customSummaryVisible).toContain('https://api.custom.example/v1');
+      expect(customSummaryVisible).toContain('Only proceed if you recognize them');
+      expect(customSummaryVisible.includes('dpop-keys')).toBe(false);
+      expect(customSummaryVisible.includes('opfs-workspaces')).toBe(false);
+      expect(customSummaryVisible.includes('device-key')).toBe(false);
+      expect(customSummaryVisible.includes('engine-registries')).toBe(false);
+      expect(/\bbuild\b/i.test(customSummaryVisible)).toBe(false);
+      const customSummaryDetails = [...root.querySelectorAll('#restore-summary details')]
+        .map((d) => d.textContent ?? '').join('\n');
+      expect(customSummaryDetails.includes('dpop-keys')).toBe(true);
+      expect(customSummaryDetails.includes('opfs-workspaces')).toBe(true);
+
+      await clickApplyImport('real custom provider import');
+      const customAfterVisible = visibleTextOutsideDetails();
+      expect(/provider endpoint/i.test(customAfterVisible)).toBe(false);
+      expect(customAfterVisible).toContain('custom provider(s)');
+      expect(customAfterVisible).toContain('https://api.custom.example/v1');
+      expect(customAfterVisible).toContain('http://evil.example/steal');
+      expect(customAfterVisible.includes('dpop-keys')).toBe(false);
+      expect(customAfterVisible.includes('opfs-workspaces')).toBe(false);
+      expect(customAfterVisible.includes('device-key')).toBe(false);
+      expect(customAfterVisible.includes('engine-registries')).toBe(false);
+      expect(/\bbuild\b/i.test(customAfterVisible)).toBe(false);
+      expect(root.querySelector('#transfer-import-status')?.textContent).toContain('1 setting(s)');
+      expect(root.querySelector('#transfer-import-status')?.textContent).toContain('1 custom provider(s)');
+      const customAfterDetails = [...root.querySelectorAll('details')]
+        .map((d) => d.textContent ?? '').join('\n');
+      expect(customAfterDetails.includes('dpop-keys')).toBe(true);
+      expect(customAfterDetails.includes('opfs-workspaces')).toBe(true);
+
+      // Real preview backup with a peer identity imported on the store channel:
+      // keep the skip-identity warning visible and move build + storage names into Details.
+      const previewIdentityBackup = await buildExport({
+        channel: 'preview',
+        storedSettings: { providerName: 'anthropic', dwebMaxPeers: 8 },
+        providerEndpoints: null,
+        secrets: {},
+        passphrase: '',
+        memory: null,
+        hooks: [],
+        skills: [],
+        dweb: {
+          identityRecord: {
+            format: 'peerd-identity-record',
+            version: 1,
+            did: 'did:key:zTestPreviewIdentity',
+            capsule: 'AAAA',
+            wrappers: [],
+            updatedAt: 1,
+          },
+        },
+      });
+      importChannel = 'store';
+      await selectBackupPayload(previewIdentityBackup);
+      expect(root.querySelector('#restore-summary') !== null).toBe(true);
+      const storeSummaryVisible = visibleTextOutsideDetails();
+      expect(storeSummaryVisible).toContain('peer identity');
+      expect(storeSummaryVisible).toContain('will be skipped');
+      expect(/preview backup/i.test(storeSummaryVisible)).toBe(false);
+      expect(/store build/i.test(storeSummaryVisible)).toBe(false);
+      expect(/\bbuild\b/i.test(storeSummaryVisible)).toBe(false);
+      expect(storeSummaryVisible.includes('dpop-keys')).toBe(false);
+      expect(storeSummaryVisible.includes('opfs-workspaces')).toBe(false);
+      const storeSummaryDetails = [...root.querySelectorAll('#restore-summary details')]
+        .map((d) => d.textContent ?? '').join('\n');
+      expect(storeSummaryDetails.includes('preview backup')).toBe(true);
+      expect(storeSummaryDetails.includes('store build')).toBe(true);
+      expect(storeSummaryDetails.includes('dpop-keys')).toBe(true);
+      expect(storeSummaryDetails.includes('opfs-workspaces')).toBe(true);
+
+      await clickApplyImport('store channel preview identity import');
+      const storeAfterVisible = visibleTextOutsideDetails();
+      expect(storeAfterVisible).toContain('peer identity');
+      expect(storeAfterVisible).toContain('will be skipped');
+      expect(/preview backup/i.test(storeAfterVisible)).toBe(false);
+      expect(/store build/i.test(storeAfterVisible)).toBe(false);
+      expect(/\bbuild\b/i.test(storeAfterVisible)).toBe(false);
+      expect(storeAfterVisible.includes('dpop-keys')).toBe(false);
+      expect(storeAfterVisible.includes('opfs-workspaces')).toBe(false);
+      const storeAfterDetails = [...root.querySelectorAll('details')]
+        .map((d) => d.textContent ?? '').join('\n');
+      expect(storeAfterDetails.includes('preview backup')).toBe(true);
+      expect(storeAfterDetails.includes('store build')).toBe(true);
+      expect(storeAfterDetails.includes('dpop-keys')).toBe(true);
+      expect(storeAfterDetails.includes('opfs-workspaces')).toBe(true);
+
+      // Inspecting a backup from another channel keeps build names behind Details.
+      overrideInspectSummary = {
+        settingsKeys: ['providerName'],
+        hasSecrets: false,
+        hasIdentityRecord: false,
+        dwebDropped: false,
+        memoryDocs: 1,
+        hooks: 0,
+        skills: [],
+        notices: [],
+        sourceChannel: 'other-release',
+        requiresPassphrase: false,
+      };
+      await selectBackupPayload({ settings: { providerName: 'anthropic' } });
       expect(root.querySelector('#restore-summary') !== null).toBe(true);
       const summaryVisible = visibleTextOutsideDetails();
       expect(summaryVisible.includes('other-release')).toBe(false);
@@ -417,32 +557,17 @@ describe('Round 20 polish: B44-B51 and B53', () => {
         .map((d) => d.textContent ?? '').join('\n');
       expect(summaryDetailsText.includes('other-release')).toBe(true);
 
-      // Applying the import must not mention "provider endpoint(s)" in the result.
-      const applyBtn = /** @type {HTMLButtonElement | undefined} */ (
-        [...root.querySelectorAll('#restore-summary button')].find((b) => b.textContent === 'Apply import')
-      );
-      if (!applyBtn) throw new Error('Apply import button missing');
-      applyBtn.click();
-      await settle(30);
-      expect(/provider endpoint/i.test(visibleTextOutsideDetails())).toBe(false);
-      expect(root.querySelector('#transfer-import-status')?.textContent).toContain('2 setting(s)');
-
       // Partial import failure also avoids "provider endpoint(s)".
-      transferImportReply = {
+      overrideImportReply = {
         ok: false,
         error: 'import-partial',
         failure: 'write-failed',
         partial: { settings: 1, secrets: 1, providerEndpoints: 2, memoryWritten: 1, hooks: 0 },
       };
-      backupInput.dispatchEvent(new Event('change'));
-      await settle(30);
-      const applyPartialBtn = /** @type {HTMLButtonElement | undefined} */ (
-        [...root.querySelectorAll('#restore-summary button')].find((b) => b.textContent === 'Apply import')
-      );
-      if (!applyPartialBtn) throw new Error('Apply import button missing for partial test');
-      applyPartialBtn.click();
-      await settle(30);
+      await clickApplyImport('partial import test');
       expect(/provider endpoint/i.test(visibleTextOutsideDetails())).toBe(false);
+      overrideInspectSummary = null;
+      overrideImportReply = null;
 
       // 6. Costs
       m.mount(root, null);
