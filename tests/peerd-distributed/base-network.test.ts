@@ -1143,6 +1143,111 @@ test('B01 review: batch re-checks all zero results including the last one when a
   }
 });
 
+test('B01 final-wait recheck: holding the third manifest request never leaves the last zero unchecked or returns zero for a reshared release', async () => {
+  for (const mode of ['app1-req3-with-download', 'app1-req3-without-download', 'app2-req3-with-download'] as const) {
+    let clock = 1000;
+    let interceptHash = '';
+    let manifestReqs = 0;
+    let thirdCheckHeld!: () => void;
+    let releaseThirdCheck!: () => void;
+    const thirdCheckHeldPromise = new Promise<void>((resolve) => { thirdCheckHeld = resolve; });
+    const thirdCheckGate = new Promise<void>((resolve) => { releaseThirdCheck = resolve; });
+
+    const maker = await spawn(`b01-req3-maker-${mode}`, { now: () => clock });
+    const readerIdentity = await generateIdentity();
+    const readerMesh = createRoomMesh({ roomId: 'base', identity: readerIdentity });
+    const wrappedReaderMesh = {
+      ...readerMesh,
+      contentChannel: (peerDid: string) => {
+        const ch = readerMesh.contentChannel(peerDid);
+        if (!ch) return ch;
+        const origSend = ch.send.bind(ch);
+        return {
+          ...ch,
+          send: async (msg: any, opts?: any) => {
+            if (interceptHash && msg?.t === 'MANIFEST_REQ' && msg.hash === interceptHash) {
+              manifestReqs += 1;
+              if (manifestReqs === 3) {
+                thirdCheckHeld();
+                await thirdCheckGate;
+              }
+            }
+            return origSend(msg, opts);
+          },
+        };
+      },
+    };
+    const reader = {
+      identity: readerIdentity,
+      mesh: readerMesh,
+      base: await createBaseNetwork({
+        identity: readerIdentity,
+        mesh: wrappedReaderMesh,
+        meta: () => ({ name: `b01-req3-reader-${mode}` }),
+        now: () => clock,
+      }),
+      label: `b01-req3-reader-${mode}`,
+    };
+    try {
+      await link(maker, reader);
+      const app1Opts = { name: 'Withdrawn first', entry: 'index.html', files: { 'index.html': `withdrawn-1-${mode}` } };
+      const app2Opts = { name: 'Withdrawn second', entry: 'index.html', files: { 'index.html': `withdrawn-2-${mode}` } };
+      const app1 = await maker.base.publishApp(app1Opts);
+      const app2 = await maker.base.publishApp(app2Opts);
+      const original1 = await maker.base.fetchApp(app1.uri);
+      const original2 = await maker.base.fetchApp(app2.uri);
+      await maker.base.announceProvider(app1.uri);
+      await maker.base.announceProvider(app2.uri);
+      expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, 1]);
+
+      await maker.base.unshareApp({ publisher: maker.identity.did, hash: app1.hash });
+      await maker.base.unshareApp({ publisher: maker.identity.did, hash: app2.hash });
+      expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([0, 0]);
+
+      const holdApp2 = mode === 'app2-req3-with-download';
+      const target = holdApp2 ? app1 : app2;
+      const targetOpts = holdApp2 ? app1Opts : app2Opts;
+      const targetOriginal = holdApp2 ? original1 : original2;
+      interceptHash = holdApp2 ? app2.hash : app1.hash;
+
+      const batchPromise = reader.base.knownSeederCounts([app1, app2]);
+      await thirdCheckHeldPromise;
+
+      const origAnnounce = maker.base.node.dht.announceProvider;
+      let releaseAnnounce!: () => void;
+      const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
+      maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
+        await announceGate;
+        return origAnnounce(key, entry, opts);
+      };
+
+      const reshared = await maker.base.publishApp({ ...targetOpts, created: target.created, expectedHash: target.hash });
+      expect(reshared.uri).toBe(target.uri);
+
+      if (mode !== 'app1-req3-without-download') {
+        const beforeDl = await reader.base.fetchApp(target.uri, { timeoutMs: 500 });
+        expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
+        expect(beforeDl.payload).toEqual(targetOriginal.payload);
+      }
+
+      interceptHash = '';
+      releaseThirdCheck();
+      expect(await batchPromise).toEqual(holdApp2 ? [null, 0] : [0, null]);
+
+      const afterDl = await reader.base.fetchApp(target.uri, { timeoutMs: 500 });
+      expect(afterDl.manifest.publisher).toBe(maker.identity.did);
+      expect(afterDl.payload).toEqual(targetOriginal.payload);
+
+      releaseAnnounce();
+      maker.base.node.dht.announceProvider = origAnnounce;
+      await maker.base.announceProvider(reshared.uri);
+      expect(await reader.base.knownSeederCounts([app1, app2])).toEqual(holdApp2 ? [1, 0] : [0, 1]);
+    } finally {
+      for (const peer of [maker, reader]) peer.base.close();
+    }
+  }
+});
+
 test('B01 race 3: claim in transit subtracts elapsed request time before caching and counting', async () => {
   const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
 

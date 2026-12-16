@@ -175,6 +175,7 @@ export const createBaseNetwork = async ({
       if (maker && resp.manifest.publisher !== maker) return 'absent';
       assertBundleWithinLimits(resp.manifest);
       if (!(await verifyManifest(resp.manifest)).ok) return 'absent';
+      noteObservedRemoteService(hash);
       return 'serving';
     } catch {
       return 'unknown';
@@ -241,6 +242,19 @@ export const createBaseNetwork = async ({
   /** @param {string} did */
   const isBlocked = (did) => userBlocked(did) || blocklist.has(did);
   let contributionGeneration = 0;
+  /** @type {Map<string, number>} */
+  const observedServiceSeq = new Map();
+  let observedServiceTick = 0;
+  /** @param {string} hash */
+  const noteObservedRemoteService = (hash) => {
+    observedServiceTick += 1;
+    observedServiceSeq.delete(hash);
+    observedServiceSeq.set(hash, observedServiceTick);
+    if (observedServiceSeq.size > 512) {
+      const oldest = observedServiceSeq.keys().next().value;
+      if (oldest !== undefined) observedServiceSeq.delete(oldest);
+    }
+  };
   const retrievalHistory = createRetrievalHistory({ now });
   /** @param {string} did @param {string} [reason] */
   const block = (did, reason) => { contributionGeneration += 1; retrievalHistory.clear(); if (reason !== 'user-policy') blocklist.add(did); audit?.('dwapp_publisher_blocked', { did, reason }); };
@@ -666,6 +680,9 @@ export const createBaseNetwork = async ({
     // why: a ban/unban during a transfer cannot resurrect pre-policy history.
     // Evidence is local to the exact verified version and the live host lifetime.
     if (!closed && generation === contributionGeneration) {
+      if (result.verifiedContributors.some((provider) => provider !== identity.did && !isBlocked(provider))) {
+        noteObservedRemoteService(hash);
+      }
       library.observeContributors(result.manifest.publisher, hash,
         result.verifiedContributors.filter((provider) => provider !== identity.did));
     }
@@ -1024,6 +1041,7 @@ export const createBaseNetwork = async ({
           ...(maker && maker !== identity.did && !isBlocked(maker) && dial?.retrieval ? [maker] : []),
         ])];
 
+        const serviceSeqAtCheck = observedServiceSeq.get(hash) ?? 0;
         if (servicePeers.length > 0) {
           const verdicts = await probePeers(servicePeers);
           if (verdicts.some(({ status }) => status !== 'absent')) return null;
@@ -1043,9 +1061,11 @@ export const createBaseNetwork = async ({
         const settledOnline = readOnline();
         const settledClaims = (node.dht.cachedProviders(key) ?? [])
           .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
-        if (settledOnline.size > 0 && peerSetEpoch === epochAtServiceCheck && samePeerSet(finalOnline, settledOnline) && settledClaims.length === 0) {
+        if (settledOnline.size > 0 && peerSetEpoch === epochAtServiceCheck && samePeerSet(finalOnline, settledOnline)
+            && settledClaims.length === 0 && (observedServiceSeq.get(hash) ?? 0) === serviceSeqAtCheck) {
           const recheckZero = () => {
             if (closed || isLocalServing()) return null;
+            if ((observedServiceSeq.get(hash) ?? 0) !== serviceSeqAtCheck) return null;
             const nowOnline = readOnline();
             const nowClaims = (node.dht.cachedProviders(key) ?? [])
               .filter((/** @type {string} */ peer) => peer !== identity.did && !isBlocked(peer));
@@ -1061,7 +1081,7 @@ export const createBaseNetwork = async ({
               if (recheckZero() !== 0) return false;
               if (servicePeers.length === 0) return true;
               const verdicts = await probePeers(servicePeers);
-              return verdicts.every(({ status }) => status === 'absent');
+              return verdicts.every(({ status }) => status === 'absent') && recheckZero() === 0;
             },
           };
         }
@@ -1095,11 +1115,32 @@ export const createBaseNetwork = async ({
             .filter(({ order }) => order < pass2Done)
             .map(({ index }) => index);
           if (earlierZeros.length > 0) {
+            let pass3Done = 0;
+            /** @type {number | null} */
+            let lastPass3Index = null;
             await Promise.all(earlierZeros.map(async (index) => {
               const result = settled[index];
               if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
-              if (!(await result.value.reprobe())) cleared.add(index);
+              const stillZero = await result.value.reprobe();
+              pass3Done += 1;
+              if (!stillZero) cleared.add(index);
+              else lastPass3Index = index;
             }));
+            // Re-check every surviving zero that did not finish last in pass 3
+            // (including the last result of pass 2) so a wait during pass 3
+            // cannot leave a reshared release reporting zero.
+            if (pass3Done > 0) {
+              const remainingZeros = survivedPass2
+                .map(({ index }) => index)
+                .filter((index) => index !== lastPass3Index && !cleared.has(index));
+              if (remainingZeros.length > 0) {
+                await Promise.all(remainingZeros.map(async (index) => {
+                  const result = settled[index];
+                  if (result.status !== 'fulfilled' || !result.value || result.value.kind !== 'zero') return;
+                  if (!(await result.value.reprobe())) cleared.add(index);
+                }));
+              }
+            }
           }
         }
       }
