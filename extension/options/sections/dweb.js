@@ -19,9 +19,28 @@ import { VaultGate } from '/sidepanel/components/vault-gate-lazy.js';
 
 /** @typedef {import('./reset-row.js').Send} Send */
 
+// Same 3s cadence Home's Network view uses while visible.
+const STATUS_POLL_MS = 3_000;
+
+const isPageVisible = () => typeof document === 'undefined'
+  || (document.hidden !== true && document.visibilityState !== 'hidden');
+
+/** @param {any} attrs */
+const isVaultUnlocked = (attrs) => Boolean(
+  attrs?.state?.vault?.initialized === true && attrs?.state?.vault?.locked === false,
+);
+
+/** @param {any} attrs */
+const vaultStateKey = (attrs) => {
+  const vault = attrs?.state?.vault;
+  if (!vault || typeof vault !== 'object') return 'unknown';
+  return `${Boolean(vault.initialized)}:${Boolean(vault.locked)}:${Number.isFinite(vault.unlockedAt) ? vault.unlockedAt : ''}`;
+};
+
 /** @param {any} status */
 const isNetworkConnected = (status) => {
   if (!status || typeof status !== 'object') return false;
+  if (status.liveUnavailable === true) return false;
   if (status.connected === true) return true;
   if (status.running === true) {
     if (status.rendezvous === 'up') return true;
@@ -32,16 +51,37 @@ const isNetworkConnected = (status) => {
   return false;
 };
 
+/** @param {any} status */
+const isNetworkConnecting = (status) => {
+  if (!status || typeof status !== 'object') return false;
+  if (status.liveUnavailable === true) return false;
+  if (isNetworkConnected(status)) return false;
+  return status.running === true;
+};
+
+/** @param {any} status @param {boolean} vaultUnlocked @param {boolean} dwebEnabled */
+const isSavedIdentityConfirmed = (status, vaultUnlocked, dwebEnabled) => {
+  if (!dwebEnabled || !vaultUnlocked) return false;
+  if (!status || typeof status !== 'object') return false;
+  if (status.liveUnavailable === true) return false;
+  if (status.running !== true) return false;
+  if (typeof status.did !== 'string' || !status.did) return false;
+  if (status.identitySaved !== true) return false;
+  if (status.fetchedWhileUnlocked === false) return false;
+  return true;
+};
+
 export const DwebSection = {
   /** @param {{ attrs?: { state?: any, send?: Send, loadStatus?: () => Promise<any> }, state: any }} vnode */
   oninit(vnode) {
-    vnode.state.dwebStatus = null;             // { available, phase, did, running?, rendezvous?, linkedCount?, connected?, liveUnavailable? }
+    vnode.state.dwebStatus = null;             // { available, phase, did, identitySaved?, running?, rendezvous?, linkedCount?, connected?, liveUnavailable?, fetchedWhileUnlocked? }
     vnode.state.dwebBusy = false;
     vnode.state.dwebError = null;
     vnode.state.dwebStopIncomplete = false;
     vnode.state.dwebOutcomeUnknown = false;
     vnode.state.latestAttrs = vnode.attrs;
     vnode.state.lastDwebEnabled = !!vnode.attrs?.state?.settings?.dwebEnabled;
+    vnode.state.lastVaultKey = vaultStateKey(vnode.attrs);
     vnode.state.fetchSeq = 0;
     vnode.state.removed = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -51,6 +91,18 @@ export const DwebSection = {
         clearTimeout(vnode.state.pollTimer);
         vnode.state.pollTimer = null;
       }
+    };
+    const schedulePoll = () => {
+      cancelPoll();
+      if (!DWEB_ENABLED || vnode.state.removed || !vnode.state.lastDwebEnabled) return;
+      if (typeof vnode.state.latestAttrs?.loadStatus === 'function') return;
+      if (!isPageVisible()) return;
+      vnode.state.pollTimer = setTimeout(() => {
+        vnode.state.pollTimer = null;
+        if (!vnode.state.removed && vnode.state.lastDwebEnabled && isPageVisible()) {
+          fetchStatus(vnode.state.latestAttrs, true);
+        }
+      }, STATUS_POLL_MS);
     };
     const clearLiveStatus = () => {
       cancelPoll();
@@ -62,7 +114,10 @@ export const DwebSection = {
           running: false,
           rendezvous: 'none',
           linkedCount: 0,
+          did: null,
+          identitySaved: false,
           liveUnavailable: false,
+          fetchedWhileUnlocked: false,
         };
       }
     };
@@ -73,47 +128,87 @@ export const DwebSection = {
       const enabled = typeof enabledOverride === 'boolean'
         ? enabledOverride
         : !!attrs?.state?.settings?.dwebEnabled;
-      const seq = ++vnode.state.fetchSeq;
       const customLoad = typeof attrs?.loadStatus === 'function';
+      if (enabled && !customLoad && !isPageVisible()) return;
+      const seq = ++vnode.state.fetchSeq;
+      const unlockedAtStart = isVaultUnlocked(attrs);
       const loadStatus = attrs?.loadStatus ?? (async () => {
-        const [clientStatus, liveInfo] = await Promise.all([
+        const [clientStatus, liveResult] = await Promise.all([
           loadDweb().then((client) => client.getStatus()).catch(() => null),
           enabled
-            ? attrs?.send?.({ type: 'dweb/distributed/info' }).catch(() => null)
-            : Promise.resolve(null),
+            ? Promise.resolve()
+                .then(() => attrs?.send?.({ type: 'dweb/distributed/info' }))
+                .then((reply) => ({ ok: true, reply }), () => ({ ok: false, reply: null }))
+            : Promise.resolve({ ok: true, reply: null }),
         ]);
-        if (!clientStatus && !liveInfo) return null;
-        const hasLive = !!(liveInfo && liveInfo.ok !== false && typeof liveInfo.running === 'boolean');
+        const baseMeta = clientStatus
+          ? { available: clientStatus.available, phase: clientStatus.phase }
+          : {};
+        if (!enabled) {
+          return clientStatus ? { ...baseMeta, did: null } : null;
+        }
+        const liveInfo = liveResult.ok ? liveResult.reply : null;
+        const hasLive = Boolean(
+          liveInfo
+          && typeof liveInfo === 'object'
+          && liveInfo.ok !== false
+          && typeof liveInfo.running === 'boolean',
+        );
+        if (!hasLive) {
+          return {
+            ...baseMeta,
+            did: null,
+            identitySaved: false,
+            liveUnavailable: true,
+            fetchedWhileUnlocked: false,
+          };
+        }
+        const liveDid = typeof liveInfo.did === 'string' && liveInfo.did ? liveInfo.did : null;
         return {
-          ...(clientStatus ?? {}),
-          ...(hasLive ? {
-            running: liveInfo.running,
-            rendezvous: liveInfo.rendezvous,
-            linkedCount: liveInfo.linkedCount,
-            did: liveInfo.did || clientStatus?.did || null,
-          } : {}),
-          ...(enabled && liveInfo?.ok === false ? { liveUnavailable: true } : {}),
+          ...baseMeta,
+          running: liveInfo.running,
+          rendezvous: liveInfo.rendezvous,
+          linkedCount: liveInfo.linkedCount,
+          did: liveDid,
+          identitySaved: liveInfo.identitySaved === true,
+          liveUnavailable: false,
+          fetchedWhileUnlocked: unlockedAtStart && isVaultUnlocked(vnode.state.latestAttrs),
         };
       });
-      loadStatus()
+      Promise.resolve()
+        .then(() => loadStatus())
         .then((/** @type {any} */ s) => {
           if (vnode.state.removed || seq !== vnode.state.fetchSeq) return;
           vnode.state.dwebStatus = s;
-          if (enabled && !customLoad && s && !s.liveUnavailable && !isNetworkConnected(s)) {
-            vnode.state.pollTimer = setTimeout(() => {
-              vnode.state.pollTimer = null;
-              if (!vnode.state.removed && vnode.state.lastDwebEnabled) {
-                fetchStatus(vnode.state.latestAttrs, true);
-              }
-            }, 2_500);
-          }
+          if (enabled && !customLoad) schedulePoll();
           m.redraw();
         })
-        .catch(() => {});
+        .catch(() => {
+          if (vnode.state.removed || seq !== vnode.state.fetchSeq) return;
+          vnode.state.dwebStatus = enabled
+            ? { liveUnavailable: true, did: null, identitySaved: false, fetchedWhileUnlocked: false }
+            : null;
+          if (enabled && !customLoad) schedulePoll();
+          m.redraw();
+        });
+    };
+    const onVisibility = () => {
+      if (vnode.state.removed) return;
+      if (!isPageVisible()) {
+        cancelPoll();
+        return;
+      }
+      if (vnode.state.lastDwebEnabled && typeof vnode.state.latestAttrs?.loadStatus !== 'function') {
+        fetchStatus(vnode.state.latestAttrs, true);
+      }
     };
     vnode.state.fetchStatus = fetchStatus;
     vnode.state.clearLiveStatus = clearLiveStatus;
     vnode.state.cancelPoll = cancelPoll;
+    vnode.state.onVisibility = onVisibility;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     fetchStatus(vnode.attrs);
   },
 
@@ -121,13 +216,23 @@ export const DwebSection = {
   onbeforeupdate(vnode) {
     vnode.state.latestAttrs = vnode.attrs;
     const enabled = !!vnode.attrs?.state?.settings?.dwebEnabled;
-    if (enabled !== vnode.state.lastDwebEnabled) {
-      vnode.state.lastDwebEnabled = enabled;
-      if (enabled) {
-        vnode.state.fetchStatus?.(vnode.attrs, true);
-      } else {
-        vnode.state.clearLiveStatus?.();
+    const nextVaultKey = vaultStateKey(vnode.attrs);
+    const enabledChanged = enabled !== vnode.state.lastDwebEnabled;
+    const vaultChanged = nextVaultKey !== vnode.state.lastVaultKey;
+    vnode.state.lastDwebEnabled = enabled;
+    vnode.state.lastVaultKey = nextVaultKey;
+    if (enabledChanged && !enabled) {
+      vnode.state.clearLiveStatus?.();
+    } else if (enabled && (enabledChanged || vaultChanged)) {
+      if (vaultChanged && vnode.state.dwebStatus) {
+        vnode.state.dwebStatus = {
+          ...vnode.state.dwebStatus,
+          did: null,
+          identitySaved: false,
+          fetchedWhileUnlocked: false,
+        };
       }
+      vnode.state.fetchStatus?.(vnode.attrs, true);
     }
   },
 
@@ -136,6 +241,9 @@ export const DwebSection = {
     vnode.state.removed = true;
     vnode.state.fetchSeq += 1;
     vnode.state.cancelPoll?.();
+    if (typeof document !== 'undefined' && vnode.state.onVisibility) {
+      document.removeEventListener('visibilitychange', vnode.state.onVisibility);
+    }
   },
 
   /** @param {{ attrs: { state: any, send: Send }, state: any }} vnode */
@@ -207,12 +315,15 @@ export const DwebSection = {
         ? rawPhase.trim()
         : null);
     const did = typeof ui.dwebStatus?.did === 'string' && ui.dwebStatus.did ? ui.dwebStatus.did : null;
+    const vaultUnlocked = isVaultUnlocked({ state });
+    const savedIdentityConfirmed = isSavedIdentityConfirmed(ui.dwebStatus, vaultUnlocked, dwebEnabled);
     const connected = isNetworkConnected(ui.dwebStatus);
-    const networkStatus = ui.dwebStatus ? m.fragment({}, [
-      m('p.hint', did
-        ? ['Your sharing identity is saved on this computer. ',
-          m('a', { href: '#!/transfer' }, 'Back up or restore this identity.')]
-        : 'Your sharing identity is created when you first join the network and stays on this computer.'),
+    const connecting = isNetworkConnecting(ui.dwebStatus);
+    const networkStatus = (savedIdentityConfirmed || phase || did) ? m.fragment({}, [
+      savedIdentityConfirmed ? m('p.hint', [
+        'Your sharing identity is saved on this computer. ',
+        m('a', { href: '#!/transfer' }, 'Back up or restore this identity.'),
+      ]) : null,
       (phase || did) ? m('details.dweb-details', [
         m('summary', 'Technical details'),
         phase ? m('p.hint', `Protocol phase: ${phase}.`) : null,
@@ -233,9 +344,9 @@ export const DwebSection = {
           : dwebEnabled
             ? (connected
               ? 'Peerd is connected so you can discover, add, and share apps with other people.'
-              : ui.dwebStatus?.liveUnavailable
-                ? 'On. Discover, add, and share apps with other people.'
-                : 'Peerd is connecting so you can discover, add, and share apps with other people.')
+              : connecting
+                ? 'Peerd is connecting so you can discover, add, and share apps with other people.'
+                : 'On. Discover, add, and share apps with other people.')
             : 'Off. Turn this on to discover, add, and share apps with other people.',
       why: dwebEnabled
         ? 'This connects Peerd to other people so you can discover, download, '

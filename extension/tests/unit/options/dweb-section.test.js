@@ -172,7 +172,10 @@ describe('options.dweb live-stop status', () => {
     const root = document.createElement('div');
     document.body.appendChild(root);
     const state = { settings: { dwebEnabled: true, dwebAgentEnabled: false }, vault: { initialized: true, locked: false } };
-    const status = /** @type {any} */ ({ available: true, phase: 1, did: null });
+    const status = /** @type {any} */ ({
+      available: true, phase: 1, did: null,
+      running: true, rendezvous: 'connecting', linkedCount: 0,
+    });
     m.mount(root, {
       view: () => m(DwebSection, {
         state,
@@ -309,6 +312,370 @@ describe('options.dweb live-stop status', () => {
     } finally {
       m.mount(root, null);
       root.remove();
+    }
+  });
+
+  it('B38: keeps polling at Home interval while visible and stops when hidden or closed', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let nextTimerId = 900_000;
+    /** @type {Map<number, { fn: () => void, ms: number }>} */
+    const scheduled = new Map();
+    /** @type {number[]} */
+    const delays = [];
+    globalThis.setTimeout = /** @type {any} */ ((/** @type {any} */ fn, /** @type {number} */ ms = 0, /** @type {any[]} */ ...args) => {
+      if (typeof ms === 'number' && ms >= 1000) {
+        const id = ++nextTimerId;
+        delays.push(ms);
+        scheduled.set(id, { fn: () => fn(...args), ms });
+        return id;
+      }
+      return realSetTimeout(fn, ms, ...args);
+    });
+    globalThis.clearTimeout = /** @type {any} */ ((/** @type {any} */ id) => {
+      if (scheduled.has(id)) {
+        scheduled.delete(id);
+        return;
+      }
+      realClearTimeout(id);
+    });
+    const flushPoll = () => {
+      const first = scheduled.entries().next();
+      if (first.done) return false;
+      const [id, entry] = first.value;
+      scheduled.delete(id);
+      entry.fn();
+      return true;
+    };
+    const hiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden')
+      ?? Object.getOwnPropertyDescriptor(document, 'hidden');
+    const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+      ?? Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let pageHidden = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => pageHidden });
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (pageHidden ? 'hidden' : 'visible'),
+    });
+    const state = {
+      settings: { dwebEnabled: true, dwebAgentEnabled: false },
+      vault: { initialized: true, locked: false },
+    };
+    let infoCalls = 0;
+    /** @type {any} */
+    let infoReply = {
+      ok: true, running: true, rendezvous: 'connecting', linkedCount: 0,
+      did: 'did:key:z6MkPollDid1',
+    };
+    const send = async (/** @type {any} */ msg) => {
+      if (msg.type === 'dweb/distributed/info') {
+        infoCalls += 1;
+        return infoReply;
+      }
+      return { ok: true };
+    };
+    try {
+      m.mount(root, { view: () => m(DwebSection, { state, send }) });
+      await waitFor(() => infoCalls === 1 && (root.textContent ?? '').includes('Peerd is connecting'));
+      expect(delays[0]).toBe(3000);
+      expect(scheduled.size).toBe(1);
+
+      // Connected must keep polling at Home's 3s interval so a dropped connection is noticed.
+      infoReply = {
+        ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+        did: 'did:key:z6MkPollDid1',
+      };
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 2 && (root.textContent ?? '').includes('Peerd is connected'));
+      expect(scheduled.size).toBe(1);
+      expect(delays[delays.length - 1]).toBe(3000);
+
+      // Connection drops without switching Off: Settings must stop saying "connected".
+      infoReply = {
+        ok: true, running: true, rendezvous: 'connecting', linkedCount: 0,
+        did: 'did:key:z6MkPollDid1',
+      };
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 3 && (root.textContent ?? '').includes('Peerd is connecting'));
+      expect((root.textContent ?? '').includes('Peerd is connected')).toBe(false);
+      expect(scheduled.size).toBe(1);
+
+      // Hidden tab stops polling; becoming visible resumes polling.
+      pageHidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(scheduled.size).toBe(0);
+      expect(infoCalls).toBe(3);
+
+      pageHidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => infoCalls === 4);
+      expect(infoCalls).toBe(4);
+      expect(scheduled.size).toBe(1);
+
+      // Closing the section cancels the timer and removes visibility polling.
+      m.mount(root, null);
+      expect(scheduled.size).toBe(0);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(infoCalls).toBe(4);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+      if (hiddenDesc) Object.defineProperty(document, 'hidden', hiddenDesc);
+      else delete /** @type {any} */ (document).hidden;
+      if (visDesc) Object.defineProperty(document, 'visibilityState', visDesc);
+      else delete /** @type {any} */ (document).visibilityState;
+      m.mount(root, null);
+      root.remove();
+    }
+  });
+
+  it('B38: failed or empty live reads show neutral text, keep retrying, and recover without reopening Settings', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let nextTimerId = 910_000;
+    /** @type {Map<number, { fn: () => void, ms: number }>} */
+    const scheduled = new Map();
+    globalThis.setTimeout = /** @type {any} */ ((/** @type {any} */ fn, /** @type {number} */ ms = 0, /** @type {any[]} */ ...args) => {
+      if (typeof ms === 'number' && ms >= 1000) {
+        const id = ++nextTimerId;
+        scheduled.set(id, { fn: () => fn(...args), ms });
+        return id;
+      }
+      return realSetTimeout(fn, ms, ...args);
+    });
+    globalThis.clearTimeout = /** @type {any} */ ((/** @type {any} */ id) => {
+      if (scheduled.has(id)) {
+        scheduled.delete(id);
+        return;
+      }
+      realClearTimeout(id);
+    });
+    const flushPoll = () => {
+      const first = scheduled.entries().next();
+      if (first.done) return false;
+      const [id, entry] = first.value;
+      scheduled.delete(id);
+      entry.fn();
+      return true;
+    };
+    const state = {
+      settings: { dwebEnabled: true, dwebAgentEnabled: false },
+      vault: { initialized: true, locked: false },
+    };
+    /** @type {Array<() => Promise<any>>} */
+    const replies = [
+      async () => { throw new Error('ui-runtime-transport-lost'); },
+      async () => ({}),
+      async () => null,
+      async () => ({ ok: false, error: 'dweb-status-unavailable', running: false }),
+      async () => ({
+        ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+        did: 'did:key:z6MkRecoveredDid',
+      }),
+      async () => { throw new Error('ui-runtime-transport-lost'); },
+    ];
+    let infoCalls = 0;
+    const send = async (/** @type {any} */ msg) => {
+      if (msg.type === 'dweb/distributed/info') {
+        const handler = replies[Math.min(infoCalls, replies.length - 1)];
+        infoCalls += 1;
+        return handler();
+      }
+      return { ok: true };
+    };
+    const expectNeutral = () => {
+      const text = root.textContent ?? '';
+      expect(text).toContain('On. Discover, add, and share apps with other people.');
+      expect(text.includes('Peerd is connecting')).toBe(false);
+      expect(text.includes('Peerd is connected')).toBe(false);
+    };
+    try {
+      m.mount(root, { view: () => m(DwebSection, { state, send }) });
+      // 1. Rejected promise / transport lost -> neutral text + keeps retrying.
+      await waitFor(() => infoCalls === 1 && scheduled.size === 1);
+      await settle();
+      expectNeutral();
+      expect(scheduled.size).toBe(1);
+
+      // 2. Empty object reply -> neutral text + keeps retrying.
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 2 && scheduled.size === 1);
+      await settle();
+      expectNeutral();
+      expect(scheduled.size).toBe(1);
+
+      // 3. Null reply -> neutral text + keeps retrying.
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 3 && scheduled.size === 1);
+      await settle();
+      expectNeutral();
+      expect(scheduled.size).toBe(1);
+
+      // 4. Explicit error reply -> neutral text + keeps retrying.
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 4 && scheduled.size === 1);
+      await settle();
+      expectNeutral();
+      expect(scheduled.size).toBe(1);
+
+      // 5. Recovers to connected without reopening Settings.
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 5 && (root.textContent ?? '').includes('Peerd is connected'));
+      expect(root.textContent ?? '').toContain('Peerd is connected');
+      expect(scheduled.size).toBe(1);
+
+      // 6. Transport loss after connected drops back to neutral text and keeps retrying.
+      expect(flushPoll()).toBe(true);
+      await waitFor(() => infoCalls === 6 && !(root.textContent ?? '').includes('Peerd is connected'));
+      await settle();
+      expectNeutral();
+      expect(scheduled.size).toBe(1);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+      m.mount(root, null);
+      root.remove();
+    }
+  });
+
+  it('B38: does not claim a saved identity or offer backup without confirmed storage and refreshes ID on unlock', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    let state = {
+      settings: { dwebEnabled: true, dwebAgentEnabled: false },
+      vault: { initialized: true, locked: true, unlockedAt: 0 },
+    };
+    let infoCalls = 0;
+    /** @type {any} */
+    let infoReply = {
+      ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+      did: 'did:key:z6MkTempLockedId', identitySaved: false,
+    };
+    const send = async (/** @type {any} */ msg) => {
+      if (msg.type === 'dweb/distributed/info') {
+        infoCalls += 1;
+        return infoReply;
+      }
+      return { ok: true };
+    };
+    try {
+      m.mount(root, { view: () => m(DwebSection, { state, send }) });
+      await waitFor(() => infoCalls === 1 && (root.textContent ?? '').includes('Peerd is connected'));
+      // Locked vault with a temporary live ID must not claim saved identity or offer backup.
+      const lockedText = root.textContent ?? '';
+      expect(lockedText.includes('saved on this computer')).toBe(false);
+      expect(lockedText.includes('created when you first join')).toBe(false);
+      expect(root.querySelector('a[href="#!/transfer"]')).toBe(null);
+      expect(root.querySelector('details.dweb-details')?.textContent).toContain('did:key:z6MkTempLockedId');
+
+      // Unlocking while the host still holds the temporary ID (or omits identitySaved)
+      // must keep hiding the saved-identity claim and backup link.
+      state = {
+        ...state,
+        vault: { initialized: true, locked: false, unlockedAt: 1234 },
+      };
+      m.redraw.sync();
+      await waitFor(() => infoCalls === 2 && (root.textContent ?? '').includes('Peerd is connected'));
+      expect(infoCalls).toBe(2);
+      const stillTempText = root.textContent ?? '';
+      expect(stillTempText.includes('saved on this computer')).toBe(false);
+      expect(stillTempText.includes('created when you first join')).toBe(false);
+      expect(root.querySelector('a[href="#!/transfer"]')).toBe(null);
+      expect(root.querySelector('details.dweb-details')?.textContent).toContain('did:key:z6MkTempLockedId');
+
+      // Same temporary ID after unlock with no storage flag at all never counts as saved.
+      infoReply = {
+        ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+        did: 'did:key:z6MkTempLockedId',
+      };
+      state = {
+        ...state,
+        vault: { initialized: true, locked: false, unlockedAt: 1235 },
+      };
+      m.redraw.sync();
+      await waitFor(() => infoCalls === 3 && (root.textContent ?? '').includes('Peerd is connected'));
+      expect(infoCalls).toBe(3);
+      const unprovenText = root.textContent ?? '';
+      expect(unprovenText.includes('saved on this computer')).toBe(false);
+      expect(root.querySelector('a[href="#!/transfer"]')).toBe(null);
+
+      // Once the host replaces the ID with the confirmed saved vault identity,
+      // Settings shows the new ID, the saved claim, and the backup link.
+      infoReply = {
+        ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+        did: 'did:key:z6MkSavedUnlockedId', identitySaved: true,
+      };
+      state = {
+        ...state,
+        vault: { initialized: true, locked: false, unlockedAt: 1236 },
+      };
+      m.redraw.sync();
+      await waitFor(() => infoCalls === 4
+        && (root.querySelector('details.dweb-details')?.textContent ?? '').includes('did:key:z6MkSavedUnlockedId'));
+      expect(infoCalls).toBe(4);
+      const detailsText = root.querySelector('details.dweb-details')?.textContent ?? '';
+      expect(detailsText).toContain('did:key:z6MkSavedUnlockedId');
+      expect(detailsText.includes('did:key:z6MkTempLockedId')).toBe(false);
+      expect(root.textContent ?? '').toContain('Your sharing identity is saved on this computer.');
+      expect(root.querySelector('a[href="#!/transfer"]')?.textContent).toBe('Back up or restore this identity.');
+    } finally {
+      m.mount(root, null);
+      root.remove();
+    }
+
+    // Missing vault state -> Settings cannot tell -> say nothing about saving, no backup offer.
+    const rootUnknown = document.createElement('div');
+    document.body.appendChild(rootUnknown);
+    try {
+      m.mount(rootUnknown, {
+        view: () => m(DwebSection, {
+          state: { settings: { dwebEnabled: true, dwebAgentEnabled: false } },
+          send: async (/** @type {any} */ msg) => (msg.type === 'dweb/distributed/info'
+            ? { ok: true, running: true, rendezvous: 'up', linkedCount: 1, did: 'did:key:z6MkUnknownVaultDid', identitySaved: true }
+            : { ok: true }),
+        }),
+      });
+      await waitFor(() => (rootUnknown.textContent ?? '').includes('Peerd is connected'));
+      const unknownText = rootUnknown.textContent ?? '';
+      expect(unknownText.includes('saved on this computer')).toBe(false);
+      expect(unknownText.includes('created when you first join')).toBe(false);
+      expect(rootUnknown.querySelector('a[href="#!/transfer"]')).toBe(null);
+    } finally {
+      m.mount(rootUnknown, null);
+      rootUnknown.remove();
+    }
+
+    // Host reporting identitySaved: false while unlocked -> say nothing about saving, no backup offer.
+    const rootTemp = document.createElement('div');
+    document.body.appendChild(rootTemp);
+    try {
+      m.mount(rootTemp, {
+        view: () => m(DwebSection, {
+          state: {
+            settings: { dwebEnabled: true, dwebAgentEnabled: false },
+            vault: { initialized: true, locked: false, unlockedAt: 1234 },
+          },
+          send: async (/** @type {any} */ msg) => (msg.type === 'dweb/distributed/info'
+            ? {
+              ok: true, running: true, rendezvous: 'up', linkedCount: 1,
+              did: 'did:key:z6MkExplicitTempDid', identitySaved: false,
+            }
+            : { ok: true }),
+        }),
+      });
+      await waitFor(() => (rootTemp.textContent ?? '').includes('Peerd is connected'));
+      const tempText = rootTemp.textContent ?? '';
+      expect(tempText.includes('saved on this computer')).toBe(false);
+      expect(tempText.includes('created when you first join')).toBe(false);
+      expect(rootTemp.querySelector('a[href="#!/transfer"]')).toBe(null);
+    } finally {
+      m.mount(rootTemp, null);
+      rootTemp.remove();
     }
   });
 });

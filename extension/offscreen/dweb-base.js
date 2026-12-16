@@ -58,6 +58,7 @@ const warn = (...a) => console.warn('[offscreen/dweb]', ...a);
 let handle = null;    // { base, room, close } once the lobby is joined
 let vaultLockedMode = false;
 let browsingIdentityOnly = false;
+let identitySaved = false;
 let vaultUnlockEpoch = 0;
 const vaultSeqFence = createWorkerVaultSeqFence();
 const suspendPrivateWork = () => {
@@ -406,6 +407,7 @@ const baseLifecycle = makeStartStopBarrier({
     let identity;
     const preEpoch = vaultUnlockEpoch;
     browsingIdentityOnly = false;
+    identitySaved = false;
     try {
       // 1. Try unlocked vault custody first so permanent identities are always
       //    created/read in the vault and mirrored into IDB as non-extractable.
@@ -437,6 +439,7 @@ const baseLifecycle = makeStartStopBarrier({
         });
         await idb.put(DWEB_SIGNING_KEY_STORE, imported);
         identity = identityFromSigningKeyRecord(imported);
+        identitySaved = true;
         if (vaultUnlockEpoch === preEpoch) vaultLockedMode = false;
       } catch (vaultErr) {
         if (!vaultLocked) throw vaultErr;
@@ -459,6 +462,7 @@ const baseLifecycle = makeStartStopBarrier({
           : { record: null, reason: 'sync-unavailable' };
         if (loaded.record) {
           identity = identityFromSigningKeyRecord(loaded.record);
+          identitySaved = true;
         } else {
           browsingIdentityOnly = true;
           identity = await client.generateIdentity();
@@ -531,6 +535,8 @@ const baseLifecycle = makeStartStopBarrier({
     shareRollbacks.clear();
     if (policyTimer) { clearInterval(policyTimer); policyTimer = null; }
     handle = null;
+    browsingIdentityOnly = false;
+    identitySaved = false;
     log('base network stopped');
   },
 });
@@ -697,9 +703,9 @@ const status = () => (handle
 // (reading status must not join a network — maybeStartBaseNetwork on unlock
 // does that). Tolerates a cold node: every field has a running:false default.
 const info = () => {
-  if (!handle) return { running: false, did: null, rendezvous: 'none', bootstrapUrl: null, lobby: null, peers: [], peerCount: 0, linkedCount: 0, presentCount: 0, dhtSize: 0, announcedHashes: [] };
+  if (!handle) return { running: false, did: null, identitySaved: false, rendezvous: 'none', bootstrapUrl: null, lobby: null, peers: [], peerCount: 0, linkedCount: 0, presentCount: 0, dhtSize: 0, announcedHashes: [] };
   const snap = handle.base.snapshot();
-  return { running: true, did: handle.base.did, rendezvous: handle.room?.rendezvous?.() ?? 'none', bootstrapUrl: handle.url ?? null, ...snap };
+  return { running: true, did: handle.base.did, rendezvous: handle.room?.rendezvous?.() ?? 'none', bootstrapUrl: handle.url ?? null, ...snap, identitySaved: identitySaved === true };
 };
 
 // The feature host is the only lifecycle owner. Importing this module is inert:
