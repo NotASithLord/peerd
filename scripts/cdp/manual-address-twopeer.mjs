@@ -2,19 +2,17 @@
 // Only the rendezvous service is redirected to loopback. No product bytes,
 // route replies, signatures, storage writes or UI components are replaced.
 import { createServer as httpServer } from 'node:http';
-import { createServer as tlsServer } from 'node:tls';
-import { connect } from 'node:net';
-import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve, join, dirname, extname, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { packageArtifact } from '../../packaging/package.ts';
 import { checkPeerVersions } from './coop-shell-states.mjs';
-import { acceptanceRuntimeInput } from './acceptance-runtime-input.mjs';
-import { launchPeerd, attach, evalIn, rpc, unlockAndReady, waitFor, capturePage } from './e2e-harness.mjs';
+import { launchPeerd, attach, evalIn, rpc, unlockAndReady, capturePage } from './e2e-harness.mjs';
 import { digestTree, PRODUCTION_PREVIEW_CHROME_BACKGROUND_ENTRY } from './passkey-signup-lane.mjs';
-import { GIT_FIXTURE_TLS_KEY, GIT_FIXTURE_TLS_CERT, GIT_FIXTURE_SPKI_SHA256_BASE64 } from '../acceptance/git-smart-http-fixture.mjs';
+import {
+  startLocalRendezvous, prepareRuntimeTree, bounded as boundedOp, until as untilOp,
+  invoke as invokeOp, clickButton, listAppTabs,
+} from './twopeer-harness.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const cancellation = process.env.P2P_INSTALL_CANCELLATION === '1';
@@ -23,56 +21,26 @@ const randomDiscovery = process.env.P2P_RANDOM_DISCOVERY === '1';
 const output = join(repo, cancellation ? (randomDiscovery ? 'artifacts/catalog-install-cancellation-twopeer' : wasmExecution ? 'artifacts/wasm-install-cancellation-twopeer' : 'artifacts/install-cancellation-twopeer') : randomDiscovery ? (wasmExecution ? 'artifacts/random-wasm-twopeer' : 'artifacts/random-js-twopeer') : wasmExecution ? 'artifacts/discovered-wasm-twopeer' : 'artifacts/manual-address-twopeer');
 mkdirSync(output, { recursive: true });
 const temp = mkdtempSync(join(tmpdir(), 'peerd-manual-address-'));
-const sockets = new Set(), servers = [], checks = [];
-let ctx, publisher, signaling, stage = 'starting', failed = false, tunnels = 0;
+const checks = [];
+let ctx, publisher, rendezvous, stage = 'starting', failed = false;
 const evidence = { randomDiscovery, appRuntime: wasmExecution ? 'wasm' : 'javascript', scope: wasmExecution
   ? 'Actual packaged Preview discovery, signed binary transfer, installation and WASM execution in the opaque App runner over native loopback WebRTC. Public WAN and standalone WASI remain separate gates.'
   : randomDiscovery ? 'Actual packaged Preview catalog, direct tile selection, signed JS transfer, installation and JavaScript execution in the opaque App runner over native loopback WebRTC. Public WAN remains separate.'
   : 'Actual packaged Preview Home, custody routes, storage and native loopback WebRTC. Open acceptance proves navigation to the installed App tab; iframe execution and public WAN are separate gates.' };
 const report = () => writeFileSync(join(output, 'result.json'), JSON.stringify({ ok: !failed && stage === 'complete', stage, checks, evidence }, null, 2));
 const check = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); report(); if (!ok) throw new Error(name); };
-const bounded = async (name, operation, ms = 20_000) => {
-  stage = name; report(); let timer;
-  try { return await Promise.race([operation(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${name} deadline`)), ms); })]); }
-  finally { clearTimeout(timer); }
-};
+const onStage = (name) => { stage = name; report(); };
+const bounded = (name, operation, ms = 20_000) => boundedOp(name, operation, ms, onStage);
 const watchdog = setTimeout(() => { failed = true; evidence.error = `whole-run deadline at ${stage}`; report(); process.exit(1); }, 420_000);
-const track = socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); return socket; };
-const listen = async server => { servers.push(server); server.on('connection', track); await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes); }); return server.address().port; };
-const bridge = (a, b) => { a.on('error', () => b.destroy()); b.on('error', () => a.destroy()); a.on('close', () => b.destroy()); b.on('close', () => a.destroy()); a.pipe(b); b.pipe(a); };
 const evaluate = (page, expression) => bounded(stage, () => evalIn(page, expression, true));
 // Peer-derived addresses and identities cross CDP as data, never source text.
-const invoke = (page, functionDeclaration, values) => bounded(stage, async () => {
-  const global = await page.send('Runtime.evaluate', { expression: 'globalThis' });
-  const objectId = global.result?.objectId;
-  if (!objectId) throw new Error('page global unavailable');
-  try {
-    const result = await page.send('Runtime.callFunctionOn', {
-      objectId, functionDeclaration, arguments: values.map(value => ({ value })),
-      returnByValue: true, awaitPromise: true,
-    });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result?.value;
-  } finally { await page.send('Runtime.releaseObject', { objectId }); }
-});
+const invoke = (page, functionDeclaration, values) => invokeOp(page, functionDeclaration, values, 20_000);
 const call = message => bounded(stage, () => rpc(ctx.page, message));
-const until = (name, probe, ms = 30_000) => bounded(name, async () => {
-  const result = await waitFor(probe, { budgetMs: ms, pollMs: 100 });
-  if (!result) throw new Error(`${name}: condition not reached`);
-  return result;
-}, ms + 1000);
+const until = (name, probe, ms = 30_000) => untilOp(name, probe, ms, onStage);
 // `within` scopes the match: the Discover app page reuses words such as
 // "Discover" (its back link) and "Open" that also appear on the rail and tiles.
-const click = (text, within = null) => invoke(ctx.page, `function(text, within) {
-  const scope = within ? document.querySelector(within) : document;
-  const button = scope && [...scope.querySelectorAll('button')].find(b => b.textContent.trim() === text && !b.disabled);
-  if (!button) throw new Error('missing enabled button: ' + text);
-  button.click();
-  // Each caller awaits its actual outcome. Open can hide Home and suspend RAF.
-  return true;
-}`, [text, within]);
-const appTabs = () => bounded(stage, async () => (await (await fetch(`http://127.0.0.1:${ctx.port}/json/list`)).json())
-  .filter(target => target.type === 'page' && target.url.startsWith(`chrome-extension://${ctx.sw.id}/engine-tabs/app-tab/`)));
+const click = (text, within = null) => clickButton(ctx.page, text, within);
+const appTabs = () => bounded(stage, () => listAppTabs(ctx));
 const screenshot = name => bounded(`capture ${name}`, async () => writeFileSync(join(output, `${name}.png`), await capturePage(ctx.page)));
 const screenshotReceipt = async name => {
   await evalIn(ctx.page, `(()=>{
@@ -106,43 +74,27 @@ const failureDiagnostic = async (name, operation) => {
   catch (error) { evidence[name] = { unavailable: String(error?.message ?? error) }; }
   finally { clearTimeout(timer); report(); }
 };
-process.on('exit', () => { signaling?.kill('SIGKILL'); for (const socket of sockets) socket.destroy(); for (const server of servers) server.close(); rmSync(temp, { recursive: true, force: true }); });
+process.on('exit', () => { rendezvous?.close(); rmSync(temp, { recursive: true, force: true }); });
 
 try {
-  signaling = spawn(process.execPath, [join(repo, 'signaling-node/bun-server.mjs')], { env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
-  const signalPort = await bounded('local signaling', () => new Promise((yes, no) => {
-    let out = '';
-    signaling.stdout.on('data', chunk => { out = (out + String(chunk)).slice(-4096); const match = out.match(/ws:\/\/localhost:(\d+)\/rendezvous/); if (match) yes(Number(match[1])); });
-    signaling.once('exit', () => no(new Error('signaling exited')));
-  }), 10_000);
-  const tlsPort = await listen(tlsServer({ key: GIT_FIXTURE_TLS_KEY, cert: GIT_FIXTURE_TLS_CERT }, socket => bridge(socket, track(connect(signalPort, '127.0.0.1')))));
-  const proxy = httpServer((_req, res) => { res.writeHead(403); res.end(); });
-  proxy.on('connect', (req, client, head) => {
-    if (req.url !== 'bootstrap.peerd.ai:443' || req.headers['proxy-authorization']) { client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
-    tunnels++;
-    const target = track(connect(tlsPort, '127.0.0.1'));
-    target.once('connect', () => { client.write('HTTP/1.1 200 Connection Established\r\n\r\n'); if (head.length) target.write(head); bridge(client, target); });
-    target.on('error', () => client.destroy());
-  });
-  const proxyPort = await listen(proxy);
-  const supplied = acceptanceRuntimeInput(process.argv.slice(2), JSON.parse(readFileSync(join(repo, 'package.json'))).version);
+  rendezvous = await startLocalRendezvous(repo, onStage);
+  const { signalPort } = rendezvous;
+  const runtime = await prepareRuntimeTree(repo, process.argv.slice(2), temp, onStage);
+  const { tree, supplied, originalDigest } = runtime;
   const ext = supplied ?? join(repo, 'extension');
-  const httpPort = await listen(httpServer((req, res) => {
+  const httpPort = await rendezvous.listen(httpServer((req, res) => {
     const path = resolve(ext, '.' + new URL(req.url, 'http://localhost').pathname);
     if (path === ext) { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>Manual address publisher</title>'); return; }
     if (!path.startsWith(ext + sep)) { res.writeHead(403); res.end(); return; }
     try { const bytes = readFileSync(path); res.writeHead(200, { 'content-type': extname(path) === '.js' ? 'text/javascript' : 'application/octet-stream' }); res.end(bytes); }
     catch { res.writeHead(404); res.end(); }
   }));
-  if (!supplied) await bounded('package Preview', () => packageArtifact({ channel: 'preview', browser: 'chrome', version: JSON.parse(readFileSync(join(repo, 'package.json'))).version, sign: false, verify: true, sourceRoot: repo, artifactRoot: join(temp, 'package') }), 60_000);
-  const tree = supplied ?? join(temp, 'package/staging/preview-chrome');
-  evidence.runtimeInput = supplied ? 'supplied-runtime' : 'packaged-preview';
+  evidence.runtimeInput = runtime.runtimeInput;
   if (supplied) evidence.scope = evidence.scope.replace('Actual packaged Preview', 'Actual supplied runtime');
-  evidence.runtimeVersion = JSON.parse(readFileSync(join(tree, 'manifest.json'))).version;
-  const originalDigest = await digestTree(tree);
+  evidence.runtimeVersion = runtime.runtimeVersion;
   ctx = await bounded('launch actual Home', () => launchPeerd({ extensionDir: tree, panelPath: 'home/home.html', expectedBackgroundEntry: PRODUCTION_PREVIEW_CHROME_BACKGROUND_ENTRY,
     interceptModel: false, enforceWebSecurity: true, webRtcLoopbackAcceptance: true,
-    proxyServer: { url: `http://127.0.0.1:${proxyPort}`, certificateSpkiSha256: GIT_FIXTURE_SPKI_SHA256_BASE64 } }), 45_000);
+    proxyServer: rendezvous.proxyServer }), 45_000);
   await bounded('initialize vault', () => unlockAndReady(ctx.page), 160_000);
   await bounded('Home viewport', () => ctx.page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1100, deviceScaleFactor: 1, mobile: false }));
   // Completing the profile does not answer network consent: Home deliberately
@@ -154,11 +106,11 @@ try {
     const settings = result?.state?.settings;
     return settings?.dwebChoiceMade === true && settings.dwebEnabled === false ? settings : null;
   });
-  check('declining the peer network records consent without connecting', declined.dwebEnabled === false && tunnels === 0);
+  check('declining the peer network records consent without connecting', declined.dwebEnabled === false && rendezvous.getTunnels() === 0);
   await until('Home navigation ready', () => evalIn(ctx.page, `!!document.querySelector('[data-home-view="discover"]')`));
   await evaluate(ctx.page, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Discover'); if (!b) throw new Error('Discover navigation missing'); b.click(); })()`);
   await until('network choice visible', () => evalIn(ctx.page, `!!document.querySelector('[data-network-choice="enable"]')`));
-  check('fresh Home remains network-off before explicit choice', (await call({ type: 'state/get' }))?.state?.settings?.dwebEnabled === false && tunnels === 0);
+  check('fresh Home remains network-off before explicit choice', (await call({ type: 'state/get' }))?.state?.settings?.dwebEnabled === false && rendezvous.getTunnels() === 0);
   if (process.env.P2P_ACTIVATION_RACE === '1') {
     // Exercise ordinary concurrent status demand around the real consent
     // click, without replacing product handlers, storage, or host replies.
@@ -211,7 +163,7 @@ try {
     await until('Home visible before Turn on', () => evalIn(ctx.page, `document.visibilityState === 'visible'`));
   }
   await click('Turn on');
-  const receiver = await until('actual offscreen network active', async () => { const r = await rpc(ctx.page, { type: 'dweb/distributed/info' }); evidence.lastNetworkInfo = r; evidence.rendezvousTunnels = tunnels; return r?.running && r.did && r.rendezvous === 'up' ? r : null; });
+  const receiver = await until('actual offscreen network active', async () => { const r = await rpc(ctx.page, { type: 'dweb/distributed/info' }); evidence.lastNetworkInfo = r; evidence.rendezvousTunnels = rendezvous.getTunnels(); return r?.running && r.did && r.rendezvous === 'up' ? r : null; });
   if (prePublished) {
     const firstHeard = await until('receiver hears pre-join release with non-zero supplier count', async () => {
       const heard = await call({ type: 'dweb/base/heard' });

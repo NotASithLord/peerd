@@ -664,6 +664,7 @@ export async function launchPeerd({
   interceptModel = true, resumeAuxiliaryWorkers = true, captureBootTimeline = false, beforePanelNavigate,
   panelPath = 'sidepanel/sidepanel.html', expectedBackgroundEntry, proxyServer,
   webRtcLoopbackAcceptance = false,
+  enableWebGl = false,
   enforceWebSecurity = false, headless = process.env.PEERD_BROWSER_WINDOW_EVIDENCE !== '1',
 } = {}) {
   const launchStartedAt = hostMonotonicMs();
@@ -709,7 +710,7 @@ export async function launchPeerd({
       `http://${NETWORK_GUARD_OWNED_HOST}:${NETWORK_GUARD_CONTROLLER_PORT}`,
       `http://${NETWORK_GUARD_UNRELATED_HOST}:${NETWORK_GUARD_CONTROLLER_PORT}`,
     ].join(',')}`,
-    '--disable-gpu', ...sandboxLaunchArgs(),
+    ...(enableWebGl ? ['--enable-unsafe-swiftshader'] : ['--disable-gpu']), ...sandboxLaunchArgs(),
     '--enable-unsafe-extension-debugging',
     `--ignore-certificate-errors-spki-list=${[
       GIT_FIXTURE_SPKI_SHA256_BASE64,
