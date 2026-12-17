@@ -110,6 +110,8 @@
 .disc-actions button:hover, .disc-layout button:hover, .disc-table .disc-expand:hover { outline: 1px solid var(--fg-muted); }
 .disc-sharing { font-variant-numeric: tabular-nums; }
 .disc-sharing strong { font-weight: 600; }
+.disc-sharing-checking { display: inline-flex; align-items: center; gap: 6px; }
+.disc-sharing-checking .peerd-spinner { flex: none; }
 
 /* Keep every column reachable when the rail leaves little space. */
 .disc-table-wrap { min-width: 0; overflow-x: auto; }

@@ -18,7 +18,7 @@ describe('bounded UI runtime client', () => {
       'memory/export', 'memory/suggestions', 'local-model/catalog', 'local-model/probe',
       'session/debugBundle', 'session/contextSnapshots', 'import/inspect', 'app/get-meta',
       'vault/prfStatus', 'pod/get-meta', 'vm/get-meta', 'transfer/inspectImport',
-      'export/artifact', 'dweb/blocked-peers', 'dweb/app-local-changes', 'apps/art',
+      'export/artifact', 'dweb/blocked-peers', 'dweb/app-local-changes', 'dweb/base/check-sharing', 'apps/art',
     ]) {
       expect(uiMessageIsRead(type)).toBe(true);
     }
@@ -81,6 +81,24 @@ describe('bounded UI runtime client', () => {
       code: 'ui-runtime-timeout', outcomeKnown: true,
     });
     expect(delay).toBe(25);
+  });
+
+  test('dweb/base/check-sharing uses the read timeout and fails with outcomeKnown true', async () => {
+    let delay = 0;
+    const client = makeUiRuntimeClient({
+      browser: { runtime: { sendMessage: async () => new Promise(() => {}) } },
+      readTimeoutMs: 7,
+      effectTimeoutMs: 45,
+      longEffectTimeoutMs: 90,
+      setTimeoutFn: ((callback: () => void, timeout?: number) => {
+        delay = timeout ?? 0;
+        return setTimeout(callback, 0);
+      }) as typeof setTimeout,
+    });
+    await expect(client.send({ type: 'dweb/base/check-sharing', uri: 'peerd://did:key:z1/abc' })).rejects.toMatchObject({
+      code: 'ui-runtime-timeout', outcomeKnown: true,
+    });
+    expect(delay).toBe(7);
   });
 
   test('ignored controls settle rejected effects', async () => {

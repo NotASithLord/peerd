@@ -647,8 +647,17 @@ function isZeroSharingText(text) {
 }
 
 /**
+ * True if visible Discover text is a non-count active/fallback sharing state
+ * ("Checking" or "Could not check").
+ */
+function isCheckingOrCouldNotCheck(text) {
+  const s = String(text ?? '').trim();
+  return s === 'Checking' || s === 'Could not check';
+}
+
+/**
  * True if visible Discover detail text displays ANY sharing count (0 or positive),
- * which must never appear while a release's sharing count is unknown/unverified.
+ * which must never appear while a release's sharing count is unverified.
  */
 function hasAnySharingCountText(text) {
   const s = String(text ?? '').trim();
@@ -660,7 +669,7 @@ function hasAnySharingCountText(text) {
  * Observe a release's List-view sharing cell from `sinceIndex` (captured BEFORE
  * List display or transition) until it equals `expectedCell`, keeping every
  * distinct observed value across refreshes and failing immediately on any false
- * zero. Never reloads before sampling the initial display.
+ * zero, blank cell, or "Unavailable". Never reloads before sampling the initial display.
  */
 async function observeListCountUntil(discPage, dwappId, expectedCell, label, {
   sinceIndex = 0,
@@ -675,6 +684,9 @@ async function observeListCountUntil(discPage, dwappId, expectedCell, label, {
     if (samples.length === 0 || samples[samples.length - 1] !== val) samples.push(val);
     if (isZeroSharingText(val)) {
       throw new Error(`${label}: false zero observed in List view (${JSON.stringify(samples)})`);
+    }
+    if (val === '' || /unavailable/i.test(val)) {
+      throw new Error(`${label}: forbidden blank or Unavailable state in List view (${JSON.stringify(samples)})`);
     }
   };
   const drainObserved = () => {
@@ -709,7 +721,8 @@ async function observeListCountUntil(discPage, dwappId, expectedCell, label, {
 /**
  * Observe a release's detail page `.disc-stats` and `.disc-offer` from
  * `sinceIndex` (captured BEFORE opening details) until `predicate(stats)` holds,
- * keeping every distinct value seen and failing immediately on any false zero.
+ * keeping every distinct value seen and failing immediately on any false zero,
+ * blank stats, or "Unavailable".
  */
 async function observeDetailStatsUntil(discPage, predicate, label, {
   sinceIndex = 0,
@@ -721,6 +734,9 @@ async function observeDetailStatsUntil(discPage, predicate, label, {
     if (samples.length === 0 || samples[samples.length - 1] !== stats) samples.push(stats);
     if (isZeroSharingText(stats) || isZeroSharingText(offer)) {
       throw new Error(`${label}: false zero observed in details (${JSON.stringify({ samples, offer })})`);
+    }
+    if (stats === '' || /unavailable/i.test(stats) || /unavailable/i.test(offer)) {
+      throw new Error(`${label}: forbidden blank or Unavailable state in details (${JSON.stringify({ samples, offer })})`);
     }
   };
   const drainObserved = () => {
@@ -1758,33 +1774,33 @@ async function runT08(tree) {
           if (unverifiedListSamples.length === 0 || unverifiedListSamples[unverifiedListSamples.length - 1] !== ev.cell) {
             unverifiedListSamples.push(ev.cell);
           }
-          if (ev.cell !== '') {
-            throw new Error(`Non-unknown count in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
+          if (!isCheckingOrCouldNotCheck(ev.cell)) {
+            throw new Error(`Unexpected count in List view while unverified (expected Checking or Could not check): ${JSON.stringify(unverifiedListSamples)}`);
           }
         }
       };
-      const unverifiedList = await until('Unverified release renders blank from first display in List view', async () => {
+      const unverifiedList = await until('Unverified release renders Checking or Could not check from first display in List view', async () => {
         drainColdList();
         const cell = await evalIn(discBCold, `document.querySelector('tr[data-key="${coldDwappId}"] td:nth-child(3)')?.textContent?.trim() ?? null`);
         if (cell !== null) {
           if (unverifiedListSamples.length === 0 || unverifiedListSamples[unverifiedListSamples.length - 1] !== cell) {
             unverifiedListSamples.push(cell);
           }
-          if (cell !== '') {
-            throw new Error(`Non-unknown count in List view while unverified: ${JSON.stringify(unverifiedListSamples)}`);
+          if (!isCheckingOrCouldNotCheck(cell)) {
+            throw new Error(`Unexpected count in List view while unverified (expected Checking or Could not check): ${JSON.stringify(unverifiedListSamples)}`);
           }
         }
-        if (cell !== '') return null;
+        if (!isCheckingOrCouldNotCheck(cell)) return null;
         const heard = await requireHeardApps(peerB.ctx.page, 'B heard while A paused');
         const row = heard.find((r) => r.dwapp_id === coldDwappId);
         return row?.peopleSharing === null ? { cell, count: row.peopleSharing } : null;
       }, 20_000);
       drainColdList();
-      check('Every recorded unverified List cell from first display is blank (unknown), rejecting 0 and wrong positive counts',
+      check('Every recorded unverified List cell from first display is Checking or Could not check (never blank, 0, Nobody sharing now, Unavailable, or wrong positive)',
         unverifiedList.count === null
-        && unverifiedList.cell === ''
+        && isCheckingOrCouldNotCheck(unverifiedList.cell)
         && unverifiedListSamples.length >= 1
-        && unverifiedListSamples.every((s) => s === ''),
+        && unverifiedListSamples.every((s) => isCheckingOrCouldNotCheck(s)),
         { unverifiedList, unverifiedListSamples });
 
       // ALSO open details while A's offscreen host is STILL paused (observer already active BEFORE click!).
@@ -1792,6 +1808,12 @@ async function runT08(tree) {
       await clickSelector(discBCold, `tr[data-key="${coldDwappId}"] .disc-tile-open`);
       await until('Cold release detail page mounted while unverified', () => evalIn(discBCold,
         `document.querySelector('.disc-page .disc-app-title')?.textContent?.trim() === 'Cold unverified check'`), 10_000);
+      const isValidUnverifiedDetail = (stats, offer) =>
+        isCheckingOrCouldNotCheck(statParts(stats)[0] ?? '')
+        && !hasAnySharingCountText(stats)
+        && !hasAnySharingCountText(offer)
+        && !/unavailable/i.test(stats)
+        && !/unavailable/i.test(offer);
       for (let i = 0; i < 5; i += 1) {
         const detailSnap = await evalIn(discBCold, `({
           stats: document.querySelector('.disc-page .disc-stats')?.textContent?.trim() ?? '',
@@ -1802,22 +1824,22 @@ async function runT08(tree) {
             || unverifiedDetailSamples[unverifiedDetailSamples.length - 1].offer !== detailSnap.offer) {
           unverifiedDetailSamples.push(detailSnap);
         }
-        if (hasAnySharingCountText(detailSnap.stats) || hasAnySharingCountText(detailSnap.offer)) {
-          throw new Error(`Non-unknown count in details while unverified: ${JSON.stringify(detailSnap)}`);
+        if (!isValidUnverifiedDetail(detailSnap.stats, detailSnap.offer)) {
+          throw new Error(`Unexpected count in details while unverified (expected Checking or Could not check): ${JSON.stringify(detailSnap)}`);
         }
         await sleep(120);
       }
       const observedColdDetails = discBCold.observer.discoverDetailEvents.slice(coldDetailStartIdx);
       for (const ev of observedColdDetails) {
-        if (hasAnySharingCountText(ev.stats) || hasAnySharingCountText(ev.offer)) {
-          throw new Error(`Non-unknown count observed by DOM observer in details while unverified: ${JSON.stringify(ev)}`);
+        if (!isValidUnverifiedDetail(ev.stats, ev.offer)) {
+          throw new Error(`Unexpected count observed by DOM observer in details while unverified: ${JSON.stringify(ev)}`);
         }
       }
-      check('Every recorded unverified detail sample (observer + timed polls) shows unknown count only, rejecting 0 and wrong positive counts',
+      check('Every recorded unverified detail sample (observer + timed polls) shows Checking or Could not check only, rejecting blank, 0, Nobody sharing now, Unavailable, and wrong positive counts',
         unverifiedDetailSamples.length >= 1
         && observedColdDetails.length >= 1
-        && unverifiedDetailSamples.every((s) => !hasAnySharingCountText(s.stats) && !hasAnySharingCountText(s.offer))
-        && observedColdDetails.every((s) => !hasAnySharingCountText(s.stats) && !hasAnySharingCountText(s.offer)),
+        && unverifiedDetailSamples.every((s) => isValidUnverifiedDetail(s.stats, s.offer))
+        && observedColdDetails.every((s) => isValidUnverifiedDetail(s.stats, s.offer)),
         { unverifiedDetailSamples, observedColdDetails });
       await clickSelector(discBCold, '.disc-back');
       await until('B returned to List view after unverified details check', () => evalIn(discBCold, `!!document.querySelector('.disc-table')`), 10_000);

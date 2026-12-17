@@ -944,13 +944,32 @@ const DISCOVER_STATES = [
       featureFitsBounds: imgRect.width <= artRect.width + 1 && imgRect.height <= artRect.height + 1,
     } : null;
   })()`, (seen) => JSON.stringify(seen.buttons) === JSON.stringify(['See app', 'Show me another']) && seen.images === 2 && seen.pictures === 3 && seen.featureFit === 'contain' && seen.featureFitsBounds === true),
-  discoverState('home-browser-discover-list', 'versions', 'the list shows a version family open', `(() => {
+  discoverState('home-browser-discover-list', 'versions', 'the list shows a version family open and never leaves a sharing cell blank', `(() => {
     const expand = document.querySelector('.disc-expand');
-    return expand?.getAttribute('aria-expanded') === 'true' ? {
-      rows: [...document.querySelectorAll('.disc-table tbody tr, .disc-row')].length, label: expand.textContent.trim(),
+    if (expand?.getAttribute('aria-expanded') !== 'true') return null;
+    const rows = [...document.querySelectorAll('.disc-table tbody tr')];
+    const sharing = rows.map(row => row.querySelectorAll('td')[2]?.textContent?.trim() ?? '');
+    return rows.length === 3 && sharing.every(Boolean) && !sharing.includes('Checking') ? {
+      rows: rows.length, label: expand.textContent.trim(), sharing,
       list: document.querySelector('button[aria-label="List view"]')?.getAttribute('aria-pressed'),
     } : null;
-  })()`, (seen) => seen.list === 'true' && seen.rows === 3),
+  })()`, (seen) => seen.list === 'true' && seen.rows === 3 && seen.sharing.every(s => s && s !== '0' && !s.includes('Unavailable'))
+    && seen.sharing.includes('Could not check')),
+  discoverState('home-browser-discover-list-states', 'list-states', 'the list shows positive count, Checking with spinner, Nobody sharing now, and Could not check', `(() => {
+    const rows = [...document.querySelectorAll('.disc-table tbody tr')];
+    if (rows.length !== 4) return null;
+    const cells = Object.fromEntries(rows.map(row => {
+      const td = row.querySelectorAll('td')[2];
+      return [row.dataset.key, { text: td?.textContent?.trim() ?? '', spinner: !!td?.querySelector('.peerd-spinner') }];
+    }));
+    return cells['fixture-2']?.text === 'Nobody sharing now' && cells['fixture-own']?.text === 'Could not check' ? {
+      cells, list: document.querySelector('button[aria-label="List view"]')?.getAttribute('aria-pressed'),
+    } : null;
+  })()`, (seen) => seen.list === 'true'
+    && seen.cells['fixture-0']?.text === '2' && seen.cells['fixture-0']?.spinner === false
+    && seen.cells['fixture-1']?.text === 'Checking' && seen.cells['fixture-1']?.spinner === true
+    && seen.cells['fixture-2']?.text === 'Nobody sharing now' && seen.cells['fixture-2']?.spinner === false
+    && seen.cells['fixture-own']?.text === 'Could not check' && seen.cells['fixture-own']?.spinner === false),
   discoverState('home-browser-discover-no-match', 'no-match', 'a search with no match says so', `(() => {
     const empty = document.querySelector('.disc-view .empty-state, .disc-empty');
     return empty && !document.querySelector('.disc-card') ? { text: empty.innerText } : null;
@@ -960,22 +979,50 @@ const DISCOVER_STATES = [
     return dialog ? { modal: dialog.matches(':modal'), title: dialog.querySelector('h2')?.textContent,
       focus: document.activeElement?.tagName, inside: dialog.contains(document.activeElement) } : null;
   })()`, (seen) => seen.modal && seen.inside && seen.focus === 'INPUT'),
-  discoverState('home-browser-app-not-added', 'page', 'an app that is not in the Library has a one-column page with Add to Library', `(() => {
+  discoverState('home-browser-app-not-added', 'page', 'an app that is not in the Library has a one-column page with positive sharing count and Add to Library', `(() => {
     const page = document.querySelector('.disc-page');
     const primary = page?.querySelector('.disc-primary:not(:disabled)');
-    return primary ? { primary: primary.textContent.trim(), picture: !!page.querySelector('.app-picture'), title: page.querySelector('h1')?.textContent,
+    const stats = page?.querySelector('.disc-stats')?.textContent?.trim() ?? '';
+    return primary && stats ? { primary: primary.textContent.trim(), stats, spinner: !!page.querySelector('.disc-stats .peerd-spinner'),
+      picture: !!page.querySelector('.app-picture'), title: page.querySelector('h1')?.textContent,
       back: document.activeElement?.className } : null;
-  })()`, (seen) => seen.primary === 'Add to Library' && seen.picture === false && seen.title === 'Field notes'),
-  discoverState('home-browser-app-added', 'pictured', 'an app in the Library with a picture has two columns, Open and Manage', `(() => {
+  })()`, (seen) => seen.primary === 'Add to Library' && seen.stats === '2 people sharing · 2 KB' && seen.spinner === false
+    && seen.picture === false && seen.title === 'Field notes'),
+  discoverState('home-browser-app-checking', 'page-checking', 'an app details page shows Checking with spinner while a fresh check runs and keeps Add to Library', `(() => {
+    const page = document.querySelector('.disc-page');
+    const primary = page?.querySelector('.disc-primary:not(:disabled)');
+    const stats = page?.querySelector('.disc-stats')?.textContent?.trim() ?? '';
+    return primary && stats === 'Checking · 2 KB' ? {
+      primary: primary.textContent.trim(), stats, spinner: !!page.querySelector('.disc-stats .peerd-spinner'),
+      title: page.querySelector('h1')?.textContent,
+    } : null;
+  })()`, (seen) => seen.primary === 'Add to Library' && seen.stats === 'Checking · 2 KB' && seen.spinner === true && seen.title === 'Field notes'),
+  discoverState('home-browser-app-could-not-check', 'page-failed', 'an app details page shows Could not check without animation when the check cannot finish', `(() => {
+    const page = document.querySelector('.disc-page');
+    const primary = page?.querySelector('.disc-primary:not(:disabled)');
+    const stats = page?.querySelector('.disc-stats')?.textContent?.trim() ?? '';
+    return primary && stats === 'Could not check · 2 KB' ? {
+      primary: primary.textContent.trim(), stats, spinner: !!page.querySelector('.disc-stats .peerd-spinner'),
+      title: page.querySelector('h1')?.textContent,
+    } : null;
+  })()`, (seen) => seen.primary === 'Add to Library' && seen.stats === 'Could not check · 2 KB' && seen.spinner === false && seen.title === 'Field notes'),
+  discoverState('home-browser-app-added', 'pictured', 'an app in the Library with a picture has two columns, positive count, Open and Manage', `(() => {
     const page = document.querySelector('.disc-page');
     const picture = page?.querySelector('.app-picture img');
+    const stats = page?.querySelector('.disc-stats')?.textContent?.trim() ?? '';
     return picture ? { buttons: [...page.querySelectorAll('.disc-panel button')].map(button => button.textContent.trim()),
-      title: page.querySelector('h1')?.textContent, pictureLeft: picture.getBoundingClientRect().right <= page.querySelector('h1').getBoundingClientRect().left } : null;
-  })()`, (seen) => seen.buttons.includes('Open') && seen.buttons.includes('Manage') && seen.pictureLeft === true),
-  discoverState('home-browser-app-nobody', 'nobody', 'an app that nobody shares says so and has no Add to Library', `(() => {
-    const panel = document.querySelector('.disc-page .disc-panel');
-    return panel ? { text: panel.innerText, buttons: [...panel.querySelectorAll('button')].map(button => button.textContent.trim()) } : null;
-  })()`, (seen) => !seen.buttons.includes('Add to Library')),
+      stats, title: page.querySelector('h1')?.textContent,
+      pictureLeft: picture.getBoundingClientRect().right <= page.querySelector('h1').getBoundingClientRect().left } : null;
+  })()`, (seen) => seen.buttons.includes('Open') && seen.buttons.includes('Manage') && seen.stats === '3 people sharing · 1 KB' && seen.pictureLeft === true),
+  discoverState('home-browser-app-nobody', 'nobody', 'an app that nobody shares says Nobody sharing now after a fresh check and has no Add to Library', `(() => {
+    const page = document.querySelector('.disc-page');
+    const panel = page?.querySelector('.disc-panel');
+    const stats = page?.querySelector('.disc-stats')?.textContent?.trim() ?? '';
+    return panel && stats === 'Nobody sharing now · 2 KB' ? {
+      stats, spinner: !!page.querySelector('.disc-stats .peerd-spinner'),
+      text: panel.innerText, buttons: [...panel.querySelectorAll('button')].map(button => button.textContent.trim()),
+    } : null;
+  })()`, (seen) => seen.stats === 'Nobody sharing now · 2 KB' && seen.spinner === false && !seen.buttons.includes('Add to Library')),
   discoverState('home-browser-app-share', 'share', 'Share link opens a modal dialog with focus on Copy link', `(() => {
     const dialog = document.querySelector('dialog.disc-share-dialog[open]');
     return dialog ? { modal: dialog.matches(':modal'), focus: document.activeElement?.textContent.trim(), inside: dialog.contains(document.activeElement) } : null;

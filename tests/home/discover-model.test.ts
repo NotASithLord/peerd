@@ -5,6 +5,7 @@ import {
   keptCards, letterOf, libraryName, libraryPeerApps, libraryPreviews, libraryStatus, makerMenu, networkState, pageState, peerCountLabel,
   pillFilter, rootView, savedContactNames, savedNameForm, saysIt, shareLinkError, shortKey, tileAction, UNKNOWN,
   unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps, nobodyNote, SHARING_NOTE, statsLine, stepsShown, knownSharingCount,
+  positiveSharingCount, resolveSharingState, sharingStateText,
 } from '../../extension/home/discover-model.js';
 import type { DwebApp } from '../../extension/home/discover-model.js';
 import { encodeDidKey } from '../../extension/shared/address/did.js';
@@ -557,21 +558,58 @@ describe('Discover routes', () => {
 });
 
 describe('the app page summary', () => {
-  test('the stats line names the count state, and has no count part when the count is not known', () => {
-    expect(statsLine({ count: 12, size: '608 KB' })).toBe('12 people sharing · 608 KB');
-    expect(statsLine({ count: 1, size: '608 KB' })).toBe('1 person sharing · 608 KB');
-    expect(statsLine({ count: 0, size: '590 KB' })).toBe('Nobody sharing now · 590 KB');
-    expect(statsLine({ count: null, size: '590 KB' })).toBe('590 KB');
-    expect(statsLine({ size: '590 KB' })).toBe('590 KB');
+  test('the stats line always shows a sharing state and never blank, 0, or Unavailable', () => {
+    expect(statsLine({ state: { kind: 'count', count: 12 }, size: '608 KB' })).toBe('12 people sharing · 608 KB');
+    expect(statsLine({ state: { kind: 'count', count: 1 }, size: '608 KB' })).toBe('1 person sharing · 608 KB');
+    expect(statsLine({ state: { kind: 'checking' }, size: '590 KB' })).toBe('Checking · 590 KB');
+    expect(statsLine({ state: { kind: 'checking' }, size: null })).toBe('Checking');
+    expect(statsLine({ state: { kind: 'zero' }, size: '590 KB' })).toBe('Nobody sharing now · 590 KB');
+    expect(statsLine({ state: { kind: 'zero' }, size: null })).toBe('Nobody sharing now');
+    expect(statsLine({ state: { kind: 'failed' }, size: '590 KB' })).toBe('Could not check · 590 KB');
+    expect(statsLine({ state: { kind: 'failed' }, size: null })).toBe('Could not check');
     expect(statsLine({ count: 3, size: null })).toBe('3 people sharing');
-    expect(statsLine({ count: null, size: null })).toBe(null);
-    expect(statsLine({ count: Number.NaN, size: '590 KB' })).toBe('590 KB');
-    expect(statsLine({ count: -1, size: '590 KB' })).toBe('590 KB');
+    expect(statsLine({ count: null, size: '590 KB' })).toBe('Could not check · 590 KB');
+    expect(statsLine({ count: null, size: null })).toBe('Could not check');
+    expect(statsLine({ size: '590 KB' })).toBe('Could not check · 590 KB');
+    expect(statsLine({ count: Number.NaN, size: '590 KB' })).toBe('Could not check · 590 KB');
+    expect(statsLine({ count: -1, size: '590 KB' })).toBe('Could not check · 590 KB');
     expect(knownSharingCount(null)).toBe(null);
     expect(knownSharingCount(undefined)).toBe(null);
     expect(knownSharingCount(0)).toBe(0);
     expect(knownSharingCount(1)).toBe(1);
     expect(knownSharingCount(-1)).toBe(null);
+    expect(positiveSharingCount(0)).toBe(null);
+    expect(positiveSharingCount(1)).toBe(1);
+    expect(positiveSharingCount(null)).toBe(null);
+    expect(positiveSharingCount(-2)).toBe(null);
+    // Batch reads never produce zero: 0 or null triggers checking when online and checkable, failed otherwise.
+    expect(resolveSharingState({ batchCount: 3, singleCheck: null, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'count', count: 3 });
+    expect(resolveSharingState({ batchCount: 0, singleCheck: null, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'checking', active: false });
+    expect(resolveSharingState({ batchCount: null, singleCheck: null, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'checking', active: false });
+    expect(resolveSharingState({ batchCount: null, singleCheck: { status: 'checking', active: false }, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'checking', active: false });
+    expect(resolveSharingState({ batchCount: null, singleCheck: { status: 'checking', active: true }, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'checking', active: true });
+    expect(resolveSharingState({ batchCount: 0, singleCheck: { status: 'zero' }, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'zero' });
+    expect(resolveSharingState({ batchCount: null, singleCheck: { status: 'count', count: 2 }, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'count', count: 2 });
+    expect(resolveSharingState({ batchCount: null, singleCheck: { status: 'failed' }, offline: false, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'failed' });
+    expect(resolveSharingState({ batchCount: 3, singleCheck: { status: 'zero' }, offline: true, heardFailed: false, checkable: true }))
+      .toEqual({ kind: 'failed' });
+    expect(resolveSharingState({ batchCount: 3, singleCheck: { status: 'zero' }, offline: false, heardFailed: true, checkable: true }))
+      .toEqual({ kind: 'failed' });
+    expect(resolveSharingState({ batchCount: null, singleCheck: null, offline: false, heardFailed: false, checkable: false }))
+      .toEqual({ kind: 'failed' });
+    expect(sharingStateText({ kind: 'checking' })).toBe('Checking');
+    expect(sharingStateText({ kind: 'zero' })).toBe('Nobody sharing now');
+    expect(sharingStateText({ kind: 'failed' })).toBe('Could not check');
+    expect(sharingStateText({ kind: 'count', count: 1 })).toBe('1 person sharing');
+    expect(sharingStateText({ kind: 'count', count: 4 })).toBe('4 people sharing');
   });
 
   test('the browser shell shows the steps only while an install or update runs, fails or is not confirmed', () => {

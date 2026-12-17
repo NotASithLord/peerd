@@ -12,7 +12,7 @@ import { DiscoverSection } from '/home/discover-section.js';
 
 const params = new URLSearchParams(location.search);
 const frame = params.get('empty') === '1' ? 'looking' : params.get('state') ?? 'grid';
-const browser = params.get('shell') === 'browser' || ['tiles', 'versions', 'nobody', 'installed', 'installing'].includes(frame);
+const browser = params.get('shell') === 'browser' || ['tiles', 'versions', 'list-states', 'nobody', 'page-checking', 'page-failed', 'installed', 'installing'].includes(frame);
 // pictures: the Library copies of Orbit lab and Field notes have a picture, so
 // their sections show pictures and the featured app shows, with Show me
 // another. pictured: the page of Orbit lab, in the Library with its picture.
@@ -49,9 +49,18 @@ const [orbit, notes, garden] = apps;
 if (frame === 'versions' || frame === 'nobody') {
   Object.assign(orbit, { peopleSharing: 2 });
   Object.assign(notes, {
-    peopleSharing: frame === 'nobody' ? 0 : 5, changes: 'Adds a notebook.',
+    peopleSharing: frame === 'nobody' ? null : 5, changes: 'Adds a notebook.',
     basedOn: { publisher: orbit.publisher, dwappId: orbit.dwapp_id, versionId: orbit.version_id },
   });
+}
+if (frame === 'list-states') {
+  Object.assign(orbit, { peopleSharing: 2 });
+}
+if (frame === 'page') {
+  Object.assign(notes, { peopleSharing: 2 });
+}
+if (frame === 'pictured') {
+  Object.assign(orbit, { peopleSharing: 3 });
 }
 if (frame === 'recent-misses') {
   const observedAt = Date.now();
@@ -119,7 +128,7 @@ const library = () => frame === 'offline-empty' ? [] : [
 ];
 // mine-tile and mine-not-installed: peers share an app the user made, and the user's Library no longer holds it.
 const heard = ['looking', 'empty', 'offline-fresh'].includes(frame) ? []
-  : MINE.includes(frame) || ['mine-tile', 'mine-not-installed'].includes(frame) ? [...apps, own] : apps;
+  : MINE.includes(frame) || ['mine-tile', 'mine-not-installed', 'list-states'].includes(frame) ? [...apps, own] : apps;
 // Makers the user blocked: the blocked frame adds one.
 /** @type {string[]} */ const blocked = [];
 
@@ -140,6 +149,17 @@ const transferFrame = ['install-progress', 'install-cancelled', 'install-committ
 const send = async message => {
   calls.push(message.type);
   if (message.type === 'dweb/base/heard') return {ok:true,apps:heard};
+  if (message.type === 'dweb/base/check-sharing') {
+    if (frame === 'list-states') {
+      if (message.uri === notes.uri) return new Promise(() => {});
+      if (message.uri === garden.uri) return { ok: true, count: 0 };
+      return { ok: true, count: null };
+    }
+    if (frame === 'nobody') return { ok: true, count: message.uri === notes.uri ? 0 : null };
+    if (frame === 'page-checking') return message.uri === notes.uri ? new Promise(() => {}) : { ok: true, count: null };
+    if (frame === 'page-failed') return { ok: true, count: null };
+    return { ok: true, count: null };
+  }
   if (message.type === 'apps/list') {
     if (frame === 'offline-reading') return new Promise(() => {});
     if (['offline-failed', 'library-failed'].includes(frame) || (REFRESH_FAILS.includes(frame) && libraryReads++ > 0)) return {ok:false};
@@ -207,6 +227,7 @@ const shareLabel = browser ? 'Share link' : 'Share';
 /** @type {Record<string, [string, string|null, string?][]>} */
 const STEPS = {
   versions: [['button[aria-label="List view"]', null], ['.disc-expand', '1 other version']],
+  'list-states': [['button[aria-label="List view"]', null]],
   'install-progress': [['.disc-primary', 'Add to Library']],
   'install-committing': [['.disc-primary', 'Add to Library']],
   'install-cancelled': [['.disc-primary', 'Add to Library'], ['.disc-transfer button', 'Cancel']],
@@ -275,7 +296,7 @@ const OPEN_KEYS = /** @type {Record<string, string>} */ ({
   'maker-menu': notes.dwapp_id, 'block-confirm': notes.dwapp_id, blocked: notes.dwapp_id,
   'block-unknown': notes.dwapp_id, 'maker-rename': notes.dwapp_id, 'rename-failed': notes.dwapp_id, 'rename-unknown': notes.dwapp_id,
   'block-failed': notes.dwapp_id, 'share-copied': notes.dwapp_id, 'share-copy-failed': notes.dwapp_id, 'install-blocked': notes.dwapp_id,
-  pictured: orbit.dwapp_id, page: notes.dwapp_id,
+  pictured: orbit.dwapp_id, page: notes.dwapp_id, 'page-checking': notes.dwapp_id, 'page-failed': notes.dwapp_id,
 });
 /** @type {string|null} */ let openKey = OPEN_KEYS[frame] ?? null;
 
@@ -308,7 +329,7 @@ const reach = async (selector, label) => {
     /** @type {HTMLInputElement} */ (target).value = value;
     target.dispatchEvent(new Event('input', { bubbles: true }));
   }
-  if (frame === 'versions') {
+  if (frame === 'versions' || frame === 'list-states') {
     if (prior === null) localStorage.removeItem('peerd.discover.layout');
     else localStorage.setItem('peerd.discover.layout', prior);
   }

@@ -5,16 +5,9 @@ export const KERNEL_ADMINISTRATIVE_ROUTE_NAMES = Object.freeze([
   'memory/init', 'skills/installLocal',
 ]);
 
-export const KERNEL_DEMAND_SUPPORT_ROUTE_NAMES = Object.freeze([
-  'app/editor/read', 'app/editor/list', 'app/editor/write', 'app/editor/delete',
-  'app/editor-write', 'app/editor-delete',
-  'lifecycle/assert-opfs-writable', 'vm/get-meta',
-  'site-client/list', 'site-client/delete', 'audit/voice-fetch',
-  'denylist/list', 'commands/list', 'composer/files', 'composer/tabs',
-  'settings/update', 'settings/reset',
-  'paced/list', 'paced/forget', 'paced/clear', 'debug/pacing',
-  'learned/list', 'learned/forget', 'learned/clear',
-]);
+export const KERNEL_DEMAND_SUPPORT_ROUTE_NAMES = Object.freeze(
+  'app/editor/read app/editor/list app/editor/write app/editor/delete app/editor-write app/editor-delete lifecycle/assert-opfs-writable vm/get-meta site-client/list site-client/delete audit/voice-fetch denylist/list commands/list composer/files composer/tabs settings/update settings/reset paced/list paced/forget paced/clear debug/pacing learned/list learned/forget learned/clear'.split(' '),
+);
 
 export const KERNEL_SESSION_SUPPORT_ROUTE_NAMES = Object.freeze([
   'session/list', 'session/get', 'session/contextSnapshots', 'session/setModel',
@@ -73,7 +66,7 @@ export const KERNEL_TRANSFER_ROUTE_NAMES = Object.freeze(
 );
 
 export const KERNEL_DWEB_ROUTE_NAMES = Object.freeze(
-  'app-authority-generations app-install app-local-changes app-record-served app-snapshot app-update audit base/announce base/find base/heard base/install base/inspect-address base/install-address base/install-status base/cancel-install base/room base/share-app base/start base/status base/stop base/update-app base/updates blocked-peers distributed/info ensure-seed-app peer-block peer-policy peer-unblock meta-admit open-commons self-apply-surface self-prepare-offer self-read-surface self-restore self-status'.split(' ').map((name) => `dweb/${name}`),
+  'app-authority-generations app-install app-local-changes app-record-served app-snapshot app-update audit base/announce base/check-sharing base/find base/heard base/install base/inspect-address base/install-address base/install-status base/cancel-install base/room base/share-app base/start base/status base/stop base/update-app base/updates blocked-peers distributed/info ensure-seed-app peer-block peer-policy peer-unblock meta-admit open-commons self-apply-surface self-prepare-offer self-read-surface self-restore self-status'.split(' ').map((name) => `dweb/${name}`),
 );
 
 

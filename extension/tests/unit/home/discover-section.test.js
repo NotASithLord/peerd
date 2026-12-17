@@ -23,7 +23,7 @@ import { transferLabel } from '/home/install-transfer.js';
  */
 
 const KEY = 'peerd.manual-app-install.pending';
-const READS = Object.freeze(['bootstrap/ready', 'dweb/distributed/info', 'dweb/base/heard', 'apps/list', 'contacts/list', 'dweb/blocked-peers',
+const READS = Object.freeze(['bootstrap/ready', 'dweb/distributed/info', 'dweb/base/heard', 'dweb/base/check-sharing', 'apps/list', 'contacts/list', 'dweb/blocked-peers',
   'dweb/app-local-changes', 'dweb/base/install-status']);
 const UNKNOWN_INSTALL = 'Peerd is not sure the install finished. It may still finish by itself.';
 const RECEIPT_HELD = 'Peerd is not sure the install finished. It may still finish by itself. Install stays off until Peerd knows.';
@@ -79,6 +79,12 @@ const fakeHost = (initial = {}, routes = {}) => {
     if (message.type === 'dweb/distributed/info') return { ok: true, running: state.running, linkedCount: state.linked, did: state.running ? SELF : null };
     if (message.type === 'dweb/base/heard') {
       return state.heardFails ? { ok: false, error: 'raw offscreen host epoch' } : { ok: true, apps: state.heard };
+    }
+    if (message.type === 'dweb/base/check-sharing') {
+      const row = state.heard.find(app => app.uri === message.uri);
+      const count = typeof row?.peopleSharing === 'number' && Number.isSafeInteger(row.peopleSharing) && row.peopleSharing >= 0
+        ? row.peopleSharing : null;
+      return { ok: true, count };
     }
     if (message.type === 'apps/list') return state.libraryFails ? { ok: false } : { ok: true, apps: state.library };
     if (message.type === 'contacts/list') return { ok: true, contacts: state.contacts };
@@ -412,7 +418,7 @@ describe('home.discover versions', () => {
       expect(text(el(view.root, '.disc-byline'))).toContain(`Ana’s version, based on the app by ${shortKey(BOB)}`);
       expect(text(el(view.root, '.disc-changes p'))).toBe('Adds stops.');
       expect(text(el(view.root, '.disc-versions [aria-current]'))).toContain('This one');
-      expect(text(view.root)).toContain('We see nobody sharing this now');
+      expect(text(view.root)).toContain('Nobody sharing now');
       // One primary action: the original. The retry of this version is next to it.
       expect([...panel(view.root).querySelectorAll('.disc-panel-actions button')].map(node => [text(node), node.classList.contains('primary')]))
         .toEqual([['See original', true], ['Try to add it', false]]);
@@ -433,6 +439,7 @@ describe('home.discover versions', () => {
     const view = mount({ send: host.send });
     try {
       await settle();
+      expect(text(el(view.root, '[data-key="old"] .disc-footer'))).toContain('Could not check');
       expect(el(view.root, '[data-key="old"] .disc-footer').querySelector('.disc-sharing')).toBe(null);
       await openTile(view.root, 'version');
       expect(view.root.querySelector('.disc-versions')).toBe(null);
@@ -4953,8 +4960,8 @@ describe('home.discover browser shell: status, search, link dialog, list and not
       expect([group.getAttribute('aria-label'), ...[...group.querySelectorAll('button')].map(node => `${node.getAttribute('aria-label')}:${node.title}:${node.getAttribute('aria-pressed')}`)])
         .toEqual(['Layout', 'Grid view:Grid view:false', 'List view:List view:true']);
       expect(rowKeys(view.root)).toEqual(['kept']);
-      // The count is from an earlier visit, so the cell is empty.
-      expect(cells(view.root, 'kept')[1]).toBe('');
+      // Offline cannot check sharing counts, so the cell shows Could not check (never blank).
+      expect(cells(view.root, 'kept')[1]).toBe('Could not check');
       expect(tileAction(view.root, 'kept')).toBe('Open');
       el(view.root, 'button[aria-label="Grid view"]').click(); await settle();
       expect([localStorage.getItem(layoutKey), view.root.querySelector('.disc-list')]).toEqual(['pictures', null]);
@@ -5128,7 +5135,7 @@ describe('home.discover browser shell: status, search, link dialog, list and not
       // Made by, people sharing, size, updated.
       expect(cells(view.root, 'some')).toEqual(['Ana', '59 in another version', '4 KB', '']);
       expect(cells(view.root, 'zero')).toEqual([shortKey(BOB), 'Nobody sharing now', '2 KB', '']);
-      expect(cells(view.root, 'unknown')).toEqual([shortKey(CARL), '', '', '']);
+      expect(cells(view.root, 'unknown')).toEqual([shortKey(CARL), 'Could not check', '', '']);
       expect(text(table).includes('You know them')).toBe(false);
       expect(text(table).includes('Unavailable')).toBe(false);
       expect(view.root.querySelector('tr[data-key="some"] .app-mark')?.getAttribute('style')).toContain('37px');
@@ -5503,11 +5510,17 @@ describe('home.discover app page in the browser shell', () => {
     } finally { view.close(); }
   }));
 
-  it('the stats line says the count state: people, nobody, or only the size', () => inBrowserShell(async () => {
+  it('the stats line always shows a sharing state: people, checking, nobody, or could not check', () => inBrowserShell(async () => {
+    const checking = deferred();
+    const checkingCard = card('checking', 'Checking', CARL, { size: 590000 });
     const host = fakeHost({ heard: [
       card('one', 'One', ANA, { size: 608000, peopleSharing: 1 }), card('none', 'None', BOB, { size: 590000, peopleSharing: 0 }),
-      card('unknown', 'Unknown', CARL, { size: 590000 }), card('bare', 'Bare', CARL),
-    ] });
+      checkingCard, card('bare', 'Bare', CARL),
+    ] }, {
+      'dweb/base/check-sharing': (message) => message.uri === checkingCard.uri
+        ? checking.promise
+        : { ok: true, count: message.uri === `peerd://${BOB}/none-v1` ? 0 : null },
+    });
     const view = mount({ send: host.send });
     /** @param {string} key */
     const statsOf = async (key) => {
@@ -5518,8 +5531,14 @@ describe('home.discover app page in the browser shell', () => {
     };
     try {
       await settle();
-      expect([await statsOf('one'), await statsOf('none'), await statsOf('unknown'), await statsOf('bare')])
-        .toEqual(['1 person sharing · 608 KB', 'Nobody sharing now · 590 KB', '590 KB', null]);
+      expect([await statsOf('one'), await statsOf('none'), await statsOf('checking'), await statsOf('bare')])
+        .toEqual(['1 person sharing · 608 KB', 'Nobody sharing now · 590 KB', 'Checking · 590 KB', 'Could not check']);
+      await openTile(view.root, 'checking');
+      expect(!!view.root.querySelector('.disc-stats .peerd-spinner')).toBe(true);
+      checking.resolve({ ok: true, count: null });
+      await settle();
+      expect([stats(view.root), !!view.root.querySelector('.disc-stats .peerd-spinner')]).toEqual(['Could not check · 590 KB', false]);
+      await click(view.root, 'Discover');
       await openTile(view.root, 'none');
       expect(text(view.root).includes('We see nobody sharing this now')).toBe(false);
     } finally { view.close(); }
@@ -5675,7 +5694,7 @@ describe('home.discover link page layout and tab title', () => {
           .toEqual([null, null, null, null]);
         if (shell === 'browser') {
           expect([...el(page, '.disc-detail-nav').querySelectorAll('button')].map(node => text(node).trim())).toEqual(['Discover', 'Share link']);
-          expect([text(el(page, '.disc-byline')), text(el(page, '.disc-stats'))]).toEqual([`By ${shortKey(ANA)}`, '48 KB']);
+          expect([text(el(page, '.disc-byline')), text(el(page, '.disc-stats'))]).toEqual([`By ${shortKey(ANA)}`, 'Could not check · 48 KB']);
           expect(page.querySelector('.disc-side .disc-safety')).toBe(null);
         } else {
           expect(text(el(page, '[data-share-open]')).trim()).toBe('Share');

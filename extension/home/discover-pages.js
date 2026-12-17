@@ -12,12 +12,13 @@ import m from '/vendor/mithril/mithril.js';
 import { icon as lineIcon } from '/shared/icons.js';
 import { appMark, appPicture } from '/shared/ui/app-mark.js';
 import { Dialog } from '/shared/ui/dialog.js';
-import { descriptionLine, installSteps, kbLabel, knownSharingCount, PILL_TITLES } from './discover-model.js';
-import { sharedWhen, sharingWords } from './discover-versions.js';
+import { descriptionLine, installSteps, kbLabel, PILL_TITLES, sharingStateFromCount } from './discover-model.js';
+import { sharedWhen } from './discover-versions.js';
 
 /** @typedef {import('./discover-model.js').InstallState} InstallState */
 /** @typedef {import('./discover-model.js').StepState} StepState */
 /** @typedef {import('./discover-model.js').Pill} Pill */
+/** @typedef {import('./discover-model.js').SharingState} SharingState */
 /** @typedef {NonNullable<ReturnType<typeof import('./discover-model.js').saysIt>>} SaysIt */
 /** `you`: the maker is the user. @typedef {{name:string|null, key:string, you?:boolean}} Maker */
 /** @typedef {{kind:'status', text:string}|{kind:'update'|'open'|'review'}} TileAction */
@@ -125,9 +126,9 @@ export const descriptionView = (description, selector) => {
  * One card. `pictures`: its section has a picture, so every card of the
  * section draws the picture area (see sectionHasPictures). Without it the
  * card is compact: mark, name, maker and action.
- * @param {TileProps & {count?:number|null, versions?:number, contact?:boolean, pictures?:boolean}} props
+ * @param {TileProps & {sharing?:SharingState, count?:number|null, versions?:number, contact?:boolean, pictures?:boolean}} props
  */
-export const tile = ({ key, name, art, meta, description, action, error, onOpen, count, versions, contact, browser, maker, pictures }) =>
+export const tile = ({ key, name, art, meta, description, action, error, onOpen, sharing, count, versions, contact, browser, maker, pictures }) =>
   m(contact ? 'article.disc-contact' : 'article.disc-card.disc-tile', { key, 'data-key': key, class: pictures ? '' : 'disc-compact' }, [
     pictures ? m('.disc-picture', appPicture(art)) : null,
     m('.disc-tile-id', [
@@ -140,8 +141,8 @@ export const tile = ({ key, name, art, meta, description, action, error, onOpen,
     ]),
     m('.disc-footer', [
       browser ? maker && m('span.disc-credit', ['By ', maker.you ? 'you' : makerName(maker)])
-        : m('span', [sharingCount(count), versions ? m('span.disc-version-count', [
-          count == null ? null : ' · ', versionCount(versions),
+        : m('span', [sharingCount(sharing ?? count), versions ? m('span.disc-version-count', [
+          ' · ', versionCount(versions),
         ]) : null]),
       m('.disc-actions', action),
     ]),
@@ -350,16 +351,43 @@ export const featuredApp = ({ app, name, art, maker, versions, onView, onVersion
       })),
     ]),
   ]);
-/** @param {number|null|undefined} count @param {'card'|'table'|'page'} [place] */
-export const sharingCount = (count, place = 'card') => {
-  const known = knownSharingCount(count);
-  if (known == null) return null;
-  if (!known) return place === 'page' ? m('strong', 'We see nobody sharing this now') : m('span.disc-muted', sharingWords({ count: known }));
+/**
+ * Render one of the four sharing states (never blank, never "0", never "Unavailable").
+ * The subtle spinner animates only while a fresh check is running.
+ * @param {SharingState|number|null|undefined} value
+ * @param {'card'|'table'|'page'|'stats'} [place]
+ */
+export const sharingCount = (value, place = 'card') => {
+  const state = value && typeof value === 'object' ? value : sharingStateFromCount(value);
+  if (state.kind === 'checking') {
+    return m('span.disc-muted.disc-sharing-checking', [
+      state.active === true ? m('span.peerd-spinner.peerd-spinner--sm', { 'aria-hidden': 'true' }) : null,
+      'Checking',
+    ]);
+  }
+  if (state.kind === 'failed') {
+    return m('span.disc-muted', 'Could not check');
+  }
+  if (state.kind === 'zero') {
+    return place === 'page' ? m('strong', 'Nobody sharing now') : m('span.disc-muted', 'Nobody sharing now');
+  }
+  const known = state.count;
+  if (place === 'stats') return `${known} ${known === 1 ? 'person' : 'people'} sharing`;
   return m('span.disc-sharing', [
     m('strong', known), place === 'table' ? null : ` ${known === 1 ? 'person' : 'people'} sharing`,
     place === 'page' ? ' now' : null,
   ]);
 };
+
+/**
+ * The details stats row in the browser shell: always shows a sharing state,
+ * followed by the size when known.
+ * @param {{sharing:SharingState, size?:string|null}} props
+ */
+export const statsView = ({ sharing, size = null }) => m('.disc-stats', [
+  sharingCount(sharing, 'stats'),
+  size ? ` · ${size}` : null,
+]);
 
 /** @param {Maker|null} maker @param {boolean} [browser] */
 const makerCell = (maker, browser = false) => !maker ? null : maker.you ? 'You' : [
@@ -382,10 +410,11 @@ export const appTable = ({ column, descending, browser, sort, rows }) => {
 };
 
 /**
- * Hide counts from an earlier visit when offline.
- * @param {{item:TileProps, app:HeardApp, now:number, child?:boolean, offline?:boolean,
+ * Always show a sharing state (never blank). Offline rows show "Could not check"
+ * and omit stale family comparison counts.
+ * @param {{item:TileProps, app:HeardApp, sharing?:SharingState, now:number, child?:boolean, offline?:boolean,
  *   versions?:number, expanded?:boolean, toggle?:()=>void, busiest?:{count:number, name:string|null}|null}} props */
-export const listRow = ({ item, app, now, child, offline, versions, expanded, toggle, busiest }) => {
+export const listRow = ({ item, app, sharing, now, child, offline, versions, expanded, toggle, busiest }) => {
   const { key, art, name, onOpen, description, action, error, browser, maker } = item;
   const title = browser && child && maker ? credit(maker, true) : name;
   return m('tr', { key, 'data-key': key, class: child ? 'disc-child' : '' }, [
@@ -401,9 +430,9 @@ export const listRow = ({ item, app, now, child, offline, versions, expanded, to
       ]),
     ])),
     m('td', makerCell(maker ?? null, browser)),
-    m('td', offline ? null : [
-      sharingCount(app.peopleSharing, 'table'),
-      busiest ? m('small.disc-muted', [`${busiest.count} in `, busiest.name
+    m('td', [
+      sharingCount(sharing ?? app.peopleSharing, 'table'),
+      !offline && busiest ? m('small.disc-muted', [`${busiest.count} in `, busiest.name
         ? [m('bdi', busiest.name), '’s version'] : 'another version']) : null,
     ]),
     m('td', kbLabel(app.size)),
@@ -412,8 +441,8 @@ export const listRow = ({ item, app, now, child, offline, versions, expanded, to
   ]);
 };
 
-/** @param {{apps:HeardApp[], current:HeardApp, browser?:boolean, makerOf:(did?:string)=>Maker|null, onView:(app:HeardApp)=>void}} props */
-export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('section.disc-section.disc-versions', [
+/** @param {{apps:HeardApp[], current:HeardApp, browser?:boolean, makerOf:(did?:string)=>Maker|null, sharingOf?:(app:HeardApp)=>SharingState, onView:(app:HeardApp)=>void}} props */
+export const versionTable = ({ apps, current, browser, makerOf, sharingOf, onView }) => m('section.disc-section.disc-versions', [
   m('h3', { id: 'disc-versions-title' }, browser ? 'Compare versions' : 'Versions of this app'),
   browser ? m('.disc-compare', apps.map(app => {
     const selected = app === current;
@@ -427,7 +456,7 @@ export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('
         })()),
         descriptionView(app.changes || app.description, 'span.disc-version-desc'),
       ]),
-      m('span.disc-muted', sharingCount(app.peopleSharing)),
+      m('span.disc-muted', sharingCount(sharingOf ? sharingOf(app) : app.peopleSharing)),
       m('span', kbLabel(app.size)),
       selected ? [m('span.sr-only', 'This one'), browserIcon('check', 19)] : browserIcon('next', 19),
     ]);
@@ -436,7 +465,7 @@ export const versionTable = ({ apps, current, browser, makerOf, onView }) => m('
     m('tbody', apps.map(app => m('tr', { key: app.dwapp_id, 'aria-current': app === current ? 'true' : undefined }, [
       m('td', makerCell(makerOf(app.publisher))),
       m('td', { dir: 'auto' }, app.changes),
-      m('td', sharingCount(app.peopleSharing, 'table')),
+      m('td', sharingCount(sharingOf ? sharingOf(app) : app.peopleSharing, 'table')),
       m('td', kbLabel(app.size)),
       m('td', app === current ? 'This one' : m('button.linklike', { type: 'button', onclick: () => onView(app) }, 'View')),
     ]))),

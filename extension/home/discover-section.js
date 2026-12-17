@@ -29,15 +29,15 @@ import { groupVersions, otherShared, sortFamilies } from './discover-versions.js
 import {
   BLOCKED, BLOCKED_ERROR, browseSections, bytesLabel, createEffects, discoverTail, emptyBrowse, FAILED, failureHint, featuredPick, isFailure,
   kbLabel, keptCards, knownSharingCount, libraryPeerApps, libraryStatus, makerMenu, networkState, nobodyNote, pageState,
-  pageTitle, parseDiscoverRoute, pillFilter,
+  pageTitle, parseDiscoverRoute, pillFilter, positiveSharingCount, resolveSharingState,
   appCountLabel, peerCountLabel, resultCountLabel, rootView, savedContactNames, savedNameForm, saysIt, sectionHasPictures, shareLinkError,
-  SHARING_NOTE, shortKey, statsLine, statusLine, stepsShown, tileAction, UNKNOWN, unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps,
+  SHARING_NOTE, shortKey, statusLine, stepsShown, tileAction, UNKNOWN, unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps,
 } from './discover-model.js';
 import {
   actionView, appHead, appRow, backLink, blockDialog, blockedLine, cantRunPanel, cardSection, conflictPanel, emptyState, installPanel,
   keyedParts, makerHead, makerMenuView, makerMeta, noteBox, pills, refreshButton, renameForm, safetyLines, saysItSection,
   searchInput, secondaryButton, shareDialog, shareRow, startRow, statusRow, techDetails, tile, updatePanel,
-  appTable, browserIcon, descriptionView, featuredApp, layoutSwitch, linkDialog, listRow, notificationsButton, sharingCount, versionTable,
+  appTable, browserIcon, descriptionView, featuredApp, layoutSwitch, linkDialog, listRow, notificationsButton, sharingCount, statsView, versionTable,
   yourAppsRow,
 } from './discover-pages.js';
 
@@ -49,6 +49,7 @@ import {
 /** @typedef {import('./discover-model.js').LinkOutcome} LinkOutcome */
 /** @typedef {import('./discover-model.js').NetworkState} NetworkState */
 /** @typedef {import('./discover-model.js').Pill} Pill */
+/** @typedef {import('./discover-model.js').SharingState} SharingState */
 /** @typedef {import('./discover-pages.js').Fact} Fact */
 /** @typedef {import('./discover-pages.js').ButtonProps} ButtonProps */
 /** @typedef {{page:'root'}|{page:'app', key:string}|{page:'link'}|{page:'maker', did:string}} Route */
@@ -84,6 +85,7 @@ const PENDING_KEY = 'peerd.manual-app-install.pending';
 const LAYOUT_KEY = 'peerd.discover.layout';
 const RUNTIME_CODES = Object.freeze(['app-runtime-invalid', 'app-runtime-unsupported', 'app-runtime-mismatch']);
 const POLL_MS = 4000;
+const SHARING_CHECK_CONCURRENCY = 3;
 const COPIED_MS = 2000;
 const TECH_ID = 'disc-tech-facts';
 const CHOICE_ERROR = 'Peerd could not confirm that the peer network is on. Check again before you try again.';
@@ -153,6 +155,26 @@ export const DiscoverSection = (initialVnode) => {
 
   /** @type {DwebApp[]} */ let apps = [];
   /** @type {Map<string, DwebApp>} */ let heardCache = new Map();
+  /**
+   * Fresh single-release supplier checks, keyed by release URI.
+   * Bounded concurrency + de-duplicated; re-run on normal refresh.
+   * @typedef {{
+   *   uri: string,
+   *   publisher: string | undefined,
+   *   status: 'checking' | 'count' | 'zero' | 'failed',
+   *   count?: number,
+   *   refreshId: number,
+   *   inFlight: boolean,
+   *   queued: boolean,
+   *   awaitingRefresh: boolean,
+   *   superseded: boolean,
+   *   sawPositive: boolean,
+   * }} SharingCheckEntry
+   */
+  /** @type {Map<string, SharingCheckEntry>} */ const sharingChecks = new Map();
+  /** @type {string[]} */ const sharingQueue = [];
+  let sharingActive = 0;
+  let sharingRefreshId = 0;
   let loading = true;
   let heardFailed = false;
   let localReady = false;
@@ -384,7 +406,278 @@ export const DiscoverSection = (initialVnode) => {
       : failure?.error === BLOCKED_ERROR ? BLOCKED : FAILED;
   };
 
+  /** @param {string} uri */
+  const removeFromSharingQueue = (uri) => {
+    const idx = sharingQueue.indexOf(uri);
+    if (idx !== -1) sharingQueue.splice(idx, 1);
+  };
+
+  const clearSharingChecks = () => {
+    sharingQueue.length = 0;
+    for (const [uri, entry] of sharingChecks) {
+      entry.queued = false;
+      entry.awaitingRefresh = false;
+      if (entry.inFlight) {
+        // Keep tracking running checks until they finish so a recovery read
+        // never launches a second concurrent check for the same URI.
+        entry.superseded = true;
+        entry.status = 'failed';
+        entry.count = undefined;
+      } else {
+        sharingChecks.delete(uri);
+      }
+    }
+  };
+
+  /**
+   * Invalidate any earlier confirmed zero as soon as a refresh or new
+   * announcement starts, so "Nobody sharing now" never stays on screen while
+   * fresh reads run.
+   * @param {boolean} awaitingRefresh
+   */
+  const invalidateZeroSharingChecks = (awaitingRefresh = false) => {
+    let changed = false;
+    for (const entry of sharingChecks.values()) {
+      if (!entry.inFlight && entry.status === 'zero') {
+        entry.status = 'checking';
+        entry.count = undefined;
+        entry.awaitingRefresh = awaitingRefresh;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  /** @param {string} uri */
+  const isCurrentDetailUri = (uri) => {
+    if (route.page === 'link') return (linkPreview ?? linkPending)?.uri === uri;
+    if (route.page === 'app') {
+      const activeKey = route.key;
+      const current = apps.find(a => a.dwapp_id === activeKey) ?? (pageApp?.dwapp_id === activeKey ? pageApp : null);
+      return current?.uri === uri;
+    }
+    return false;
+  };
+
+  const drainSharingQueue = () => {
+    while (!dead && attrs.enabled && net?.kind !== 'offline' && !heardFailed
+        && sharingActive < SHARING_CHECK_CONCURRENCY && sharingQueue.length > 0) {
+      const uri = /** @type {string} */ (sharingQueue.shift());
+      const entry = sharingChecks.get(uri);
+      if (!entry || entry.inFlight || !entry.queued) continue;
+      entry.queued = false;
+      entry.inFlight = true;
+      entry.awaitingRefresh = false;
+      entry.superseded = false;
+      entry.sawPositive = false;
+      entry.status = 'checking';
+      entry.count = undefined;
+      sharingActive += 1;
+      void (async () => {
+        /** @type {'count'|'zero'|'failed'} */ let nextStatus = 'failed';
+        /** @type {number|undefined} */ let nextCount;
+        try {
+          const reply = await attrs.send({
+            type: 'dweb/base/check-sharing',
+            uri: entry.uri,
+            ...(entry.publisher ? { publisher: entry.publisher } : {}),
+          });
+          if (reply?.ok === true) {
+            const known = knownSharingCount(reply.count);
+            if (known != null && known > 0) {
+              nextStatus = 'count';
+              nextCount = known;
+            } else if (known === 0) {
+              nextStatus = 'zero';
+            }
+          }
+        } catch {
+          nextStatus = 'failed';
+        } finally {
+          sharingActive -= 1;
+          entry.inFlight = false;
+          if (!dead) {
+            if (sharingChecks.get(uri) === entry) {
+              if (!attrs.enabled || net?.kind === 'offline' || heardFailed || entry.superseded) {
+                sharingChecks.delete(uri);
+              } else if (nextStatus === 'zero' && entry.sawPositive) {
+                // A positive count arrived after this check started; never land
+                // an earlier check's zero without re-checking.
+                entry.sawPositive = false;
+                entry.status = 'checking';
+                entry.count = undefined;
+                entry.refreshId = sharingRefreshId;
+                if (!entry.queued) {
+                  entry.queued = true;
+                  if (isCurrentDetailUri(uri)) sharingQueue.unshift(uri);
+                  else sharingQueue.push(uri);
+                }
+              } else {
+                entry.sawPositive = false;
+                entry.status = nextStatus;
+                entry.count = nextCount;
+                entry.refreshId = sharingRefreshId;
+              }
+            }
+            drainSharingQueue();
+            redraw();
+          }
+        }
+      })();
+    }
+  };
+
+  /**
+   * Queue a fresh single-release check for a URI (bounded concurrency, de-duplicated).
+   * @param {string} uri
+   * @param {string|undefined} publisher
+   * @param {number} refreshId
+   * @param {boolean} [priority]
+   */
+  const requestSharingCheck = (uri, publisher, refreshId, priority = false) => {
+    if (!uri || dead || !attrs.enabled || net?.kind === 'offline' || heardFailed) return;
+    let entry = sharingChecks.get(uri);
+    if (!entry) {
+      entry = {
+        uri, publisher, status: 'checking', refreshId,
+        inFlight: false, queued: false, awaitingRefresh: false, superseded: false, sawPositive: false,
+      };
+      sharingChecks.set(uri, entry);
+    } else {
+      if (publisher) entry.publisher = publisher;
+      if (entry.inFlight) {
+        // Keep the running check active without launching a duplicate or
+        // discarding its result if a 4 s poll fires before it settles.
+        entry.superseded = false;
+        entry.awaitingRefresh = false;
+        entry.status = 'checking';
+        entry.count = undefined;
+        return;
+      }
+      if (entry.awaitingRefresh && entry.refreshId === refreshId) {
+        return;
+      }
+      if (entry.refreshId === refreshId && (entry.queued || entry.status !== 'checking')) {
+        if (priority && entry.queued) {
+          const index = sharingQueue.indexOf(uri);
+          if (index > 0) {
+            sharingQueue.splice(index, 1);
+            sharingQueue.unshift(uri);
+          }
+        }
+        return;
+      }
+      entry.status = 'checking';
+      entry.count = undefined;
+      entry.refreshId = refreshId;
+      entry.awaitingRefresh = false;
+      entry.superseded = false;
+      entry.sawPositive = false;
+    }
+    if (!entry.queued) {
+      entry.queued = true;
+      if (priority) sharingQueue.unshift(uri);
+      else sharingQueue.push(uri);
+    }
+    drainSharingQueue();
+  };
+
+  /** @param {Pick<DwebApp, 'uri'|'peopleSharing'>|null|undefined} app @param {boolean} offline @returns {SharingState} */
+  const sharingStateOf = (app, offline) => {
+    const uri = typeof app?.uri === 'string' && app.uri ? app.uri : null;
+    const entry = uri ? sharingChecks.get(uri) : undefined;
+    const activeEntry = entry && !entry.superseded ? entry : undefined;
+    const singleCheck = activeEntry ? (activeEntry.status === 'count' && typeof activeEntry.count === 'number'
+      ? { status: /** @type {'count'} */ ('count'), count: activeEntry.count }
+      : {
+          status: /** @type {'checking'|'zero'|'failed'} */ (activeEntry.status),
+          ...(activeEntry.status === 'checking' ? { active: activeEntry.inFlight } : {}),
+        }) : null;
+    return resolveSharingState({
+      batchCount: app?.peopleSharing,
+      singleCheck,
+      offline,
+      heardFailed,
+      checkable: !!uri,
+    });
+  };
+
+  /**
+   * Project the resolved sharing count onto a card for family grouping and sorting
+   * (verified positive >= 1, verified single-release zero = 0, checking/failed = null).
+   * @param {DwebApp} app @param {boolean} offline @returns {DwebApp}
+   */
+  const withResolvedCount = (app, offline) => {
+    const state = sharingStateOf(app, offline);
+    const peopleSharing = state.kind === 'count' ? state.count : state.kind === 'zero' ? 0 : null;
+    return app.peopleSharing === peopleSharing ? app : { ...app, peopleSharing };
+  };
+
+  /**
+   * Synchronize single-release checks for every release whose batch count is not positive.
+   * @param {number} refreshId
+   */
+  const syncSharingChecks = (refreshId) => {
+    if (!attrs.enabled || net?.kind === 'offline' || heardFailed) {
+      clearSharingChecks();
+      return;
+    }
+    /** @type {Set<string>} */ const activeUris = new Set();
+    /** @type {Set<string>} */ const positiveUris = new Set();
+    /** @type {Array<{uri:string, publisher?:string}>} */ const targets = [];
+    for (const app of apps) {
+      if (typeof app.uri !== 'string' || !app.uri) continue;
+      activeUris.add(app.uri);
+      if (positiveSharingCount(app.peopleSharing) != null) {
+        positiveUris.add(app.uri);
+        const existing = sharingChecks.get(app.uri);
+        if (existing) {
+          existing.queued = false;
+          existing.awaitingRefresh = false;
+          removeFromSharingQueue(app.uri);
+          if (existing.inFlight) {
+            existing.superseded = true;
+            existing.sawPositive = true;
+          } else {
+            sharingChecks.delete(app.uri);
+          }
+        }
+      } else {
+        targets.push({ uri: app.uri, publisher: app.publisher });
+      }
+    }
+    if (route.page === 'link') {
+      const target = linkPreview ?? linkPending;
+      if (target?.uri && !activeUris.has(target.uri)) {
+        activeUris.add(target.uri);
+        targets.push({ uri: target.uri, publisher: target.publisher });
+      }
+    } else if (route.page === 'app') {
+      const activeKey = route.key;
+      const fallback = offlineApps().find(a => a.dwapp_id === activeKey)
+        ?? (pageApp?.dwapp_id === activeKey ? withoutBlocked([pageApp], blockedDids)[0] : null);
+      if (fallback?.uri && !activeUris.has(fallback.uri)) {
+        activeUris.add(fallback.uri);
+        targets.push({ uri: fallback.uri, publisher: fallback.publisher });
+      }
+    }
+    for (const [uri, entry] of sharingChecks) {
+      if (!activeUris.has(uri)) {
+        entry.queued = false;
+        entry.awaitingRefresh = false;
+        removeFromSharingQueue(uri);
+        if (entry.inFlight) entry.superseded = true;
+        else sharingChecks.delete(uri);
+      }
+    }
+    for (const target of targets) {
+      if (positiveUris.has(target.uri)) continue;
+      requestSharingCheck(target.uri, target.publisher, refreshId, isCurrentDetailUri(target.uri));
+    }
+  };
+
   const refresh = () => {
+    if (invalidateZeroSharingChecks(true)) redraw();
     if (refreshInFlight) return refreshInFlight;
     const epoch = ++refreshEpoch;
     refreshInFlight = (async () => {
@@ -395,14 +688,18 @@ export const DiscoverSection = (initialVnode) => {
         if (epoch >= appliedRefreshEpoch) {
           appliedRefreshEpoch = epoch;
           /** @type {Map<string, DwebApp>} */ const seen = new Map();
-          for (const a of /** @type {DwebApp[]} */ (r.apps)) if (a?.dwapp_id) seen.set(a.dwapp_id, a);
+          // why: A batch read never produces zero; keep only verified positive counts
+          // and mark zero/uncertain releases Checking for a fresh single-release check.
+          for (const a of /** @type {DwebApp[]} */ (r.apps)) {
+            if (a?.dwapp_id) seen.set(a.dwapp_id, { ...a, peopleSharing: positiveSharingCount(a.peopleSharing) });
+          }
           const next = [...seen.values()];
           // A refresh is not an effect receipt. Retain the exact pending card,
           // including its version, until the mutation can be reconciled, while
-          // using the latest count for the same URI (or unknown if missing).
+          // using the latest positive count for the same URI (or uncertain if missing).
           /** @type {Map<string, number|null>} */ const countByUri = new Map();
           for (const a of next) {
-            if (typeof a.uri === 'string') countByUri.set(a.uri, knownSharingCount(a.peopleSharing));
+            if (typeof a.uri === 'string') countByUri.set(a.uri, positiveSharingCount(a.peopleSharing));
           }
           const retained = new Map(apps.filter(app => app.dwapp_id
             && (unconfirmed.has(app.dwapp_id) || ['installing', 'updating'].includes(busy[app.dwapp_id])))
@@ -420,12 +717,15 @@ export const DiscoverSection = (initialVnode) => {
             || ['installing', 'updating'].includes(busy[id]));
           heardFailed = false;
           pruneConflicts();
+          sharingRefreshId += 1;
+          syncSharingChecks(sharingRefreshId);
           heardRead = true;
         }
         return true;
       } catch {
         if (epoch >= appliedRefreshEpoch) {
           heardFailed = true;
+          clearSharingChecks();
           // Keep cached descriptions, but clear availability until the next good read.
           apps = apps.map(app => app.peopleSharing == null ? app : { ...app, peopleSharing: null });
           if (pageApp && pageApp.peopleSharing != null) pageApp = { ...pageApp, peopleSharing: null };
@@ -456,6 +756,7 @@ export const DiscoverSection = (initialVnode) => {
       const lease = ready?.ok ? ready.featureLeases?.leases?.dweb?.status : null;
       const info = lease === 'active' ? await attrs.send({ type: 'dweb/distributed/info' }) : null;
       net = networkState(ready, info) ?? net;
+      if (net?.kind === 'offline') clearSharingChecks();
       if (typeof info?.did === 'string') myDid = info.did;
     } catch { /* keep the last known state */ }
     finally { statusInFlight = false; redraw(); }
@@ -1066,7 +1367,9 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {DwebApp} app @param {string} [originKey] */
   const openAppPage = (app, originKey) => {
     if (!app.dwapp_id) return;
-    pageApp = app;
+    // Never retain an old sharing count on the fallback snapshot; if the live
+    // card disappears while details are open, the URI must be re-checked.
+    pageApp = { ...app, peopleSharing: null };
     openPage({ page: 'app', key: app.dwapp_id }, originKey ?? app.dwapp_id);
   };
   /** @param {string} did @param {string} name the page it opens from */
@@ -1662,12 +1965,12 @@ export const DiscoverSection = (initialVnode) => {
       const open = expanded.has(key);
       return [
         listRow({
-          item: appTileProps(lead, offline), app: lead, now, offline,
+          item: appTileProps(lead, offline), app: lead, sharing: sharingStateOf(lead, offline), now, offline,
           versions: others.length, expanded: open, toggle: () => { if (open) expanded.delete(key); else expanded.add(key); },
           busiest: busiest && { count: busiest.count, name: contactNames.get(busiest.app.publisher ?? '') ?? null },
         }),
         ...others.filter(app => open || pending(app)).map(app => listRow({
-          item: appTileProps(app, offline), app, now, offline, child: true,
+          item: appTileProps(app, offline), app, sharing: sharingStateOf(app, offline), now, offline, child: true,
         })),
       ];
     });
@@ -1677,10 +1980,10 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {boolean} offline */
   const gridView = (offline) => {
     const list = offline ? offlineApps() : apps;
-    const shownApps = ordered(list, offline);
+    const shownApps = ordered(list, offline).map(app => withResolvedCount(app, offline));
     const searching = !!query.trim();
     // why offline only in the browser shell: there the list draws a Library
-    // app with no count, and plain Chrome keeps the offline grid.
+    // app with Could not check, and plain Chrome keeps the offline grid.
     const asList = layout === 'list' && (browser || !offline);
     // why filter first: a matching version must stay reachable without its original.
     // why only the list sorts: the pictures keep the explore order, which is
@@ -1707,9 +2010,9 @@ export const DiscoverSection = (initialVnode) => {
       const groups = contact ? section.apps.map(app => ({ lead: app, others: /** @type {DwebApp[]} */ ([]) })) : groupVersions(section.apps);
       firstHidden ??= groups[limit]?.lead ?? null;
       const cards = groups.slice(0, limit).flatMap(({ lead, others }) => [
-        { ...appTileProps(lead, offline, false, contact), count: lead.peopleSharing, versions: others.length, contact },
+        { ...appTileProps(lead, offline, false, contact), sharing: sharingStateOf(lead, offline), versions: others.length, contact },
         // why separate: an unresolved add must stay visible even when it is a version.
-        ...others.filter(pending).map(app => ({ ...appTileProps(app, offline), count: app.peopleSharing })),
+        ...others.filter(pending).map(app => ({ ...appTileProps(app, offline), sharing: sharingStateOf(app, offline) })),
       ]);
       const pictures = sectionHasPictures(cards, hasPicture);
       return [`section:${section.id}`, cardSection({
@@ -1825,13 +2128,13 @@ export const DiscoverSection = (initialVnode) => {
 
   /**
    * The layout of an app page: two columns next to a picture, one without.
-   * `share` opens the share dialog. `count` is the sharing count outside the
-   * browser shell, and `stats` the line of the browser shell. `extra` follows
-   * the summary: the versions and what is different.
+   * `share` opens the share dialog. `sharing` is the sharing state shown in
+   * `.disc-stats` (browser shell) or `.disc-offer` (plain shell). `extra`
+   * follows the summary: the versions and what is different.
    * @param {{key:string, art:import('./discover-pages.js').Art, head:unknown, panel:unknown, tech:unknown, share?:(()=>void)|null,
-   *   description?:string, stats?:string|null, count?:number|null, safety?:unknown, permissions?:unknown, extra?:unknown[], dialog?:unknown}} props
+   *   description?:string, size?:string|null, sharing:SharingState, safety?:unknown, permissions?:unknown, extra?:unknown[], dialog?:unknown}} props
    */
-  const detailsView = ({ key, art, head, panel, tech, share = null, description, stats = null, count = null, safety = null, permissions = null, extra = [], dialog = null }) => {
+  const detailsView = ({ key, art, head, panel, tech, share = null, description, size = null, sharing, safety = null, permissions = null, extra = [], dialog = null }) => {
     const back = backLink({ onclick: goBack, browser });
     // why one column without a picture: a neutral pane shows only next to a real picture.
     const pictured = hasPicture(art);
@@ -1845,9 +2148,9 @@ export const DiscoverSection = (initialVnode) => {
         m('aside.disc-side', [
           browser ? head : null,
           browser ? descriptionView(description, 'p.disc-app-desc') : null,
-          stats ? m('.disc-stats', stats) : null,
+          browser ? statsView({ sharing, size }) : null,
           m('.disc-offer', [
-            browser ? null : sharingCount(count, 'page'),
+            browser ? null : sharingCount(sharing, 'page'),
             panel,
           ]),
           browser ? null : safety,
@@ -1896,10 +2199,15 @@ export const DiscoverSection = (initialVnode) => {
     const source = sourceOf(app);
     const original = source && base ? makerOf(base.publisher) : null;
     const onOriginal = source ? () => openAppPage(source) : null;
-    const family = groupVersions(apps).find(group => group.lead === app || group.others.includes(app));
-    // why only a live card: a page can outlast the last report for this version.
-    const count = !offline && family && !heardFailed ? knownSharingCount(app.peopleSharing) : null;
-    const nobody = count === 0 && state === 'review';
+    const resolvedApps = apps.map(item => withResolvedCount(item, offline));
+    const resolvedApp = resolvedApps.find(item => item.dwapp_id === app.dwapp_id) ?? withResolvedCount(app, offline);
+    const family = groupVersions(resolvedApps).find(group => group.lead.dwapp_id === app.dwapp_id
+      || group.others.some(other => other.dwapp_id === app.dwapp_id));
+    if (!offline && !heardFailed && typeof app.uri === 'string' && app.uri && positiveSharingCount(app.peopleSharing) == null) {
+      requestSharingCheck(app.uri, app.publisher, sharingRefreshId, true);
+    }
+    const sharing = sharingStateOf(app, offline);
+    const nobody = sharing.kind === 'zero' && state === 'review';
     const versionsShown = !!family?.others.length;
     const seeOriginal = nobody && onOriginal;
     // why the Library decides the word: Try again updates when it holds another version.
@@ -1963,7 +2271,7 @@ export const DiscoverSection = (initialVnode) => {
             unknown: state === 'unknown' ? unknownLines(effect) : null,
             notice, error, primary, secondary, otherVersion: !!f.localId && !f.sameVersion,
             steps: stepsShown({ browser, state, mine: f.mine }),
-            sharing: state !== 'review' ? null : nobody ? nobodyNote(versionsShown && otherShared(family, app))
+            sharing: state !== 'review' ? null : nobody ? nobodyNote(versionsShown && otherShared(family, resolvedApp))
               : sharingNote(browser ? undefined : app.size),
             onLibrary: toLibrary, onManage: localId && attrs.onManage ? () => attrs.onManage?.(localId) : null,
           });
@@ -1978,8 +2286,7 @@ export const DiscoverSection = (initialVnode) => {
     const variant = app.originUnknown ? undefined : !!base;
     pageName = pageTitle(name, titleMaker(maker));
     return detailsView({
-      key: `app:${key}`, art, share, description: app.description, count, panel,
-      stats: browser ? statsLine({ count, size }) : null,
+      key: `app:${key}`, art, share, description: app.description, sharing, size, panel,
       head: appHead({
         name, art, maker, original, onOriginal, browser, variant,
         onMaker: () => { if (app.publisher) openMaker(app.publisher, name); },
@@ -1989,7 +2296,10 @@ export const DiscoverSection = (initialVnode) => {
       safety: showSafety ? safetyLines({ maker, checked, action, mine: f.mine, installed: !!f.localId, changed: changed === true }) : null,
       permissions: showSafety && says ? saysItSection(says) : null,
       extra: [
-        versionsShown && family ? versionTable({ browser, apps: [family.lead, ...family.others], current: app, makerOf, onView: openAppPage }) : null,
+        versionsShown && family ? versionTable({
+          browser, apps: [family.lead, ...family.others], current: resolvedApp, makerOf,
+          sharingOf: (item) => sharingStateOf(item, offline), onView: openAppPage,
+        }) : null,
         // why not with the list in the browser shell: the row of this version carries the text.
         base && app.changes && !(browser && versionsShown) ? m('section.disc-section.disc-changes', [
           m('h3', 'What is different'), m('p', { dir: 'auto' }, app.changes),
@@ -2052,9 +2362,15 @@ export const DiscoverSection = (initialVnode) => {
     });
     // A heard card of this exact version adds what the link does not carry:
     // the description, the count and the other versions.
-    const family = card ? groupVersions(apps).find(group => group.lead === card || group.others.includes(card)) : null;
-    // why only a live card: see the app page.
-    const count = card && family && !offline && !heardFailed ? knownSharingCount(card.peopleSharing) : null;
+    const resolvedApps = apps.map(item => withResolvedCount(item, offline));
+    const resolvedCard = card ? resolvedApps.find(item => item.dwapp_id === card.dwapp_id) ?? withResolvedCount(card, offline) : null;
+    const family = resolvedCard ? groupVersions(resolvedApps).find(group => group.lead === resolvedCard || group.others.includes(resolvedCard)) : null;
+    const linkTargetCard = card ?? { uri: target.uri, publisher: target.publisher, peopleSharing: null };
+    if (!offline && !heardFailed && typeof linkTargetCard.uri === 'string' && linkTargetCard.uri
+        && positiveSharingCount(linkTargetCard.peopleSharing) == null) {
+      requestSharingCheck(linkTargetCard.uri, linkTargetCard.publisher, sharingRefreshId, true);
+    }
+    const sharing = sharingStateOf(linkTargetCard, offline);
     const versionsShown = !!family?.others.length;
     const source = card ? sourceOf(card) : null;
     const size = kbLabel(linkPreview?.decodedBytes);
@@ -2064,8 +2380,7 @@ export const DiscoverSection = (initialVnode) => {
     const showSafety = state !== 'cant-run';
     pageName = pageTitle(name, titleMaker(maker));
     return detailsView({
-      key: 'link', art, share, description: card?.description, count,
-      stats: browser ? statsLine({ count, size }) : null,
+      key: 'link', art, share, description: card?.description, sharing, size,
       head: appHead({
         name, art, maker, browser, variant, onMaker: () => openMaker(target.publisher, name),
         original: source && card?.basedOn ? makerOf(card.basedOn.publisher) : null, onOriginal: source ? () => openAppPage(source) : null,
@@ -2092,7 +2407,10 @@ export const DiscoverSection = (initialVnode) => {
       safety: showSafety ? safetyLines({ maker, checked: 'link', mine, installed: !!localId, changed: changed === true }) : null,
       permissions: showSafety && says ? saysItSection(says) : null,
       extra: [
-        versionsShown && family && card ? versionTable({ browser, apps: [family.lead, ...family.others], current: card, makerOf, onView: openAppPage }) : null,
+        versionsShown && family && resolvedCard ? versionTable({
+          browser, apps: [family.lead, ...family.others], current: resolvedCard, makerOf,
+          sharingOf: (item) => sharingStateOf(item, offline), onView: openAppPage,
+        }) : null,
         card?.basedOn && card.changes && !(browser && versionsShown) ? m('section.disc-section.disc-changes', [
           m('h3', 'What is different'), m('p', { dir: 'auto' }, card.changes),
         ]) : null,
@@ -2234,7 +2552,18 @@ export const DiscoverSection = (initialVnode) => {
     },
     /** @param {{dom: Element|null}} vnode */
     oncreate(vnode) {
-      if (browser) offNotifs = feed().subscribe(redraw);
+      if (browser) {
+        let lastNotifId = feed().list()[0]?.id ?? null;
+        offNotifs = feed().subscribe(() => {
+          const nextId = feed().list()[0]?.id ?? null;
+          if (nextId && nextId !== lastNotifId) {
+            lastNotifId = nextId;
+            invalidateZeroSharingChecks(false);
+            if (attrs.enabled && net?.kind !== 'offline' && !heardFailed) void refresh();
+          }
+          redraw();
+        });
+      }
       // why not in a field or under a dialog: there "/" is text, or the page is inert.
       onSlash = (event) => {
         const target = event.target;
@@ -2274,6 +2603,7 @@ export const DiscoverSection = (initialVnode) => {
       pageName = null;
       // why an app or a maker page stays with a route: it shows what this computer holds.
       if (viewEnabled && !attrs.enabled) {
+        clearSharingChecks();
         linkEpoch++; linkPreview = null;
         if (!routed() || route.page === 'link') { route = { page: 'root' }; publish(true); }
       }

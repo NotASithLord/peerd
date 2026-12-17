@@ -680,6 +680,8 @@ export const makeDwebRoutes = (deps) => {
     },
     // Discover: what peers have announced (gossip cache + DHT hits).
     'dweb/base/heard': () => readyHost('heard'),
+    // Fresh single-release supplier check (the only path that may confirm zero).
+    'dweb/base/check-sharing': ({ uri, publisher } = {}) => readyHost('check-sharing', { uri, publisher }),
     // Install a discovered app: the offscreen fetches its signed bundle over the
     // base mesh, verifies it, and persists it. The card's version identity rides
     // along so the installed record can be matched against future announces.

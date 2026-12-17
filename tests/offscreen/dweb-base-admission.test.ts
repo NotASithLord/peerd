@@ -171,24 +171,48 @@ test('worker adoption retains the existing mesh without arming a duplicate resee
   expect(notices).toHaveLength(2);
 });
 
-test('heard keeps zero and reports unknown counts when the provider lookup fails', async () => {
+test('heard never returns zero and check-sharing handles zero, positive, uncertain, and failed single-release checks', async () => {
   const hash = 'a'.repeat(64);
   const heard = new Function('handle', 'discoveredAppFromRow', 'sendResponse', 'needsBrowsingHandle', 'ensureBrowsingHandle',
     `return (async () => { switch ('dweb/base-host/heard') {
-      ${section("case 'dweb/base-host/heard':", "case 'dweb/base-host/rotate-app-authority':")}
+      ${section("case 'dweb/base-host/heard':", "case 'dweb/base-host/check-sharing':")}
     } })();`);
-  for (const count of [0, 3, null]) {
+  for (const [count, expected] of [[0, null], [3, 3], [null, null]] as const) {
+    let seenOpts: unknown = null;
     const base = {
       heardDwapps: () => [{ head: { version_id: hash, content_addr: `peerd://${hash}` } }],
-      knownSeederCounts: async () => {
+      knownSeederCounts: async (_apps: unknown, opts: unknown) => {
+        seenOpts = opts;
         if (count === null) throw new Error('unavailable');
         return [count];
       },
     };
     const replies: unknown[] = [];
     await heard({ base }, discoveredAppFromRow, (reply: unknown) => replies.push(reply), () => false, async () => null);
-    expect(replies).toMatchObject([{ ok: true, apps: [{ peopleSharing: count }] }]);
+    expect(seenOpts).toEqual({ allowZero: false });
+    expect(replies).toMatchObject([{ ok: true, apps: [{ peopleSharing: expected }] }]);
   }
+
+  const checkSharing = new Function('handle', 'msg', 'sendResponse',
+    `return (async () => { switch ('dweb/base-host/check-sharing') {
+      ${section("case 'dweb/base-host/check-sharing':", "case 'dweb/base-host/rotate-app-authority':")}
+    } })();`);
+  for (const count of [0, 2, null]) {
+    const replies: unknown[] = [];
+    await checkSharing(
+      { base: { checkSeederCount: async () => count } },
+      { uri: `peerd://${hash}` },
+      (reply: unknown) => replies.push(reply),
+    );
+    expect(replies).toEqual([{ ok: true, count }]);
+  }
+  const errReplies: unknown[] = [];
+  await checkSharing(
+    { base: { checkSeederCount: async () => { throw new Error('timeout'); } } },
+    { uri: `peerd://${hash}` },
+    (reply: unknown) => errReplies.push(reply),
+  );
+  expect(errReplies).toEqual([{ ok: false, error: 'sharing-check-failed' }]);
 });
 
 test('info reports identitySaved true only when the live handle uses the saved vault identity', async () => {

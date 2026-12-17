@@ -86,13 +86,23 @@ describe('Discover versions', () => {
     expect(sortFamilies(families, 'maker', false).map(f => f.lead.name)).toEqual(['d', 'c', 'b', 'a']);
   });
 
-  test('words a People sharing cell: a number, zero, unknown and built in', () => {
+  test('words a People sharing cell: a number, checking, nobody, could not check and built in (never blank, 0, or Unavailable)', () => {
     expect(sharingWords({ count: 12 })).toBe('12');
+    expect(sharingWords({ state: { kind: 'count', count: 12 } })).toBe('12');
+    expect(sharingWords({ state: { kind: 'checking' } })).toBe('Checking');
+    expect(sharingWords({ state: { kind: 'zero' } })).toBe('Nobody sharing now');
     expect(sharingWords({ count: 0 })).toBe('Nobody sharing now');
-    expect(sharingWords({ count: null })).toBeNull();
-    expect(sharingWords({})).toBeNull();
+    expect(sharingWords({ state: { kind: 'failed' } })).toBe('Could not check');
+    expect(sharingWords({ count: null })).toBe('Could not check');
+    expect(sharingWords({})).toBe('Could not check');
     expect(sharingWords({ count: 4, builtIn: true })).toBe('Built in');
     expect(sharingWords({ builtIn: true })).toBe('Built in');
+    for (const input of [{ count: 12 }, { state: { kind: 'checking' as const } }, { state: { kind: 'zero' as const } }, { state: { kind: 'failed' as const } }, { count: null }, {}]) {
+      const text = sharingWords(input);
+      expect(text).not.toBe('');
+      expect(text).not.toBe('0');
+      expect(text).not.toContain('Unavailable');
+    }
   });
 
   test('uses calendar days for relative dates and omits unknown dates', () => {

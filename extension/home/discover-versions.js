@@ -1,5 +1,7 @@
 // @ts-check
 
+import { sharingStateFromCount } from './discover-model.js';
+
 // why optional: older cards have no sharing count or version history.
 /** @typedef {import('./discover-model.js').DwebApp & {
  *   peopleSharing?:number|null, sharedAt?:number|null, changes?:string,
@@ -87,14 +89,19 @@ export const sortFamilies = (families, column = 'sharing', descending = true, ma
 };
 
 /**
- * The text of a People sharing cell in the list. why null for an unknown
- * count: Peerd does not know it, and zero is a different fact, so the cell
- * stays empty.
- * @param {{count?:number|null, builtIn?:boolean}} cell
- * @returns {string|null}
+ * The text of a People sharing cell in the list. Never blank, never "0",
+ * never "Unavailable".
+ * @param {{state?:import('./discover-model.js').SharingState|null, count?:number|null, builtIn?:boolean}} cell
+ * @returns {string}
  */
-export const sharingWords = ({ count, builtIn = false }) => builtIn ? 'Built in'
-  : count == null ? null : count ? String(count) : 'Nobody sharing now';
+export const sharingWords = ({ state, count, builtIn = false }) => {
+  if (builtIn) return 'Built in';
+  const resolved = state ?? sharingStateFromCount(count);
+  if (resolved.kind === 'count') return String(resolved.count);
+  if (resolved.kind === 'zero') return 'Nobody sharing now';
+  if (resolved.kind === 'checking') return 'Checking';
+  return 'Could not check';
+};
 
 /** @param {number|null|undefined} sharedAt @param {number} now */
 export const sharedWhen = (sharedAt, now) => {

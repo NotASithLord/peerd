@@ -1553,11 +1553,31 @@ export const handleDwebBaseMessage = (msg, sender, sendResponse) => {
           const base = handle?.base;
           const apps = (base ? base.heardDwapps() : []).map(discoveredAppFromRow).filter(Boolean);
           // why: A provider lookup can fail while the signed cards remain available.
-          const counts = await base?.knownSeederCounts?.(apps).catch(() => null);
-          sendResponse({ ok: true, apps: apps.map((/** @type {{uri:string, sharedAt?:number|null}} */ app, /** @type {number} */ index) =>
+          // A batch read never reports zero; only a fresh single-release check confirms zero.
+          const counts = await base?.knownSeederCounts?.(apps, { allowZero: false }).catch(() => null);
+          sendResponse({ ok: true, apps: apps.map((/** @type {{uri:string, sharedAt?:number|null}} */ app, /** @type {number} */ index) => {
+            const raw = counts?.[index];
+            const peopleSharing = typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : null;
             // why: A maker signs the share time. A time in the future is not true.
-            ({ ...app, peopleSharing: counts?.[index] ?? null,
-              ...((app.sharedAt ?? 0) > Date.now() ? { sharedAt: null } : {}) })) });
+            return { ...app, peopleSharing,
+              ...((app.sharedAt ?? 0) > Date.now() ? { sharedAt: null } : {}) };
+          }) });
+          return;
+        }
+        // Fresh single-release supplier check (the only path that may confirm zero).
+        case 'dweb/base-host/check-sharing': {
+          const base = handle?.base;
+          if (!base || typeof msg.uri !== 'string' || !msg.uri) {
+            sendResponse({ ok: false, error: 'sharing-check-unavailable' });
+            return;
+          }
+          try {
+            const publisher = typeof msg.publisher === 'string' && msg.publisher ? msg.publisher : undefined;
+            const count = await base.checkSeederCount({ uri: msg.uri, publisher });
+            sendResponse({ ok: true, count: count ?? null });
+          } catch {
+            sendResponse({ ok: false, error: 'sharing-check-failed' });
+          }
           return;
         }
         // A dwapp room op (join/leave/publish/subscribe/dm/presence/…) uses the

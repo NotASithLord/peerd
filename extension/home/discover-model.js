@@ -40,6 +40,15 @@
 /** @typedef {'start'|'looking'|'empty'|'grid'|'offline'} RootView */
 /** @typedef {'review'|'installing'|'installed'|'failed'|'unknown'} InstallState */
 /** @typedef {'current'|'pending'|'done'|'working'|'failed'|'unknown'} StepState */
+/**
+ * The four sharing states shown for a release (never blank, never "0", never "Unavailable"):
+ * - count: verified positive distinct suppliers (>= 1)
+ * - checking: a fresh single-release check is queued or running (active: true only while running)
+ * - zero: ONLY after a fresh completed single-release check confirmed zero
+ * - failed: the check could not finish (offline, error, timeout, or uncertain)
+ * @typedef {{kind:'count', count:number}|{kind:'zero'}|{kind:'checking', active?:boolean}|{kind:'failed'}} SharingState
+ */
+/** @typedef {{status:'checking', active?:boolean}|{status:'count', count:number}|{status:'zero'}|{status:'failed'}} SingleSharingCheck */
 
 /** A fresh, empty custody record. The section keeps one per page load.
  * @returns {DiscoverEffects} */
@@ -294,10 +303,10 @@ export const stepsShown = ({ browser, state, mine }) => !(mine && state === 'ins
   && (!browser || state === 'installing' || state === 'failed' || state === 'unknown');
 
 /**
- * Normalize a supplier count under the single count rule:
+ * Normalize a supplier count from a single-release check:
  * - Positive integer: distinct suppliers with a current, verified, signed claim.
- * - Zero: only from a fresh, completed service check finding no supplier.
- * - Otherwise null (unknown), and the UI shows no number.
+ * - Zero: only from a fresh, completed single-release service check finding no supplier.
+ * - Otherwise null (uncertain).
  * @param {unknown} count
  * @returns {number|null}
  */
@@ -305,15 +314,68 @@ export const knownSharingCount = (count) =>
   typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
 
 /**
- * The stats line of the app page: the count, then the size. No count part
- * when the count is unknown (null).
- * @param {{count?:number|null, size?:string|null}} stats
- * @returns {string|null}
+ * Positive supplier count only (>= 1). Used for batch reads, which never report zero.
+ * @param {unknown} count
+ * @returns {number|null}
  */
-export const statsLine = ({ count, size }) => {
+export const positiveSharingCount = (count) =>
+  typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : null;
+
+/**
+ * Map an explicit single-release count into a SharingState (never blank).
+ * @param {unknown} count
+ * @returns {SharingState}
+ */
+export const sharingStateFromCount = (count) => {
   const known = knownSharingCount(count);
-  const people = known == null ? null : known ? `${known} ${known === 1 ? 'person' : 'people'} sharing` : 'Nobody sharing now';
-  return [people, size].filter(Boolean).join(' · ') || null;
+  if (known == null) return { kind: 'failed' };
+  return known > 0 ? { kind: 'count', count: known } : { kind: 'zero' };
+};
+
+/**
+ * Resolve the UI sharing state for a release.
+ * A batch read or cache never produces 'zero': when the batch count is 0 or
+ * null while online, the row enters 'checking' and runs a fresh single-release
+ * check before showing 'Nobody sharing now' or 'Could not check'.
+ * @param {{batchCount?:unknown, singleCheck?:SingleSharingCheck|null, offline:boolean, heardFailed:boolean, checkable:boolean}} input
+ * @returns {SharingState}
+ */
+export const resolveSharingState = ({ batchCount, singleCheck, offline, heardFailed, checkable }) => {
+  if (offline || heardFailed) return { kind: 'failed' };
+  if (singleCheck) {
+    if (singleCheck.status === 'checking') return { kind: 'checking', active: singleCheck.active === true };
+    if (singleCheck.status === 'count') {
+      const positive = positiveSharingCount(singleCheck.count);
+      return positive != null ? { kind: 'count', count: positive } : { kind: 'failed' };
+    }
+    if (singleCheck.status === 'zero') return { kind: 'zero' };
+    return { kind: 'failed' };
+  }
+  const positive = positiveSharingCount(batchCount);
+  if (positive != null) return { kind: 'count', count: positive };
+  return checkable ? { kind: 'checking', active: false } : { kind: 'failed' };
+};
+
+/**
+ * Plain words for a SharingState in details/cards (never blank, never "0", never "Unavailable").
+ * @param {SharingState} state
+ * @returns {string}
+ */
+export const sharingStateText = (state) => {
+  if (state.kind === 'count') return `${state.count} ${state.count === 1 ? 'person' : 'people'} sharing`;
+  if (state.kind === 'checking') return 'Checking';
+  if (state.kind === 'zero') return 'Nobody sharing now';
+  return 'Could not check';
+};
+
+/**
+ * The stats line of the app page: always includes the sharing state, then the size.
+ * @param {{state?:SharingState|null, count?:number|null, size?:string|null}} stats
+ * @returns {string}
+ */
+export const statsLine = ({ state, count, size }) => {
+  const resolved = state ?? sharingStateFromCount(count);
+  return [sharingStateText(resolved), size].filter(Boolean).join(' · ');
 };
 
 export const SHARING_NOTE = 'People can get a copy from you after you add this app.';

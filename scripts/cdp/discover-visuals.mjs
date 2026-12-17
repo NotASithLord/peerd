@@ -29,7 +29,7 @@ export const discoverSurface = () => {
 };
 
 // Every read a Discover frame may send. Any other route is an effect.
-const READS = ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
+const READS = ['apps/list', 'dweb/base/heard', 'dweb/base/check-sharing', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
   'dweb/app-local-changes', 'dweb/base/install-status'];
 const has = text => `document.body.textContent.includes(${JSON.stringify(text)})`;
 const PHASE2 = discoverSurface().phase2;
