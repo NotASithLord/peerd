@@ -49,7 +49,7 @@ export const DEFAULT_ICE_SERVERS = [
 // gone. Short enough that a closed browser leaves the view fast, long enough to
 // ride out a brief network blip.
 const DISCONNECT_GRACE_MS = 5_000;
-const MAX_DATA_CHANNEL_FRAME_BYTES = 1_000_000;
+export const MAX_DATA_CHANNEL_FRAME_BYTES = 1_000_000;
 
 class RawFrameError extends Error {
   /** @param {string} reason */
@@ -64,9 +64,9 @@ const decode = (data) => {
   // Bound the allocation before computing exact UTF-8 size. Binary views use
   // their own byte range, preserving TextDecoder's existing view semantics.
   if (typeof data === 'string' && data.length > MAX_DATA_CHANNEL_FRAME_BYTES) throw new RawFrameError('raw-frame-size');
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength;
-  if (bytes > MAX_DATA_CHANNEL_FRAME_BYTES) throw new RawFrameError('raw-frame-size');
-  return JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data));
+  const wireBytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength;
+  if (wireBytes > MAX_DATA_CHANNEL_FRAME_BYTES) throw new RawFrameError('raw-frame-size');
+  return { msg: JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data)), wireBytes };
 };
 
 /**
@@ -234,13 +234,13 @@ export const createPeer = ({
       // a malformed frame would otherwise throw an uncaught exception out of the
       // event handler. Malformed ingress is rejected before protocol dispatch;
       // outgoing queue failures are reported separately to their producer.
-      let m;
-      try { m = decode(e.data); }
+      let decoded;
+      try { decoded = decode(e.data); }
       catch (error) {
         channel.close(error instanceof RawFrameError ? error.reason : 'raw-frame-json');
         return;
       }
-      channel.deliver(m);
+      channel.deliver(decoded.msg, decoded.wireBytes);
     };
     dc.onopen = () => { if (released) return; dlog('webrtc', '🟢 data channel OPEN: peers connected directly'); resolveChannel(channel); };
     dc.onclose = release;
