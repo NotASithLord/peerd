@@ -135,16 +135,8 @@ export const createKernelAppCatalog = ({
       await idb.put('apps', { key: KERNEL_APP_CATALOG_KEY, value: state });
       return true;
     }, async (registry) => !!await registry.update(appId, { lastOpenedAt: now() })),
-    /** @param {string} appId */
-    get: (appId) => run(
-      async () => parseKernelAppCatalogRow(await read())?.apps[appId] ?? null,
-      (registry) => registry.get(appId),
-    ),
-    /** @param {string} sessionId */
-    getDefaultForSession: (sessionId) => run(
-      async () => kernelSessionAppId(await read(), sessionId),
-      (registry) => registry.getDefaultForSession(sessionId),
-    ),
+    get: boundRegistry.get,
+    getDefaultForSession: boundRegistry.getDefaultForSession,
     /** @param {Partial<import('/peerd-engine/app-registry.js').AppRecord>} opts */
     createImported: (opts = {}) => run(async () => {
       const state = parseKernelAppCatalogRow(await read()) ?? {
