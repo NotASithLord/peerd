@@ -14,7 +14,7 @@ import {createRoutingPathSearch} from '../../extension/peerd-distributed/transpo
 import {createRoutingWitnesses} from '../../extension/peerd-distributed/transport/routing-witness.js';
 import {NEIGHBOR_GRACE_MS} from '../../extension/peerd-distributed/transport/neighbor-policy.js';
 const until=async(check:()=>boolean)=>{for(let i=0;i<200&&!check();i++)await new Promise(r=>setTimeout(r,5));expect(check()).toBe(true);};
-const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:any)=>Promise<void>)=>{
+const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:any)=>Promise<void>,caps=[ROUTING_WITNESS,ROUTE_HINTS])=>{
  const frames:Array<{from:number,to:number,env:any}>=[];
  const ids=await Promise.all(Array.from({length:count},()=>generateIdentity()));let offset=0;const now=()=>Date.now()+offset;
  const meshes=ids.map(identity=>createRoomMesh({identity,roomId:'rpc',budget:2,sparse:true,now}));
@@ -26,7 +26,7 @@ const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:
     return original(env,options);
    };
   }
-  const sessions=await Promise.all([a,b].map((node,i)=>createSession({identity:ids[node],channel:pair[i],caps:[ROUTING_WITNESS,ROUTE_HINTS]})));
+  const sessions=await Promise.all([a,b].map((node,i)=>createSession({identity:ids[node],channel:pair[i],caps})));
   for(const [i,node] of [a,b].entries())expect(meshes[node].addLink(pair[i],sessions[i].remoteDid,{caps:sessions[i].remoteCaps},{locallySelected:true})).toBe(true);offset++;
  }
  offset+=NEIGHBOR_GRACE_MS;
@@ -63,8 +63,8 @@ test('routing reads retain replay protection without exhausting admitted request
  }finally{f.close();}
 },15000);
 test('existing route discovery traverses saturated signed carriers without changing the mesh',async()=>{
- for(const edges of [[[0,2],[2,3],[3,1],[1,4]],[[0,2],[2,3],[3,1],[1,4],[4,0]]]){
-  const f=await fixture(edges,5);
+ for(const caps of [[ROUTING_WITNESS],[ROUTING_WITNESS,ROUTE_HINTS]]) for(const edges of [[[0,2],[2,3],[3,1],[1,4]],[[0,2],[2,3],[3,1],[1,4],[4,0]]]){
+  const f=await fixture(edges,5,undefined,caps);
   try{
    const before=f.meshes.map(mesh=>mesh.peers().map(peer=>peer.did).sort());
    const path=await f.searches[0].routeTo({target:f.ids[3].did});
@@ -72,8 +72,8 @@ test('existing route discovery traverses saturated signed carriers without chang
    expect(Object.isFrozen(path)).toBe(true);
    expect(f.meshes.map(mesh=>mesh.peers().map(peer=>peer.did).sort())).toEqual(before);
    expect(f.meshes.every(mesh=>mesh.stats().totalDegree<=2)).toBe(true);
-   expect(f.frames.some(frame=>frame.env.typ===10)).toBe(true);
-   expect(f.frames.filter(frame=>frame.env.typ===10).every(frame=>frame.env.body.op==='route-neighbors')).toBe(true);
+   const calls=f.frames.filter(frame=>frame.env.typ===ROUTING_CONTROL.ROUTE_CALL);
+   expect(new Set(calls.map(frame=>frame.env.body.op))).toEqual(new Set([caps.includes(ROUTE_HINTS)?'route-neighbors':'neighbors']));
   }finally{f.close();}
  }
 });
