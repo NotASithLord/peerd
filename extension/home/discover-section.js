@@ -84,7 +84,8 @@ import {
 const PENDING_KEY = 'peerd.manual-app-install.pending';
 const LAYOUT_KEY = 'peerd.discover.layout';
 const RUNTIME_CODES = Object.freeze(['app-runtime-invalid', 'app-runtime-unsupported', 'app-runtime-mismatch']);
-const POLL_MS = 4000;
+// why: each count read checks every remote supplier. Keep local checks at four seconds.
+const POLL_MS = 30_000;
 const SHARING_CHECK_CONCURRENCY = 3;
 const COPIED_MS = 2000;
 const TECH_ID = 'disc-tech-facts';
@@ -253,7 +254,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @type {string[]} */ let orderedIds = [];
   // How many times the user asked for another featured app.
   let featureTurn = 0;
-  let refreshing = false;  // drives the manual Refresh spin (the 4s poll stays silent)
+  let refreshing = false;  // drives the manual Refresh spin (the poll stays silent)
   let techOpen = false;
   /** @type {{field:string, value:string, status:'pending'|'copied'|'failed'}|null} */ let copyState = null;
   /** @type {ReturnType<typeof setTimeout>|null} */ let copyTimer = null;
@@ -282,6 +283,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @type {((event: KeyboardEvent) => void)|null} */ let onSlash = null;
 
   /** @type {ReturnType<typeof setInterval>|null} */ let timer = null;
+  /** @type {ReturnType<typeof setInterval>|null} */ let localTimer = null;
   /** @type {(() => void)|null} */ let onVisible = null;
   /** @type {Promise<boolean>|null} */ let localInFlight = null;
   /** @type {Promise<boolean>|null} */ let refreshInFlight = null;
@@ -547,7 +549,7 @@ export const DiscoverSection = (initialVnode) => {
       if (publisher) entry.publisher = publisher;
       if (entry.inFlight) {
         // Keep the running check active without launching a duplicate or
-        // discarding its result if a 4 s poll fires before it settles.
+        // discarding its result if a poll fires before it settles.
         entry.superseded = false;
         entry.awaitingRefresh = false;
         entry.status = 'checking';
@@ -837,8 +839,8 @@ export const DiscoverSection = (initialVnode) => {
     poll();
     void loadContacts();
     void loadBlocked();
-    timer = setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
-    // Returning to the tab should re-sync at once, not after the next 4s tick.
+    timer = setInterval(() => { if (!document.hidden) void refresh(); }, POLL_MS);
+    localTimer = setInterval(() => { if (!document.hidden) { void loadLocal(); void readStatus(); } }, 4000);
     // why contacts here, not in the poll: another Home tab can save a maker
     // as a contact meanwhile, and the read also walks the audit log.
     onVisible = () => { if (!document.hidden) { poll(); void loadContacts(); void loadBlocked(); forgetLocalChanges(); } };
@@ -847,7 +849,8 @@ export const DiscoverSection = (initialVnode) => {
   };
   const stopPolling = () => {
     if (timer) clearInterval(timer);
-    timer = null;
+    if (localTimer) clearInterval(localTimer);
+    localTimer = timer = null;
     if (onVisible) {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
@@ -1071,7 +1074,7 @@ export const DiscoverSection = (initialVnode) => {
   };
 
   // The manual Refresh: spin while a one-shot re-sync runs. The background
-  // 4s poll stays silent (it would flicker the spinner every tick).
+  // poll stays silent (it would flicker the spinner every tick).
   const manualRefresh = async () => {
     if (refreshing) return;
     refreshing = true;

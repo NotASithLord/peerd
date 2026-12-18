@@ -3,6 +3,7 @@ import m from '../../extension/vendor/mithril/mithril.js';
 import { encodeDidKey } from '../../extension/shared/address/did.js';
 import { createEffects } from '../../extension/home/discover-model.js';
 import { DiscoverSection } from '../../extension/home/discover-section.js';
+import { LibrarySection } from '../../extension/home/library-section.js';
 import type { HeardApp } from '../../extension/home/discover-versions.js';
 
 const didOf = (n: number) => encodeDidKey(new Uint8Array(32).fill(n));
@@ -100,7 +101,7 @@ const hasSpinner = (node: unknown): boolean =>
 
 const withDomEnv = async <T>(
   layout: 'list' | 'pictures',
-  run: (triggerFocus: () => void) => Promise<T>,
+  run: (triggerFocus: () => void, visibility: (hidden: boolean) => void) => Promise<T>,
   shell: 'browser' | '' = 'browser',
 ): Promise<T> => {
   const prevDocument = (globalThis as any).document;
@@ -156,7 +157,10 @@ const withDomEnv = async <T>(
   };
 
   try {
-    return await run(triggerFocus);
+    return await run(triggerFocus, hidden => {
+      (document as any).hidden = hidden;
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    });
   } finally {
     (globalThis as any).document = prevDocument;
     (globalThis as any).window = prevWindow;
@@ -180,6 +184,47 @@ const mountDiscover = (attrs: Record<string, unknown>) => {
     close: () => component.onremove(),
   };
 };
+
+for (const section of ['Discover', 'Library']) {
+  test(`${section} reads counts on open, every 30 seconds while visible and on return`, async () => {
+    await withDomEnv('list', async (_focus, visibility) => {
+      const intervals: [number, () => void][] = [];
+      const original = globalThis.setInterval;
+      (globalThis as any).setInterval = (fn: () => void, ms: number) => -intervals.push([ms, fn]);
+      const host = makeHost();
+      let reads = 0;
+      let lists = 0;
+
+      const send = async (msg: any) => {
+        if (msg.type === 'dweb/base/updates' || msg.type === 'dweb/base/heard') reads++;
+        if (msg.type === 'apps/list') lists++;
+        if (msg.type === 'dweb/base/updates') return { ok: true, updates: {} };
+        return host.send(msg);
+      };
+      const vnode = { state: {}, attrs: { dweb: true, send } } as any;
+      const discover = section === 'Discover' ? mountDiscover({ send, enabled: true, effects: createEffects() }) : null;
+      try {
+        if (!discover) { LibrarySection.oninit(vnode); LibrarySection.oncreate(vnode); }
+        await flush();
+        expect(reads).toBe(1);
+        for (let second = 1; second <= 90; second++) {
+          if (second === 75) visibility(true);
+          for (const [ms, tick] of intervals) if (second * 1000 % ms === 0) tick();
+          await flush();
+          expect(reads).toBe(second < 30 ? 1 : second < 60 ? 2 : 3);
+        }
+        expect(lists).toBeGreaterThan(1);
+        visibility(false);
+        await flush();
+        expect(reads).toBe(4);
+      } finally {
+        globalThis.setInterval = original;
+        if (discover) discover.close();
+        else LibrarySection.onremove(vnode);
+      }
+    }, '');
+  });
+}
 
 describe('Round 32: Discover sharing states (never blank, zero only after fresh single-release check)', () => {
   test('batch zero or null marks Checking with spinner and runs single-release check before showing zero, count, or Could not check', async () => {
@@ -682,7 +727,7 @@ describe('Round 32: Discover sharing states (never blank, zero only after fresh 
     }
   });
 
-  test('Round 32b finding 3: a check slower than the 4 s poll is not discarded and next poll retries', async () => {
+  test('Round 32b finding 3: a check slower than the poll is not discarded and next poll retries', async () => {
     await withDomEnv('list', async (triggerFocus) => {
       const appSlow = card('app-slow', 'Slow app', ANA, { peopleSharing: null });
       const gates: Array<{ resolve: (v: unknown) => void }> = [];
@@ -707,7 +752,7 @@ describe('Round 32: Discover sharing states (never blank, zero only after fresh 
         expect(gates.length).toBe(1);
         expect(vnodeText(rowFor(mounted.render(), 'app-slow').children[2])).toBe('Checking');
 
-        // A 4 s poll fires while check #1 is still in flight.
+        // A poll fires while check #1 is still in flight.
         triggerFocus();
         await flush();
         expect(gates.length).toBe(1);
