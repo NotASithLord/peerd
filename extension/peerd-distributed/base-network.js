@@ -51,6 +51,7 @@ export const BASE_TOPIC = 'peerd/base/1';
 // why: renew live provider claims at TTL/3 (5 min for the 15 min TTL) so one
 // missed renewal leaves a full retry cycle before the claim runs out.
 export const PROVIDER_RENEW_INTERVAL_MS = Math.floor(PROVIDER_TTL_MS / 3);
+const MAINTENANCE_MS = 12_000;
 const T_ON = `${BASE_TOPIC}/on`;          // PEER_ON_DWAPP — "I'm running dwapp X"
 /** @param {string} id */
 const encodeRoomId = (id) => encodeURIComponent(String(id));
@@ -122,7 +123,11 @@ export const createBaseNetwork = async ({
   let peerSetEpoch = 0;
   /** @type {Set<string>} */
   const refreshedThisEpoch = new Set();
+  // why: a peer change resets the read guard. Keep those keys on the maintenance schedule.
+  /** @type {Set<string>} */
+  const readKeys = new Set();
   const onPeerChange = () => {
+    for (const key of refreshedThisEpoch) readKeys.add(key);
     peerSetEpoch += 1;
     refreshedThisEpoch.clear();
   };
@@ -476,6 +481,33 @@ export const createBaseNetwork = async ({
         await announceProvider(formatPeerdUri({ did: manifest.publisher, hash }));
       }
     } finally { renewingProviders = false; }
+  };
+
+  // why: only the closest peers receive all renewals. Spread lookups across
+  // peers and releases. Leave one tick for the last replies before five minutes.
+  const slots = Math.floor(PROVIDER_RENEW_INTERVAL_MS / MAINTENANCE_MS) - 1;
+  let lastTick = Math.floor(now() / MAINTENANCE_MS);
+  let refreshingClaims = false;
+  const refreshProviderLists = async () => {
+    if (closed || refreshingClaims || !node.dht.routingTable.size()) return;
+    const tick = Math.floor(now() / MAINTENANCE_MS);
+    const keys = new Set([...readKeys, ...refreshedThisEpoch, ...announcedKeyToHash.keys()]);
+    const due = [...keys].filter(key => {
+      const slot = (parseInt(key.slice(0, 4), 16) ^ node.selfId[0]) % slots;
+      return (tick + slots - slot) % slots < tick - lastTick;
+    });
+    lastTick = tick;
+    refreshingClaims = true;
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, due.length) }, async () => {
+        while (!closed && due.length) {
+          const key = /** @type {string} */ (due.pop());
+          // why: maintenance can join a read. A read must never wait for maintenance.
+          await (providerChecks.get(`${key}:${peerSetEpoch}`) ??
+            withNetworkBudget(signal => node.dht.findProviderContacts(key, { signal })).catch(() => {}));
+        }
+      }));
+    } finally { refreshingClaims = false; }
   };
 
   /** @param {string} contentAddr */
@@ -1362,8 +1394,8 @@ export const createBaseNetwork = async ({
         // reusable base-network owner, so every client self-heals rather than
         // relying on an offscreen-host-only timer.
         discovery.subscribeAll();
-        refreshProviders().catch(() => {});
-      }, 12_000);
+        return Promise.all([refreshProviders(), refreshProviderLists()]).catch(() => {});
+      }, MAINTENANCE_MS);
       if (node.mesh.peers().length > 0) {
         for (const hash of needsPeerAnnounce) providerRenewals.delete(hash);
       }
@@ -1375,6 +1407,6 @@ export const createBaseNetwork = async ({
       // subscribe to current peers too, or a late starter's Library stays empty.
       discovery.subscribeAll();
     },
-    close: () => { closed = true; started = false; offMeshPeer(); offMeshGone(); offPresJoin(); offPresLeave(); refreshedThisEpoch.clear(); needsPeerAnnounce.clear(); announcedKeyToHash.clear(); hashToAnnouncedKey.clear(); localRenewals.clear(); localProviderRenewals.clear(); lastClaims.clear(); retrievalHistory.clear(); library.clearContributors(); for (const lane of peerProbeLanes.values()) { while (lane.queue.length) lane.queue.shift()?.(); } peerProbeLanes.clear(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
+    close: () => { closed = true; started = false; offMeshPeer(); offMeshGone(); offPresJoin(); offPresLeave(); readKeys.clear(); refreshedThisEpoch.clear(); needsPeerAnnounce.clear(); announcedKeyToHash.clear(); hashToAnnouncedKey.clear(); localRenewals.clear(); localProviderRenewals.clear(); lastClaims.clear(); retrievalHistory.clear(); library.clearContributors(); for (const lane of peerProbeLanes.values()) { while (lane.queue.length) lane.queue.shift()?.(); } peerProbeLanes.clear(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
   });
 };
