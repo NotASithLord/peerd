@@ -426,13 +426,14 @@ describe('App executable identity mutations', () => {
   test.each(['write', 'compare-and-write'] as const)(
     '%s retains a committed byte receipt if the subsequent reload fails', async (method) => {
       const { client, files } = fixture({ reloadTab: async () => { throw new Error('tab closed'); } });
-      const result = method === 'write'
-        ? await client.writeFile({ appId: 'app-1', path: 'index.html', content: 'written' })
-        : await client.compareAndWriteFile({ appId: 'app-1', path: 'index.html', content: 'written',
-          expectedExists: true, expectedContent: 'old' });
+      const file = { appId: 'app-1', path: '/index.html', content: 'written' };
+      const result = method === 'write' ? await client.writeFile(file)
+        : await client.compareAndWriteFile({ ...file, expectedExists: true, expectedContent: 'old' });
       expect(result).toEqual(method === 'write'
         ? { bytesWritten: 7, kind: 'text' } : { ok: true, value: { bytesWritten: 7, kind: 'text' } });
       expect(new TextDecoder().decode(files.get('index.html'))).toBe('written');
+      expect(await client.readFile(file)).toBe('written');
+      await expect(client.readFile({ ...file, path: '//index.html' })).rejects.toThrow('app file path');
     },
   );
 

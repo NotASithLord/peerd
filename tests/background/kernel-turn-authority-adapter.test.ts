@@ -1256,6 +1256,10 @@ describe('kernel turn authority adapter', () => {
     ]);
   });
 
+  const attachApp = (h: Awaited<ReturnType<typeof harness>>, id = 17) => h.runtime.relays.engineRoutes['app/tab-ready'](
+    { appId: 'app-1', ownerSessionId: h.root.sessionId }, { tab: { id, url: `app://app-1?owner=${h.root.sessionId}` } },
+  );
+
   test('validates every engine attach and binds App provenance to one owner generation', async () => {
     const h = await harness();
     const routes = h.runtime.relays.engineRoutes;
@@ -1272,14 +1276,9 @@ describe('kernel turn authority adapter', () => {
       { vmId: 'vm-1' }, { tab: { id: 24, url: 'vm://other' } },
     )).toBe(false);
 
-    const attached: any = await routes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: h.root.sessionId },
-      { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
-    );
+    const attached = await attachApp(h);
     expect(attached.ok).toBe(true);
-    expect(h.appNetworkAdmissions).toEqual([
-      [17, `app://app-1?owner=${h.root.sessionId}`],
-    ]);
+    expect(h.appNetworkAdmissions).toEqual([[17, `app://app-1?owner=${h.root.sessionId}`]]);
     const actor = await h.sessions.get(attached.actorSessionId);
     expect(actor).toMatchObject({
       kind: 'actor', actorType: 'app', instanceId: 'app-1',
@@ -1292,33 +1291,39 @@ describe('kernel turn authority adapter', () => {
       { appId: 'app-1', ownerSessionId: 'wrong-owner' },
       { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
     )).toEqual({ ok: false, error: 'app-tab-owner-mismatch' });
+
+    const writer = attached.actorSessionId;
+    const turn = h.shared.turnSlots.claim(writer);
+    await h.runtime.relays.onAppManifestMutation('app-1', writer);
+    const replacement = await attachApp(h);
+    expect(replacement.ok).toBe(true);
+    expect(replacement.actorSessionId).not.toBe(writer);
+    expect(turn.controller.signal.aborted).toBe(false);
+    turn.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await h.sessions.get(writer))?.archivedAt).toBeTruthy();
+    const next = h.shared.turnSlots.claim(replacement.actorSessionId);
+    await h.runtime.relays.onAppManifestMutation('app-1', replacement.actorSessionId);
+    expect(next.controller.signal.aborted).toBe(false);
+    await h.runtime.relays.onAppManifestMutation('app-1', h.root.sessionId);
+    expect(next.controller.signal.reason).toBe(ABORT_STOP);
+    next.release();
   });
 
   test('attaches a Firefox App only after exact network admission', async () => {
     const h = await harness(undefined, { firefox: true });
-    const url = `app://app-1?owner=${h.root.sessionId}`;
-    const attached: any = await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: h.root.sessionId },
-      { tab: { id: 17, url } },
-    );
-    expect(attached.ok).toBe(true);
-    expect(h.appNetworkAdmissions).toEqual([[17, url]]);
+    expect((await attachApp(h)).ok).toBe(true);
+    expect(h.appNetworkAdmissions).toEqual([[17, `app://app-1?owner=${h.root.sessionId}`]]);
     expect(h.engine.appTabTracker.getTabId('app-1')).toBe(17);
   });
 
   test('reconciles a navigated App claim before accepting its replacement tab', async () => {
     const h = await harness(undefined, { firefox: true });
     const owner = h.root.sessionId;
-    expect((await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: owner },
-      { tab: { id: 17, url: `app://app-1?owner=${owner}` } },
-    ) as any).ok).toBe(true);
+    expect((await attachApp(h)).ok).toBe(true);
     h.tabs.get(17).url = 'home://root';
     h.tabs.set(18, { id: 18, url: `app://app-1?owner=${owner}` });
-    expect((await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: owner },
-      { tab: { id: 18, url: `app://app-1?owner=${owner}` } },
-    ) as any).ok).toBe(true);
+    expect((await attachApp(h, 18)).ok).toBe(true);
     expect(h.engine.appTabTracker.getTabId('app-1')).toBe(18);
   });
 
@@ -1327,11 +1332,7 @@ describe('kernel turn authority adapter', () => {
       firefox: true,
       networkAdmission: async () => ({ ok: false }),
     });
-    const attached: any = await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: h.root.sessionId },
-      { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
-    );
-    expect(attached).toMatchObject({ ok: false });
+    expect(await attachApp(h)).toMatchObject({ ok: false });
     expect(h.engine.appTabTracker.getTabId('app-1')).toBeNull();
   });
 
@@ -2071,10 +2072,7 @@ describe('kernel turn authority adapter', () => {
 
   test('pins App runtime calls to the exact owner tab', async () => {
     const h = await harness();
-    const attached: any = await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: h.root.sessionId },
-      { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
-    );
+    const attached = await attachApp(h);
     const ctx: any = await h.factories.buildToolContext({
       sessionId: attached.actorSessionId, exposure: 'actor',
       actorType: 'app', actorInstanceId: 'app-1', actorSurface: 'tools',
