@@ -78,16 +78,17 @@ export const openPanel = () => {
   } catch (e) { console.warn('[pull-in-peerd] open threw', e); }
 };
 
-// Close: on Chrome, ask the SW to close the panel in this tab's window only.
-// Firefox closes the sidebar directly.
+// Restore the toggle if Chrome refuses to close this window's panel.
 const closePanel = () => {
   try {
     if (sidePanelApi()?.open) {
       browser.runtime.sendMessage({
         type: 'sidepanel/close',
         ...(typeof cachedWindowId === 'number' ? { windowId: cachedWindowId } : {}),
-      })
-        .catch((e) => console.warn('[pull-in-peerd] sidepanel/close failed', e));
+      }).then((raw) => {
+        const reply = /** @type {{ ok?: boolean, closed?: boolean } | null} */ (raw);
+        if (!reply?.ok || reply.closed === false) syncPanelState();
+      }).catch((e) => { console.warn('[pull-in-peerd] sidepanel/close failed', e); syncPanelState(); });
       return;
     }
     if (browser.sidebarAction?.close) {

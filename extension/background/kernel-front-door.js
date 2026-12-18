@@ -74,8 +74,7 @@ export const createKernelFrontDoor = ({
     return Object.freeze({ lastFocusedWindowId, browserFocused });
   };
 
-  // This seed is diagnostic/backstop only. The gesture listeners use the tab's
-  // window id synchronously whenever the browser supplies it.
+  // Use prior focus only to open a panel.
   observe(refreshFocus(), onError);
 
   coldEvent('windows.onFocusChanged', browser.windows?.onFocusChanged)
@@ -88,10 +87,9 @@ export const createKernelFrontDoor = ({
   const fallbackHome = () => observe(openHome(), onError);
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
-    const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
-      panelOpen: scopedWindowId !== null && isPanelOpen(scopedWindowId),
+      panelOpen: isValidWindowId(windowId) && isPanelOpen(windowId),
       hasSidePanel: typeof browser.sidePanel?.open === 'function',
       hasSidebar: typeof browser.sidebarAction?.open === 'function',
       fromShortcut,
@@ -99,12 +97,13 @@ export const createKernelFrontDoor = ({
       nativePanelMirror: typeof browser.sidePanel?.setPanelBehavior === 'function',
     });
     if (target === 'close') {
-      if (scopedWindowId !== null) observe(closePanel(scopedWindowId), onError);
+      observe(closePanel(windowId), onError);
       return 'close';
     }
     try {
-      if (target === 'panel' && scopedWindowId !== null) {
-        observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
+      const openWindowId = windowId ?? lastFocusedWindowId;
+      if (target === 'panel' && isValidWindowId(openWindowId)) {
+        observe(browser.sidePanel.open({ windowId: openWindowId }), () => fallbackHome());
         return 'panel';
       }
       if (target === 'sidebar') {
@@ -120,12 +119,12 @@ export const createKernelFrontDoor = ({
 
   coldEvent('action.onClicked', browser.action?.onClicked)
     ?.addListener((/** @type {any} */ tab) => {
-      pullIn(tab?.windowId ?? lastFocusedWindowId, false);
+      pullIn(tab?.windowId, false);
     });
   coldEvent('commands.onCommand', browser.commands?.onCommand)
     ?.addListener((/** @type {string} */ command, /** @type {any} */ tab) => {
       if (command !== 'pull-in-peerd') return;
-      pullIn(tab?.windowId ?? lastFocusedWindowId, true);
+      pullIn(tab?.windowId, true);
     });
 
   const syncNativeBehavior = async () => {

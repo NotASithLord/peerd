@@ -300,9 +300,9 @@ describe('closing the side panel', () => {
       closePanel: (windowId?: number | null) => { calls.push(`close:${windowId}`); },
       openHome: () => { calls.push('home'); },
     } as any);
-    command.emit('pull-in-peerd', { windowId: 2 });
-    command.emit('pull-in-peerd', { windowId: 1 });
-    expect(calls).toEqual(['panel:2', 'close:1']);
+    focus.emit(1);
+    for (const tab of [{}, { windowId: 2 }, { windowId: 1 }]) command.emit('pull-in-peerd', tab);
+    expect(calls).toEqual(['panel:1', 'panel:2', 'close:1']);
     expect(api).toBeTruthy();
   });
 
@@ -350,13 +350,13 @@ describe('closing the side panel', () => {
     expect(await attached.closePanel(null)).toEqual({ ok: true, closed: false });
     expect(calls.filter((c) => c === 'sidebar:close')).toEqual([]);
 
-    // Shortcut with windowId -1 or missing ID (no focus history) must never close window 4's sidebar.
     command.emit('pull-in-peerd', { windowId: -1 });
+    command.emit('pull-in-peerd', {});
+    focus.emit(4);
     command.emit('pull-in-peerd', {});
     await Promise.resolve();
     expect(calls.filter((c) => c === 'sidebar:close')).toEqual([]);
 
-    // Valid window 4 with open panel closes once.
     command.emit('pull-in-peerd', { windowId: 4 });
     await Promise.resolve();
     expect(calls.filter((c) => c === 'sidebar:close')).toEqual(['sidebar:close']);
