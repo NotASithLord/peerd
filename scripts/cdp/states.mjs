@@ -106,6 +106,13 @@ const clickAndSyncRedraw = (page, selector) => evalIn(page, `(async () => {
   return true;
 })()`, true);
 
+// The old document can still have the same controls when Page.reload returns.
+const reloadOptions = async (page) => {
+  const prior = await evalIn(page, 'performance.timeOrigin');
+  await page.send('Page.reload', { ignoreCache: true });
+  if (!await waitFor(() => evalIn(page, `performance.timeOrigin !== ${prior}`).catch(() => false))) throw new Error('Options did not reload');
+};
+
 // Real key presses over CDP, the way a keyboard user drives a page. why
 // rawKeyDown for keys without text: a keyDown without `text` floods a second
 // keydown on macOS; Enter carries '\r' so native buttons activate.
@@ -8317,7 +8324,7 @@ export const STATES = [
           if (!base) rec.check('Discover shows only shared apps and sends only reads', await evalIn(page,
             `!document.querySelector('[data-section="included"], [data-key^="starter:"], [data-key="commons"]')
               && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.every(type =>
-                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers'].includes(type))`));
+                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
           rec.check('Explore controls and cards fit the viewport',
             await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
           return;
@@ -9438,7 +9445,7 @@ export const STATES = [
             && !log.entries.some((entry) => entry.details?.pattern === marker);
         }, { budgetMs: 5_000, pollMs: 50 });
         if (!outside) throw new Error('The old event did not leave the fetch window');
-        await page.send('Page.reload');
+        await reloadOptions(page);
         const loaded = await waitFor(() => evalIn(page, `!!document.querySelector('.log-filter-query')`),
           { budgetMs: 15_000, pollMs: 80 });
         if (!loaded) throw new Error('Activity filters did not load');
@@ -9641,13 +9648,14 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base removal and later learn', { forgotten, afterLearn });
         else rec.check('Remove changes the live classifier and a later learn cannot restore the host', forgotten === false
           && afterLearn.origins.map((entry) => entry.host).sort().join(',') === 'later.example,portal.globex.test');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-host="portal.globex.test"]')`))) throw new Error('learned list did not reload');
-        await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]');
-        await Promise.all([
+        if (!await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]')) throw new Error('Remove is missing');
+        const [raceConfirmed] = await Promise.all([
           clickAndSyncRedraw(page, '[data-learned-role="confirm"][data-learned-host="portal.globex.test"]'),
           seed('https://concurrent.example'),
         ]);
+        if (!raceConfirmed) throw new Error('Remove confirmation is missing');
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites .key-msg.ok')?.textContent === 'Removed portal.globex.test.'`))) throw new Error('raced Remove did not receive its receipt');
         const raced = await rpc(page, { type: 'learned/list' });
         const protectedAfterRace = await inspect('https://concurrent.example');
@@ -9656,7 +9664,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Remove and learn overlap', raced);
         else rec.check('Remove and learn share one ordered durable set', raced.origins.map((entry) => entry.host).sort().join(',') === 'concurrent.example,later.example'
           && await inspect('https://portal.globex.test') === false);
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-role="trigger-all"]')`))) throw new Error('raced learned list did not reload');
         await rec.visualPage('options-learned-after-remove', page);
         // why: the separate store read can see a committed removal before the
@@ -9680,7 +9688,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base clear and later learn', { clearedClassifier, afterClear });
         else rec.check('Forget all changes the classifier and stays cleared after another learn', clearedClassifier === false
           && afterClear.origins.length === 1 && afterClear.origins[0].host === 'after-clear.example');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites')?.textContent.includes('after-clear.example')`))) throw new Error('post-clear learned list did not reload');
         await rec.visualPage('options-learned-after-clear', page);
       } finally {
@@ -11343,12 +11351,15 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await evalIn(page, `(async () => {
           const browser = (await import('/shared/browser-api.js')).default;
           const original = browser.runtime.sendMessage.bind(browser.runtime);
-          globalThis.__engineReplies = [];
           browser.runtime.sendMessage = async (message, ...args) => {
+            const chat = globalThis.__chatSend;
+            const send = chat && message?.type === 'app/actor-chat' && !message.checkOnly
+              && !message.ackPending && message.message === chat.prompt;
+            const id = send && (${baseHas('engine-tabs/app-tab/app-tab.js', 'operationId')} ? message.operationId : message.message);
+            if (id) chat.id ??= id;
             const reply = await original(message, ...args);
-            if (['app/editor-write', 'app/actor-chat'].includes(message?.type)) {
-              globalThis.__engineReplies.push({ type: message.type, path: message.path, reply });
-            }
+            if (id && id === chat.id) chat.reply = reply;
+            if (message?.type === 'app/editor-write') globalThis.__writeReply = reply;
             return reply;
           };
         })()`, true);
@@ -11363,14 +11374,15 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
             input.focus(); input.select();
           })()`);
           await page.send('Input.insertText', { text });
-          await evalIn(page, `document.getElementById('actor-chat-send').click()`);
+          await evalIn(page, `globalThis.__chatSend = { prompt: document.getElementById('actor-chat-input').value };
+            document.getElementById('actor-chat-send').click()`);
           const settled = await waitFor(() => evalIn(page, `(() => {
             const messages = [...document.querySelectorAll('.actor-chat-message')];
             const last = messages.at(-1);
             const input = document.getElementById('actor-chat-input');
             if (messages.length < ${before + 2} || last?.dataset.role === 'user' || input.disabled) return null;
             return { text: last.textContent, role: last.dataset.role, prompt: input.value,
-              reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/actor-chat').at(-1)?.reply };
+              reply: globalThis.__chatSend.reply };
           })()`), { budgetMs: 60_000, pollMs: 100 });
           if (!settled) throw new Error('The real App actor chat did not settle');
           return settled;
@@ -11398,7 +11410,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           const saved = await savedText('data/first.json');
           const result = await evalIn(page, `({ text: document.getElementById('app-save-message').textContent,
             visible: !document.getElementById('app-save-status').hidden,
-            reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply })`);
+            reply: globalThis.__writeReply })`);
           return result.visible || saved === invalidJson ? { ...result, saved } : null;
         }, { budgetMs: 10_000, pollMs: 100 });
         if (!invalidSave) throw new Error('The real invalid JSON save did not settle');
@@ -11429,7 +11441,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           await replaceDraft(lockedDraft);
           const lockNotice = await waitFor(() => evalIn(page, `document.getElementById('app-save-status').hidden
             ? null : document.getElementById('app-save-status').textContent`), { budgetMs: 10_000, pollMs: 100 });
-          const lockedReply = await evalIn(page, `globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply`);
+          const lockedReply = await evalIn(page, `globalThis.__writeReply`);
           rec.check('the real locked save refuses before a disk change and keeps Retry',
             lockedReply?.error === 'vault-locked' && await savedText('index.html') === originalHtml
             && await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Retry'`), JSON.stringify({ lockNotice, lockedReply }));
