@@ -2959,6 +2959,15 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         await syncNetworkCustody();
         return { ok: true };
       },
+      'pod/tab-ready': async (/** @type {any} */ message, /** @type {any} */ sender) => {
+        const podId = message?.podId;
+        if (!trustedEngineMessage(sender) || typeof podId !== 'string'
+            || engine.podTabTracker.parseIdFromUrl(sender.tab.url) !== podId
+            || !await engine.podRegistry.get(podId)
+            || engine.podTabTracker.getTabId(podId) !== sender.tab.id) return false;
+        engine.podTabTracker.onTabReady(podId, sender.tab.id);
+        return false;
+      },
       'app/tab-ready': (/** @type {any} */ message, /** @type {any} */ sender) =>
         trustedEngineMessage(sender) ? attachAppTabActor(message, sender) : false,
       'app/actor-retry': (/** @type {any} */ message, /** @type {any} */ sender) =>
