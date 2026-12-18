@@ -7698,6 +7698,7 @@ export const STATES = [
       return { sse: sseText(callIndex === 0 ? 'HOME-COMPOSER-REPLY' : 'HOME-STOPPED-REPLY-MUST-NOT-RENDER') };
     },
     async run(ctx, rec) {
+      await chooseFixtureNetwork(ctx, false);
       const panelUrl = await evalIn(ctx.page, 'location.href');
       let page = null;
       let releaseLive = () => {};

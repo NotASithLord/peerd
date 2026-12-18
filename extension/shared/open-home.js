@@ -61,11 +61,10 @@ export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.brows
     let windowId;
     // why: in the worker this is the last focused window.
     try { windowId = (await browser.windows?.getCurrent?.())?.id; } catch { /* none */ }
-    const homes = tabs.filter((t) => typeof t.url === 'string' && t.url.startsWith(base));
-    // why: with no target the browser shell reuses a Home tab of this window
-    // only. Another window keeps its own tabs.
-    const inShell = target ? sameViewTabs(homes, target) : homes.filter((tab) => tab.windowId === windowId);
-    const existing = pickHomeTab(browserShell ? inShell : homes, windowId);
+    // why: A link in the browser shell must stay in its window.
+    const homes = tabs.filter((t) => (!browserShell || t.windowId === windowId)
+      && typeof t.url === 'string' && t.url.startsWith(base));
+    const existing = pickHomeTab(browserShell && target ? sameViewTabs(homes, target) : homes, windowId);
     if (existing?.id != null) {
       // why: Keep the tab's own page mode (browser-shell mode has a query).
       const page = String(existing.url).split('#')[0];
@@ -73,7 +72,7 @@ export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.brows
       if (existing.windowId != null) await browser.windows?.update?.(existing.windowId, { focused: true });
       return;
     }
-    await browser.tabs.create({ url });
+    await browser.tabs.create(browserShell && windowId !== undefined ? { url, windowId } : { url });
   } catch (e) {
     console.warn('[open-home] failed', e);
   }

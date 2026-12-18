@@ -131,15 +131,15 @@ describe('openHome', () => {
       .toEqual(['activate tab 3', 'focus window 20']);
   });
 
-  test('in the browser shell no target and no Home tab in the window opens the start page', async () => {
+  test('the browser shell opens Start in this window even when another window has it', async () => {
     const shell = { browserShell: true };
     const tabs = [
       { id: 1, windowId: 10, pinned: true, url: `${HOME}?shell=browser#start` },
       { id: 2, windowId: 20, pinned: false, url: 'https://example.com/' },
     ];
-    expect(await withBrowser(tabs, 20, () => openHome(undefined, shell)))
-      .toEqual(['create ?shell=browser#start']);
-    expect(await withBrowser([], 20, () => openHome(undefined, shell)))
-      .toEqual(['create ?shell=browser#start']);
+    for (const target of [undefined, 'start']) {
+      expect(await withBrowser(tabs, 20, () => openHome(target, shell))).toEqual(['create ?shell=browser#start']);
+    }
+    expect(await withBrowser([], 20, () => openHome(undefined, shell))).toEqual(['create ?shell=browser#start']);
   });
 });
