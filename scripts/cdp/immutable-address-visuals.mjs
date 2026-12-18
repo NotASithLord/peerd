@@ -7,8 +7,8 @@ import { discoverSurface, PRODUCT } from './discover-visuals.mjs';
 // Reads Discover sends while the peer network is on. Any other route but the
 // inspection is an effect. why the copy read: a link page of an installed app
 // asks whether its copy changed on this device, as the app page does.
-const READS = ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
-  'dweb/app-local-changes'];
+const READS = ['apps/list', 'dweb/base/heard', 'dweb/base/check-sharing', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
+  'dweb/app-local-changes', 'dweb/base/install-status'];
 
 // The older tree's separate address section, as it shipped.
 const renderSection = (mode) => `(async () => {

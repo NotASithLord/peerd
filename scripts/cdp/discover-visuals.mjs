@@ -350,9 +350,11 @@ const installControlState = (mode, narrow) => ({
     const page = await openExtPage(ctx, `tests/fixtures/explore.html?state=install-${mode}`);
     try {
       await page.send('Emulation.setDeviceMetricsOverride', { width: narrow ? 320 : 960, height: narrow ? 1450 : 900, deviceScaleFactor: 1, mobile: false });
-      const text = mode === 'progress' ? 'Downloading and checking files: 2 of 8 pieces.'
+      const text = mode === 'progress' ? (surface.base ? 'Downloading and checking files: 2 of 8 pieces.' : '25%')
         : mode === 'committing' ? 'Finishing installation. It is too late to cancel.' : 'Installation cancelled.';
       rec.check('install state renders', !!await waitFor(() => evalIn(page, has(text)), { budgetMs: 8000, pollMs: 50 }));
+      if (!surface.base && mode !== 'cancelled') rec.check('progress matches the install phase', await evalIn(page,
+        `document.querySelector('.disc-transfer progress')?.value === ${mode === 'progress' ? 25 : 100}`));
       rec.check('install controls fit viewport', await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
       rec.check('only precommit retrieval offers Cancel', await evalIn(page,
         `[...document.querySelectorAll('.disc-transfer button')].some(b => b.textContent === 'Cancel' && !b.disabled) === ${mode === 'progress'}`));
