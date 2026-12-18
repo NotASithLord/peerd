@@ -4,11 +4,12 @@ import { createActorModelEgress } from '../../extension/offscreen/actor-model-eg
 describe('isolated actor model egress', () => {
   test('drains the first stream before the next model call', async () => {
     const reads: string[] = [];
+    const readsAtOpen: number[] = [];
     const egress = createActorModelEgress({
-      openInference: async () => ({
-        ok: true,
-        value: { streamId: 'stream-1', status: 200, hasBody: true },
-      }),
+      openInference: async () => {
+        readsAtOpen.push(reads.length);
+        return { ok: true, value: { streamId: 'stream-1', status: 200, hasBody: true } };
+      },
       readInferenceChunk: async ({ streamId }) => {
         reads.push(streamId);
         return reads.length % 2
@@ -17,11 +18,11 @@ describe('isolated actor model egress', () => {
       },
       cancelInference: async () => ({ ok: true, value: null }),
     });
-
     const request = { providerId: 'anthropic', modelId: 'model', nativeBody: { model: 'model', stream: true } };
     const first = await egress.openInference(request);
     expect(first.bodyUsed).toBe(false);
     const response = await egress.openInference(request);
+    expect(readsAtOpen).toEqual([0, 2]);
     expect(first.bodyUsed).toBe(true);
     expect(await first.body?.getReader().read()).toMatchObject({ done: true });
     expect(await response.text()).toBe('data: one\n\n');

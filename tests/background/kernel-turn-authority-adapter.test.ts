@@ -1292,22 +1292,26 @@ describe('kernel turn authority adapter', () => {
       { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
     )).toEqual({ ok: false, error: 'app-tab-owner-mismatch' });
 
-    const writer = attached.actorSessionId;
-    const turn = h.shared.turnSlots.claim(writer);
-    await h.runtime.relays.onAppManifestMutation('app-1', writer);
-    const replacement = await attachApp(h);
-    expect(replacement.ok).toBe(true);
-    expect(replacement.actorSessionId).not.toBe(writer);
-    expect(turn.controller.signal.aborted).toBe(false);
-    turn.release();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect((await h.sessions.get(writer))?.archivedAt).toBeTruthy();
-    const next = h.shared.turnSlots.claim(replacement.actorSessionId);
-    await h.runtime.relays.onAppManifestMutation('app-1', replacement.actorSessionId);
-    expect(next.controller.signal.aborted).toBe(false);
-    await h.runtime.relays.onAppManifestMutation('app-1', h.root.sessionId);
-    expect(next.controller.signal.reason).toBe(ABORT_STOP);
-    next.release();
+    const { onAppManifestMutation, onAppDeleted } = h.runtime.relays;
+    for (const stop of [
+      null,
+      () => onAppManifestMutation('app-1', h.root.sessionId),
+      () => onAppManifestMutation('app-1'),
+      () => onAppDeleted('app-1'),
+    ]) {
+      const writer = (await attachApp(h)).actorSessionId;
+      const turn = h.shared.turnSlots.claim(writer);
+      await onAppManifestMutation('app-1', writer);
+      const replacement = await attachApp(h);
+      expect(replacement.ok).toBe(true);
+      expect(replacement.actorSessionId).not.toBe(writer);
+      expect(turn.controller.signal.aborted).toBe(false);
+      await stop?.();
+      if (stop) expect(turn.controller.signal.reason).toBe(ABORT_STOP);
+      turn.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await h.sessions.get(writer))?.archivedAt).toBeTruthy();
+    }
   });
 
   test('attaches a Firefox App only after exact network admission', async () => {
@@ -1344,19 +1348,13 @@ describe('kernel turn authority adapter', () => {
       getCount += 1;
       return getCount === 1 ? realGet(id) : null;
     };
-    const attached: any = await h.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: h.root.sessionId },
-      { tab: { id: 17, url: `app://app-1?owner=${h.root.sessionId}` } },
-    );
+    const attached = await attachApp(h);
     expect(attached).toMatchObject({ ok: false, actorRequired: true, retryable: true });
     expect(attached.error).not.toMatch(/manifest-defined|actor|owner root/i);
 
     const hThrow = await harness(undefined, { firefox: true });
     hThrow.engine.appClient.readFile = async () => { throw new Error('internal-opfs-read-failure'); };
-    const failed: any = await hThrow.runtime.relays.engineRoutes['app/tab-ready'](
-      { appId: 'app-1', ownerSessionId: hThrow.root.sessionId },
-      { tab: { id: 17, url: `app://app-1?owner=${hThrow.root.sessionId}` } },
-    );
+    const failed = await attachApp(hThrow);
     expect(failed).toMatchObject({ ok: false, actorRequired: true, retryable: true });
     expect(failed.error).not.toMatch(/manifest-defined|actor|internal-opfs-read-failure/i);
   });

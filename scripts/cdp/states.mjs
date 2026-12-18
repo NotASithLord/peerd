@@ -29,7 +29,7 @@ import {
   GIT_FIXTURE_HOST, GIT_FIXTURE_TLS_CERT, GIT_FIXTURE_TLS_KEY,
 } from '../acceptance/git-smart-http-fixture.mjs';
 import {
-  rpc, evalIn, waitFor, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
+  rpc, evalIn, waitFor, capturePage, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
   reloadReadyPanel, resetSession, launchPeerd, unlockAndReady, freezeAnimations,
   sleep, setEmulatedTheme, PASSPHRASE, PANEL_METRICS, NARROW_PANEL_METRICS,
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
@@ -11757,10 +11757,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           };
         })()`, true);
         rec.check('download and subsequent suspension preserve the dirty buffer without retry or reload',
-          after?.draft === draft && after.saved === '' && after.attempts === 1
-            && after.guard === true && after.url === target.url && after.noticeVisible === true,
-          JSON.stringify(after));
+          after?.draft === draft && after.saved === '' && after.attempts === 1 && after.guard === true
+            && after.url === target.url && after.noticeVisible === true, JSON.stringify(after));
         await page.send('Page.bringToFront');
+        await capturePage(page, { bringToFront: false });
         await rec.visualPage('app-editor-recovery', page);
         await rec.shotPage('draft-preserved', page);
       } finally {
