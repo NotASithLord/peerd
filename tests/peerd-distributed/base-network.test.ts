@@ -1740,12 +1740,12 @@ test('provider deadlines abort transports before reusing a dial slot', async () 
       return false;
     },
   });
-  reader.base.node.dht.findProviderContacts = async () => contacts;
   const original = globalThis.setTimeout;
-  // Compress only the fixed provider deadline; the production cancellation
-  // path, worker accounting and transport abort callbacks remain unchanged.
-  globalThis.setTimeout = ((fn: (...args: any[]) => void, delay?: number, ...args: any[]) =>
-    original(fn, delay === 5_000 ? 5 : delay, ...args)) as typeof setTimeout;
+  reader.base.node.dht.findProviderContacts = async () => {
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, delay?: number, ...args: any[]) =>
+      original(fn, delay === 5_000 ? 5 : delay, ...args)) as typeof setTimeout;
+    return contacts;
+  };
   try {
     await expect(reader.base.fetchApp(`peerd://${contacts[0].did}/${'0'.repeat(64)}`)).rejects.toThrow();
     expect(attempts).toBe(8);
