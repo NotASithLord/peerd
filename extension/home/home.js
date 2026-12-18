@@ -173,7 +173,7 @@ const focusActiveContent = () => {
     // why skip the first tab prompts: they sit first in the content, and a
     // view change must land in the view, not on a prompt's heading.
     const target = [...document.querySelectorAll('.home-content textarea, .home-content h1, .home-content h2')]
-      .find((element) => !element.closest('.first-tab-hint, .first-tab-offer'));
+      .find((element) => element.checkVisibility() && !element.closest('.first-tab-hint, .first-tab-offer'));
     if (!(target instanceof HTMLElement)) return;
     if (!target.matches('textarea, button, input, select, a[href]')) target.setAttribute('tabindex', '-1');
     target.focus();
@@ -189,6 +189,7 @@ const navigateHome = (view) => {
 // OWNS Chat + Chats, and home shows only the tool sections. The SW broadcasts
 // this on every surface connect/disconnect.
 let sidePanelOpen = false;
+let chatMounted = false;
 /** @type {string | null} */
 let stashedChatView = null;  // the chat/chats view we auto-left when the panel opened — restored on close
 // Only a panel opened by an "Open ↗" tab card auto-closes when you come back to
@@ -863,18 +864,10 @@ const notifBanner = (n) => m('.notif-banner', [
   m('button.notif-banner-x', { 'aria-label': 'Dismiss', onclick: () => peerNotifications.dismiss(n.id) }, '×'),
 ]);
 
-/** @param {boolean} showDweb @param {boolean} holdNudges a first tab prompt shows */
-const content = (showDweb, holdNudges) => {
-  // Defensive: if a panel opened while the chat view was somehow still active, say
-  // where the chat went rather than render a second live chat (single-homed).
-  if (activeView === 'chat' && sidePanelOpen) {
-    return m('.home-chat', m('.peerd-net-empty', { style: 'margin:48px 16px;' },
-      'Chat is open in the side panel. Close the panel to bring it back here.'));
-  }
-  if (activeView === 'chat') {
-    // ChatGPT-style: a recent-chats column on the left, the live chat on the
-    // right. Collapsible — when hidden it's a thin strip with new-chat + expand.
-    return m('.home-chat-layout', [
+/** @param {boolean} showDweb @param {boolean} holdNudges @param {boolean} [renderChat] */
+const content = (showDweb, holdNudges, renderChat = false) => {
+  if (renderChat) {
+    return m('.home-chat-layout', { style: activeView === 'chat' ? '' : 'display:none' }, [
       chatListCollapsed
         ? m('.chat-list.is-collapsed', [
             m('button.chat-list-toggle', { title: 'Show chats', 'aria-label': 'Show chats', onclick: toggleChatList }, '»'),
@@ -969,6 +962,7 @@ const HomeApp = {
     // Actors when the panel owns chat and Chat otherwise, never a dead view.
     if (!items.some((it) => it.id === activeView)) activeView = items[0]?.id ?? 'library';
 
+    chatMounted = !sidePanelOpen && (chatMounted || activeView === 'chat');
     const rail = m('nav.home-rail', [
       // Brand cluster: wordmark + preview badge below it, flush-left + aligned
       // (matches the side-panel header — both left-hug, no centering).
@@ -1041,8 +1035,9 @@ const HomeApp = {
                 m('button.home-popout', { onclick: bringChatHome }, 'Bring it here ⇤'),
               ])
             : null,
-          // why hold the nudges: one first-run card at a time.
-          content(showDweb, hintShown || offerShown),
+          // why: keep drafts and files in this document until the panel owns chat.
+          chatMounted ? content(showDweb, hintShown || offerShown, true) : null,
+          activeView !== 'chat' ? content(showDweb, hintShown || offerShown) : null,
         ]),
       ]),
       // The agent's permission prompt — broadcast to every open surface

@@ -7598,7 +7598,12 @@ export const STATES = [
         await releasePanelDocument(ctx);
         page = await openWidePage(ctx, 'home/home.html#chat', { ready: '.home-shell' });
         rec.check('Home owns Chat while no panel is connected', (await view(page)) === 'chat' && !(await panelBar(page)));
-        // The panel comes back (its port connects): Home hands Chat over.
+        await evalIn(page, `globalThis.__homeInput = document.querySelector('form.input-bar textarea'); true`);
+        await clickAndSyncRedraw(page, '[data-home-view="library"]');
+        const hiddenInput = await evalIn(page, '!globalThis.__homeInput.checkVisibility()');
+        await clickAndSyncRedraw(page, '[data-home-view="chat"]');
+        rec.check('Home keeps the same composer after Library', hiddenInput && await evalIn(page,
+          `globalThis.__homeInput === document.querySelector('form.input-bar textarea') && globalThis.__homeInput.checkVisibility()`));
         await restorePanelDocument(ctx, panelUrl);
         const handed = await waitFor(async () => (await panelBar(page)) && (await view(page)) !== 'chat', { budgetMs: 8_000, pollMs: 80 });
         rec.check('an open panel takes Chat and Home drops to a tool view', !!handed, JSON.stringify({ view: await view(page) }));
