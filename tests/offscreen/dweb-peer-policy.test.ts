@@ -120,13 +120,12 @@ test('a kernel policy outage closes admission without destroying retained discov
     await expect(boundary.refreshPeerPolicy()).rejects.toThrow('peer-policy-unavailable');
     expect(boundary.peerPolicy.isBlocked(identity.did)).toBe(true);
     expect(await base.findDwapp(dwapp_id)).not.toBeNull();
-    const denied = base.fetchApp(shared.uri);
-    await expect(denied).rejects.toThrow('peer-policy-unavailable');
+    await expect(base.fetchApp(shared.uri)).rejects.toThrow('peer-policy-unavailable');
     await expect(base.seedApp(verified)).rejects.toThrow('peer-policy-unavailable');
     reply = { ok: true, policy: { v: 1, revision: 1, blocked: [] } };
     await boundary.refreshPeerPolicy();
     expect(boundary.peerPolicy.isBlocked(identity.did)).toBe(false);
-    await expect(denied).rejects.toThrow('peer-policy-unavailable');
+    expect((await base.fetchApp(shared.uri)).payload).toEqual(verified.payload);
     expect(await base.findDwapp(dwapp_id)).not.toBeNull();
     reply = { ok: true, policy: { v: 1, revision: 2, blocked: [identity.did] } };
     await boundary.refreshPeerPolicy();

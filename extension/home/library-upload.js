@@ -75,7 +75,7 @@ export const addUpload = async (state, send) => {
       if (reply?.outcomeKnown === false) state.prepared = null;
       state.error = reply?.outcomeKnown === false
         ? 'Peerd could not confirm whether the game was added. Check the Library before you try again.'
-        : 'Peerd could not add this game. Try again.';
+        : reply?.error === 'vault-locked' ? 'Unlock Peerd to add this game.' : 'Peerd could not add this game. Try again.';
       return null;
     }
     state.prepared = null;
