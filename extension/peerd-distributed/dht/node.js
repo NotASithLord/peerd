@@ -152,62 +152,58 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
       const keyBytes = fromHex(key);
       /** @type {Map<string, Contact>} */
       const found = new Map();
-      for (const did of providers ? providers.list(key) : []) {
-        found.set(did, { did, id: await nodeIdOf(did) });
-      }
+      for (const did of providers?.list(key) ?? []) found.set(did, { did, id: await nodeIdOf(did) });
       /** @type {Map<string, Contact>} */
-      const known = new Map();
-      for (const c of rt.closest(keyBytes, k)) known.set(c.did, c);
+      const known = new Map(rt.closest(keyBytes, k).map(c => [c.did, c]));
       /** @type {Set<string>} */
       const queried = new Set();
-      const shortlist = () => byDistanceTo(keyBytes, [...known.values()]).slice(0, k);
-      while (!signal?.aborted) {
-        const batch = shortlist().filter((c) => !queried.has(c.did)).slice(0, alpha);
-        if (!batch.length || queried.size >= 64) break;
-        await Promise.all(batch.map(async (c) => {
-          queried.add(c.did);
-          let resp;
-          try { resp = await rpc(c, { t: 'GET_PROVIDERS', key }, { signal, traversal }); }
-          catch { onQueryFailure?.(); if (!signal?.aborted) rt.remove(c.did); return; }
-          if (signal?.aborted) return;
-          // why: an error or malformed reply is not a successful empty lookup.
-          // Keep partial usable referrals, but don't label absence as evidence.
-          if (resp?.t !== 'PROVIDERS' || !Array.isArray(resp.providers) || !Array.isArray(resp.nodes)) onQueryFailure?.();
-          if (retainContact(c.did)) await learn(c.did, c.hints);
-          // why: a provider identity alone is not a route. Retain the peer
-          // that supplied it as a local signaling broker, without trusting it
-          // enough to insert the provider into the reachable routing table.
-          for (const did of (Array.isArray(resp?.providers) ? resp.providers.slice(0, 64) : [])) {
-            if (signal?.aborted || typeof did !== 'string' || did.length > 128 || did === identity.did) continue;
-            try {
-              if (found.has(did) || found.size < 64) {
-                const id = await nodeIdOf(did);
-                if (!signal?.aborted && (found.has(did) || found.size < 64)) {
-                  const previous = found.get(did);
-                  // A provider answering for itself cannot introduce a link
-                  // to itself. Preserve the local route used to query it, even
-                  // when that query used a temporary carrier that has closed.
-                  // No wire-supplied broker is accepted by this lookup.
-                  const routes = did === c.did ? [c.hints?.broker, ...(c.brokers ?? [])] : [c.did];
-                  const brokers = [...new Set([...(previous?.brokers ?? []), ...routes])]
-                    .filter((broker) => typeof broker === 'string' && broker !== did && broker !== identity.did)
-                    .slice(0, MAX_PROVIDER_BROKERS);
-                  found.set(did, { did, id, hints: { broker: brokers[0] }, brokers });
-                }
-              }
-            } catch { /* malformed identity is not a referral */ }
+      /** @type {Set<Promise<void>>} */
+      const pending = new Set();
+      const query = async (/** @type {Contact} */ c) => {
+        let resp;
+        try { resp = await rpc(c, { t: 'GET_PROVIDERS', key }, { signal, traversal }); }
+        catch { onQueryFailure?.(); if (!signal?.aborted) rt.remove(c.did); return; }
+        if (signal?.aborted) return;
+        // why: keep usable referrals but report incomplete answers.
+        if (resp?.t !== 'PROVIDERS' || !Array.isArray(resp.providers) || !Array.isArray(resp.nodes)) onQueryFailure?.();
+        if (retainContact(c.did)) await learn(c.did, c.hints);
+        for (const did of (Array.isArray(resp?.providers) ? resp.providers.slice(0, 64) : [])) {
+          if (signal?.aborted || typeof did !== 'string' || did.length > 128 || did === identity.did) continue;
+          try {
+            if (found.size >= 64 && !found.has(did)) continue;
+            const id = await nodeIdOf(did);
+            if (signal?.aborted || (found.size >= 64 && !found.has(did))) continue;
+            // why: a peer cannot introduce itself. Keep its local route and ignore remote broker claims.
+            const routes = did === c.did ? [c.hints?.broker, ...(c.brokers ?? [])] : [c.did];
+            const brokers = [...new Set([...(found.get(did)?.brokers ?? []), ...routes])]
+              .filter((broker) => typeof broker === 'string' && broker !== did && broker !== identity.did)
+              .slice(0, MAX_PROVIDER_BROKERS);
+            found.set(did, { did, id, hints: { broker: brokers[0] }, brokers });
+          } catch { /* malformed identity */ }
+        }
+        for (const n of (Array.isArray(resp?.nodes) ? resp.nodes.slice(0, k) : [])) {
+          const did = n?.did;
+          if (typeof did !== 'string' || did.length > 128 || did === identity.did || known.has(did) || known.size >= 64) continue;
+          try {
+            const id = await nodeIdOf(did);
+            if (!signal?.aborted && known.size < 64) known.set(did, { did, id, hints: { broker: c.did } });
+          } catch { /* malformed contact */ }
+        }
+      };
+      // why: a slow peer must not block a new referral in a free slot.
+      try {
+        while (!signal?.aborted) {
+          for (const c of byDistanceTo(keyBytes, [...known.values()]).slice(0, k)) {
+            if (signal?.aborted || pending.size >= alpha || queried.size >= 64) break;
+            if (queried.has(c.did)) continue;
+            queried.add(c.did);
+            const task = query(c).finally(() => pending.delete(task));
+            pending.add(task);
           }
-          for (const n of (Array.isArray(resp?.nodes) ? resp.nodes.slice(0, k) : [])) {
-            if (typeof n?.did === 'string' && n.did.length <= 128 && n.did !== identity.did && !known.has(n.did) && known.size < 64) {
-              try {
-                const id = await nodeIdOf(n.did);
-                if (!signal?.aborted && known.size < 64) known.set(n.did, { did: n.did, id, hints: { broker: c.did } });
-              }
-              catch { /* malformed contact */ }
-            }
-          }
-        }));
-      }
+          if (!pending.size) break;
+          await Promise.race(pending);
+        }
+      } finally { await Promise.allSettled(pending); }
       return [...found.values()];
   };
 
