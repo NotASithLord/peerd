@@ -552,7 +552,7 @@ describe('App file server', () => {
       else if (point !== 'pending') request.addEventListener(point, interrupt, { once: true });
       request.send();
       if (point === 'pending') interrupt();
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await (reopen ? settle(request) : new Promise((resolve) => setTimeout(resolve, 0)));
       const aborted = point === 4 ? [] : ['abort:', 'loadend:'];
       expect(events).toEqual(reopen ? ['load:y', 'loadend:y'] : aborted);
       expect([request.readyState, request.status]).toEqual(reopen ? [4, 200] : [0, 0]);
