@@ -1051,7 +1051,7 @@ async function runT07(tree) {
     const shareDialogCheck = await evalIn(libB, `(() => {
       const dlg = document.querySelector('dialog.library-share[open]');
       const note = dlg.querySelector('.library-share-note')?.textContent?.trim() ?? '';
-      const submit = dlg.querySelector('button[type="submit"]');
+      const submit = dlg.querySelector('.library-publish');
       return { note, submitText: submit?.textContent?.trim(), disabledWhenBlank: submit?.disabled === true };
     })()`);
     check('Share your version shows Based on and disables submit when change note is blank',
@@ -1067,10 +1067,10 @@ async function runT07(tree) {
       typedName === draftShareName && typedNote === changeNote && typedNote.length === 280,
       { typedName, typedNoteLen: typedNote?.length });
     await until('Share my version enabled with different draft name and 280-char note', () => evalIn(libB,
-      `!!document.querySelector('dialog.library-share[open] button[type="submit"]:not(:disabled)')`), 10_000);
+      `!!document.querySelector('dialog.library-share[open] .library-publish:not(:disabled)')`), 10_000);
 
     // Submit while locked -> unlock prompt appears -> Cancel -> poll up to bound for late publication.
-    await clickSelector(libB, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libB, 'dialog.library-share[open] .library-publish');
     const lockPromptLabel = await until('Unlock to share prompt visible', () => evalIn(libB,
       `document.querySelector('.vault-prompt-backdrop')?.getAttribute('aria-label') || (document.querySelector('.vault-prompt-card') ? 'prompt' : null)`), 10_000);
     check('Submitting Share my version while locked opens the unlock prompt', Boolean(lockPromptLabel), lockPromptLabel);
@@ -1091,7 +1091,7 @@ async function runT07(tree) {
       { name: retainedDraft.name, changesLen: retainedDraft.changes.length });
 
     // Trigger unlock prompt and unlock B -> poll up to bound to verify NO automatic or late publication.
-    await clickSelector(libB, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libB, 'dialog.library-share[open] .library-publish');
     await peerB.unlockViaPrompt(libB);
     const unlockPolls = await assertNoLatePublication('after unlock before explicit share', 2500);
     check('Unlocking alone does not auto-publish or emit late publication', unlockPolls >= 5, { unlockPolls });
@@ -1107,7 +1107,7 @@ async function runT07(tree) {
       { name: retainedAfterUnlock.name, changesLen: retainedAfterUnlock.changes.length });
 
     // Explicitly submit Share my version and verify exactly one publication with the draft name and 280-char note.
-    await clickSelector(libB, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libB, 'dialog.library-share[open] .library-publish');
     const shareNoticeB = await until('B version share completes', () => evalIn(libB, `(() => {
       if (document.querySelector('dialog.library-share[open]')) return null;
       const n = document.querySelector('.library-notice')?.textContent?.trim() ?? '';
@@ -1959,7 +1959,7 @@ async function runT08(tree) {
     //    locking from Tab 2, verify hold cancellation result, and keep counting completions
     //    through B's peer verification and the end of the scenario.
     await openShareDialogFromLibrary(libA, midflightShareId);
-    await clickSelector(libA, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libA, 'dialog.library-share[open] .library-publish');
     await peerA.unlockViaPrompt(libA);
     // Confirm unlocking did not auto-publish Midflight share.
     const aAppsBeforeMidflight = await requireAppsList(peerA.ctx.page, 'A apps before midflight share');
@@ -1969,19 +1969,19 @@ async function runT08(tree) {
 
     await openShareDialogFromLibrary(libA, midflightShareId);
     await until('Midflight share submit enabled', () => evalIn(libA,
-      `!!document.querySelector('dialog.library-share[open] button[type="submit"]:not(:disabled)')`), 10_000);
+      `!!document.querySelector('dialog.library-share[open] .library-publish:not(:disabled)')`), 10_000);
 
     const shareLogPrefix = 'shared app "Midflight share"';
     const midflightShareLogsBefore = countAOffscreen(shareLogPrefix);
     const midflightShareRpcBefore = libA.observer.rpcEvents.length;
 
     const shareHold = await withHeldPublicationLane(peerA, peerB, beaconAddress, 'midflight-share', async () => {
-      await clickSelector(libA, 'dialog.library-share[open] button[type="submit"]');
+      await clickSelector(libA, 'dialog.library-share[open] .library-publish');
       const pendingUi = await until('Midflight share accepted and pending', async () => {
         const dlg = await evalIn(libA, `(() => {
           const d = document.querySelector('dialog.library-share[open]');
           if (!d) return { closed: true };
-          const submit = d.querySelector('button[type="submit"]');
+          const submit = d.querySelector('.library-publish');
           const cancel = [...d.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel');
           return { closed: false, submitDisabled: submit?.disabled === true, cancelDisabled: cancel?.disabled === true };
         })()`);
@@ -2079,7 +2079,7 @@ async function runT08(tree) {
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }`, [postLockDraftName]);
-    await clickSelector(libA, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libA, 'dialog.library-share[open] .library-publish');
     const postLockPrompt = await until('New share while locked requires unlock', () => evalIn(libA,
       `document.querySelector('.vault-prompt-backdrop')?.getAttribute('aria-label') || null`), 10_000);
     check('New publication while locked is blocked and asks to unlock',
@@ -2120,7 +2120,7 @@ async function runT08(tree) {
     check('Post lock app Share draft survives unlock before second explicit Share',
       retainedPostLockDraft === postLockDraftName, { retainedPostLockDraft, postLockDraftName });
 
-    await clickSelector(libA, 'dialog.library-share[open] button[type="submit"]');
+    await clickSelector(libA, 'dialog.library-share[open] .library-publish');
     const postLockNotice = await until('Post lock app explicit second Share completes', () => evalIn(libA, `(() => {
       if (document.querySelector('dialog.library-share[open]')) return null;
       const n = document.querySelector('.library-notice')?.textContent?.trim() ?? '';

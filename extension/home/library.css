@@ -138,9 +138,8 @@
 .library-manage-id > div { min-width: 0; overflow-wrap: anywhere; }
 .library-manage-id strong { display: block; font: 700 15px/21px var(--font-ui); letter-spacing: -.027em; }
 .library-manage-id p { margin: 1px 0 0; font-size: 13px; line-height: 18px; }
-.library-share form { margin: 0; }
-.library-share form > p { margin: 0 0 8px; }
-.library-share form > button { margin: 0 0 14px; }
+.library-share .pd-dialog-body > p { margin: 0 0 8px; }
+.library-share .pd-dialog-body > button { margin: 0 0 14px; }
 .library-share label {
   display: block; color: var(--text); font: 600 14px/20px var(--font-ui); letter-spacing: inherit; text-transform: none;
 }

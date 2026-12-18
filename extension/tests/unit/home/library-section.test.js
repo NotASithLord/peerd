@@ -479,9 +479,10 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      expect(root.textContent).toContain('Your ordinary saved data stays on this computer.');
+      const warning = need(root, '.library-share .library-publish').getAttribute('aria-describedby');
+      expect(root.querySelector(`#${warning}`)?.textContent).toContain('Your ordinary saved data stays on this computer.');
       const input = need(root, '.library-share input', HTMLInputElement);
-      expect(input).toBeTruthy();
+      expect(input.form).toBe(null);
       expect(input.disabled).toBe(false);        // editable on first share
       expect(need(root, '.library-share .pd-dialog-title').textContent).toBe('Share Snake Game');
       expect(root.querySelector('.library-share .library-share-id')).toBeFalsy();
@@ -574,7 +575,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share link');
       await flush();
       expect(need(root, '.library-share .pd-dialog-foot button.primary').textContent).toBe('Copy link');
-      expect(root.querySelector('.library-share button[type=submit]')).toBeFalsy();
+      expect(root.querySelector('.library-share .library-publish')).toBeFalsy();
       need(root, '.library-share [aria-label="Close"]').click();
       await flush();
       need(root, '.library-kebab').click();
@@ -588,7 +589,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
       expect(root.textContent).toContain('Based on Calculator by Sam');
-      const submit = need(root, '.library-share button[type=submit]', HTMLButtonElement);
+      const submit = need(root, '.library-share .library-publish', HTMLButtonElement);
       expect(submit.disabled).toBe(true);
       const name = need(root, '.library-share input', HTMLInputElement);
       expect(name.value).toBe('My app');

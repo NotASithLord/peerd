@@ -785,8 +785,8 @@ export async function shareAppInLibrary(peer, libraryPage, appId, { name = null,
     }`, [changes]);
   }
   await until('Share submit button enabled', () => evalIn(libraryPage,
-    `!!document.querySelector('dialog.library-share[open] button[type="submit"]:not(:disabled)')`), 10_000, onStage);
-  await clickSelector(libraryPage, 'dialog.library-share[open] button[type="submit"]');
+    `!!document.querySelector('dialog.library-share[open] .library-publish:not(:disabled)')`), 10_000, onStage);
+  await clickSelector(libraryPage, 'dialog.library-share[open] .library-publish');
   const notice = await until('Share completed in Library', () => evalIn(libraryPage, `(() => {
     if (document.querySelector('dialog.library-share[open]')) return null;
     const n = document.querySelector('.library-notice')?.textContent?.trim() ?? '';

@@ -1563,7 +1563,7 @@ export const LibrarySection = {
     const address = discoveryAddress(app.dweb ?? {});
     const busy = ui.busyId === app.id;
     const publishes = !link || draft.changed;
-    const formId = `library-share-form-${app.id}`;
+    const warningId = `library-share-warning-${app.id}`;
     const cancel = () => {
       if (busy) return;
       ui.shareDrafts.delete(app.id);
@@ -1587,14 +1587,11 @@ export const LibrarySection = {
       title: version ? 'Share your version' : `Share ${app.name}`,
       footer: publishes ? [
         m('button.secondary', { type: 'button', disabled: busy, onclick: cancel }, 'Cancel'),
-        m('button.primary', {
-          type: 'submit', form: formId,
+        m('button.primary.library-publish', {
+          type: 'button', 'aria-describedby': warningId, onclick: () => LibrarySection.shareApp(vnode, app),
           disabled: !!ui.busyId || !shareRequest(app, draft.name, draft.changes, draft.changed),
         }, version ? 'Share my version' : link ? 'Share an update' : 'Share'),
       ] : copyButton,
-    }, m('form', {
-      id: formId,
-      onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); void LibrarySection.shareApp(vnode, app); },
     }, [
       version && info.basedOn ? m('p.library-share-note', info.basedOn) : null,
       link ? [
@@ -1627,9 +1624,9 @@ export const LibrarySection = {
         m('li', link
           ? 'Keep Peerd open until someone else adds this new version from your computer.'
           : 'Keep Peerd open until someone else adds a copy from your computer.'),
-        m('li', 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
+        m('li', { id: warningId }, 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
       ]) : null,
-    ]));
+    ]);
   },
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
