@@ -76,7 +76,6 @@ export const createKernelFrontDoor = ({
 
   // Use prior focus only to open a panel.
   observe(refreshFocus(), onError);
-
   coldEvent('windows.onFocusChanged', browser.windows?.onFocusChanged)
     ?.addListener((/** @type {number} */ windowId) => {
       const none = !isValidWindowId(windowId) || windowId === browser.windows?.WINDOW_ID_NONE;
@@ -102,8 +101,9 @@ export const createKernelFrontDoor = ({
     }
     try {
       const openWindowId = windowId ?? lastFocusedWindowId;
-      if (target === 'panel' && isValidWindowId(openWindowId)) {
-        observe(browser.sidePanel.open({ windowId: openWindowId }), () => fallbackHome());
+      const scopedWindowId = isValidWindowId(openWindowId) ? openWindowId : null;
+      if (target === 'panel' && scopedWindowId !== null) {
+        observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
         return 'panel';
       }
       if (target === 'sidebar') {
