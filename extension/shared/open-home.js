@@ -63,7 +63,7 @@ export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.brows
     try { windowId = (await browser.windows?.getCurrent?.())?.id; } catch { /* none */ }
     // why: A link in the browser shell must stay in its window.
     const homes = tabs.filter((t) => (!browserShell || t.windowId === windowId)
-      && typeof t.url === 'string' && t.url.startsWith(base));
+      && t.url?.startsWith?.(base));
     const existing = pickHomeTab(browserShell && target ? sameViewTabs(homes, target) : homes, windowId);
     if (existing?.id != null) {
       // why: Keep the tab's own page mode (browser-shell mode has a query).
