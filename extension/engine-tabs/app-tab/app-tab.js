@@ -22,6 +22,7 @@ import { createDwebBridgeLifecycle } from './dweb-bridge-lifecycle.js';
 import { showConsentBar } from './consent-bar.js';
 import { mountFullScreen } from './full-screen.js';
 import { makeAppActorAttachRecovery } from './actor-attach-recovery.js';
+import { appProblemNotices } from './app-problem.js';
 import { mapError } from '/sidepanel/error-display.js';
 
 const uiRuntime = makeUiRuntimeClient({ browser });
@@ -72,17 +73,28 @@ const fail = (msg, { retryActor = false } = {}) => {
 
 /** @type {HTMLElement | null} */
 let noticeReturnFocus = null;
+const NOTICE_ID = 'app-security-notice';
 
-/** @param {string} text @param {{ persistent?: boolean }} [options] */
-const showNotice = (text, { persistent = false } = {}) => {
-  let notice = document.getElementById('app-security-notice');
+/** Close a notice after 6 seconds, or later while the keyboard focus is in it. @param {HTMLElement} notice */
+const closeNoticeLater = (notice) => {
+  clearTimeout(Number(notice.dataset.timer || 0));
+  notice.dataset.timer = String(setTimeout(() => {
+    if (notice.contains(document.activeElement)) closeNoticeLater(notice);
+    else notice.remove();
+  }, 6000));
+};
+
+/** @param {string} text @param {{ persistent?: boolean, details?: string, id?: string }} [options] */
+const showNotice = (text, { persistent = false, details = '', id = NOTICE_ID } = {}) => {
+  let notice = document.getElementById(id);
   const noticeHadFocus = Boolean(notice?.contains(document.activeElement));
-  if (!noticeHadFocus && document.activeElement instanceof HTMLElement) {
+  // why: Dismiss removes notice controls, but Retry save stays in the page.
+  if (document.activeElement instanceof HTMLElement && !document.activeElement.closest('#app-security-notice, #app-problem-notice')) {
     noticeReturnFocus = document.activeElement;
   }
   if (!notice) {
     notice = document.createElement('div');
-    notice.id = 'app-security-notice';
+    notice.id = id;
     notice.setAttribute('role', 'status');
     notice.setAttribute('aria-live', 'polite');
     notice.style.cssText = [
@@ -96,32 +108,34 @@ const showNotice = (text, { persistent = false } = {}) => {
   const message = document.createElement('span');
   message.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
   message.textContent = text;
+  if (details) {
+    const more = document.createElement('details');
+    more.style.cssText = 'margin-top:4px;color:#bbb';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Technical details';
+    summary.style.cursor = 'pointer';
+    more.append(summary, details);
+    message.append(more);
+  }
   const close = document.createElement('button');
   close.type = 'button';
   close.textContent = 'Dismiss';
   close.style.cssText = 'border:1px solid #555;background:#111;color:#eee;border-radius:4px;padding:3px 7px;cursor:pointer';
-  /** @param {boolean} restoreFocus */
-  const dismiss = (restoreFocus) => {
+  const dismiss = () => {
     notice?.remove();
-    if (restoreFocus && noticeReturnFocus?.isConnected) noticeReturnFocus.focus({ preventScroll: true });
+    if (noticeReturnFocus?.isConnected) noticeReturnFocus.focus({ preventScroll: true });
   };
-  close.addEventListener('click', () => dismiss(true));
+  close.addEventListener('click', dismiss);
   notice.append(message, close);
   if (noticeHadFocus) close.focus({ preventScroll: true });
   notice.onkeydown = (event) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
-    dismiss(true);
+    dismiss();
   };
   clearTimeout(Number(notice.dataset.timer || 0));
-  const scheduleDismiss = () => {
-    notice.dataset.timer = String(setTimeout(() => {
-      if (notice?.contains(document.activeElement)) { scheduleDismiss(); return; }
-      dismiss(false);
-    }, 6000));
-  };
   notice.dataset.timer = '';
-  if (!persistent) scheduleDismiss();
+  if (!persistent) closeNoticeLater(notice);
 };
 
 /** @param {boolean} open */
@@ -325,6 +339,10 @@ const readForRender = async () => {
   const textFiles = Object.create(null);
   /** @type {Record<string, ArrayBuffer>} */
   const binaryAssets = Object.create(null);
+  // why: The App file server answers reads of text files too. It needs the
+  // original bytes, because decoding is lossy for invalid UTF-8 and a BOM.
+  /** @type {Record<string, ArrayBuffer>} */
+  const textBytes = Object.create(null);
   binaryFilePaths.clear();
   for (const e of entries) {
     const path = e.path.replace(/^\/+/, '');
@@ -333,6 +351,8 @@ const readForRender = async () => {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       JSON.parse(text);
       textFiles[path] = text;
+      // why: A game ships its own data/<name>.json files and reads them by URL.
+      textBytes[path] = bytes.buffer;
       continue;
     }
     if (isBinaryAppFile(path, bytes, appMeta?.fileKinds?.[path])) {
@@ -340,9 +360,10 @@ const readForRender = async () => {
       binaryAssets[path] = bytes.buffer;
     } else {
       textFiles[path] = new TextDecoder().decode(bytes);
+      textBytes[path] = bytes.buffer;
     }
   }
-  return { textFiles, binaryAssets };
+  return { textFiles, textBytes, binaryAssets };
 };
 
 // Built-in libraries available to every app without a download. Apps run in
@@ -398,6 +419,8 @@ let pendingRuntime;
 let runnerFeatures = [];
 /** @type {Record<string, ArrayBuffer>} */
 let pendingAssets = {};
+/** @type {Record<string, ArrayBuffer>} */
+let pendingFiles = {};
 /** @type {MessagePort | null} */
 let runnerPort = null;
 // The frame starts with NO src, so the browser fires one `load` for its initial
@@ -414,6 +437,8 @@ let runnerStarted = false;
 // bridge we just attached on runner-ready). One-shot per delivery.
 let expectingBodyLoad = false;
 let linkPromptOpen = false;
+const PROBLEM_NOTICE_ID = 'app-problem-notice';
+let problemNotices = appProblemNotices();
 let runnerGeneration = 0;
 let agentCallSequence = 0;
 /** @type {Map<string, { resolve: (value: unknown) => void, timer: ReturnType<typeof setTimeout>, op: 'observe'|'act' }>} */
@@ -475,18 +500,20 @@ const tryDeliver = () => {
       type: 'app-body',
       html: pendingBody,
       assets: pendingAssets,
+      files: pendingFiles,
       entry: appMeta?.entryFile,
       agentRuntime: {
         observe: appMeta?.agent?.runtime?.includes('observe') === true,
         act: appMeta?.agent?.runtime?.includes('act') === true,
       },
     },
-    Object.values(pendingAssets),
+    [...Object.values(pendingAssets), ...Object.values(pendingFiles)],
   );
   // Transfer detaches these parent-side buffers. Clear the queue immediately;
   // every later delivery re-reads OPFS and gets fresh ownership.
   pendingBody = null;
   pendingAssets = {};
+  pendingFiles = {};
   runnerPhase = 'delivered';
   if (appMeta?.name) document.title = `peerd · ${appMeta.name}`;
   boot.classList.add('is-hidden');
@@ -518,9 +545,14 @@ const suspendRunnerForEdit = async () => {
   runnerPort = null;
   pendingBody = null;
   pendingAssets = {};
+  pendingFiles = {};
   runnerPhase = 'suspended';
   runnerStarted = false;
   expectingBodyLoad = false;
+  // why: The reasons of this load end with it. A load that the App starts by a
+  // navigation of its own frame does not come here, so it gets no new set.
+  document.getElementById(PROBLEM_NOTICE_ID)?.remove();
+  problemNotices = appProblemNotices();
   await dwebBridgeLifecycle.dispose();
   // Replacing the document is the only way to stop a late async handler from
   // the prior generation; hiding the iframe would leave it running.
@@ -593,8 +625,8 @@ const renderMode = async () => {
   dwebBridgeLifecycle.allow();
   attachDwebBridge(); // no-op unless this app is a dwapp on a dweb build
 
-  let textFiles, binaryAssets;
-  try { ({ textFiles, binaryAssets } = await readForRender()); }
+  let textFiles, textBytes, binaryAssets;
+  try { ({ textFiles, textBytes, binaryAssets } = await readForRender()); }
   catch (e) { fail(`couldn't read app files: ${/** @type {{ message?: string }} */ (e)?.message ?? String(e)}`); return; }
 
   if (!(appMeta.entryFile in textFiles)) {
@@ -623,6 +655,7 @@ const renderMode = async () => {
   pendingRuntime = runtime;
   pendingBody = composed;
   pendingAssets = binaryAssets;
+  pendingFiles = textBytes;
 
   if (runnerPhase === 'ready') {
     tryDeliver();
@@ -719,11 +752,18 @@ window.addEventListener('message', (/** @type {MessageEvent} */ e) => {
     }
     return;
   }
-  if (e.data?.type === 'app-policy-blocked' && runnerPhase === 'delivered') {
-    const directive = typeof e.data.directive === 'string'
-      ? e.data.directive.replace(/[^a-z-]/gi, '').slice(0, 40)
-      : 'resource';
-    showNotice(`Blocked ${directive || 'resource'}: Apps are offline. Bundle dependencies and assets.`);
+  if ((e.data?.type === 'app-policy-blocked' || e.data?.type === 'app-problem') && runnerPhase === 'delivered') {
+    const shown = document.getElementById(NOTICE_ID);
+    const shownText = shown?.querySelector('span')?.firstChild?.textContent;
+    const notice = problemNotices.next(e.data, shownText);
+    // why only a new timer: the same notice is on screen, so it must not blink or be read out again.
+    if (shown && notice?.text === shownText) closeNoticeLater(shown);
+    // why its own element: no other notice replaces or closes the reason that stays.
+    else if (notice) {
+      showNotice(notice.text, {
+        details: notice.details, persistent: notice.stays, id: notice.stays ? PROBLEM_NOTICE_ID : undefined,
+      });
+    }
     return;
   }
   if (e.data?.type === 'app-link' && runnerPhase === 'delivered') {

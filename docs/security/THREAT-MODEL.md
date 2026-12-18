@@ -336,11 +336,48 @@ descriptor behind them is wrapper-built (stdin bytes, size-capped output collect
 in-memory file table from the call) — no network channel exists for the seal to even
 block. The App runs
 at an opaque origin (the manifest sandbox omits `allow-same-origin` and
-`allow-top-navigation`) with all `chrome.*` stripped, and its inlined worker source is
-escaped against a `</script>` breakout. Its sandbox CSP denies connections and remote
+`allow-top-navigation`) with all `chrome.*` stripped, and no worker source is written
+into its document. Its sandbox CSP denies connections and remote
 resources, while a verified tab-scoped browser rule independently blocks remote
 HTTP(S) and WebSocket requests. App admission fails closed if that rule cannot be
-installed and read back. The WebVM's only network path is an HTTP bridge
+installed and read back. Inside the App realm, a file server answers the App's fetch
+and XMLHttpRequest reads of its own files with synthetic responses. It builds them
+from bytes the runner already holds, opens no connection, and never asks the parent
+for a file. It answers every other path at the extension origin with a 404, so a
+loader cannot read packaged extension files through it. Every other URL goes to the
+native call, which the unchanged CSP denies. The same server gives a script src, a
+Worker URL, or an AudioWorklet module URL for an App file a blob: URL of that file.
+For any other path at the extension origin, these wrapped calls get a revoked blob: URL,
+so the load fails. A runtime data path (`data/<key>.json`) gets the same revoked URL
+from these wrapped calls. The App can read that file with fetch or XMLHttpRequest, as a
+game reads the data files it ships. `peerd.data` can rewrite it with no new consent, so
+the file server does not give it to a code loader. This guards against a mistake and is
+not a boundary: App code can still run its own data, for example with eval or a blob:
+URL, as it could before. App code can still load packaged extension files through calls the
+server does not wrap, such as `import()`, because the sandbox CSP does not stop loads of
+the extension's own files. Those files run in the opaque realm without `chrome.*`.
+The same document-start script gives the App a `localStorage` and a `sessionStorage`
+that hold values in page memory until the App closes, and removes `caches`. A read of
+the real properties throws in the opaque frame, and game engines stop on that. The
+stand-ins never read real browser storage and send nothing to the parent, so nothing is
+saved. Their methods are on the frame's own `Storage.prototype`, and a write over 5 MB
+of text throws QuotaExceededError. `indexedDB` stays native and refuses `open()`.
+When the App asks for a file it does not have, the server fires an in-realm event.
+The runner also watches for an uncaught SecurityError, an error that names
+SharedArrayBuffer, and App code that the browser did not load: a script element whose
+load failed, a module import that failed, or a module Worker that did not start. For
+each, the runner posts only a fixed problem name to the App tab, never the path or other
+App text. App code can post the same messages, so the App tab builds every notice from
+fixed text and shows a new notice at most one time in 6 seconds. A notice on screen
+stays while its message repeats, until the user closes it. The notice for a
+module that did not load has its own place and stays until the user closes it or edits
+the App. It shows one time for a load, and a reload that the App starts is not a new
+load. The notices help the user and are not a security signal: App code can post them,
+and one notice can replace another. The file server is a convenience for
+game loaders, not a boundary: the CSP and the browser rule stay the network boundary.
+The App frame's `allow` attribute names only `gamepad`, which reads controller input.
+The in-browser red-team test pins the exact `sandbox` and `allow` values.
+The WebVM's only network path is an HTTP bridge
 that refuses non-http(s) schemes, scrubs CRLF header injection, drops any smuggled auth
 field, and confirms body-bearing verbs. If a resolved Notebook or Script graph
 includes remote code, the entire run uses the compute-only profile. The worker
@@ -350,7 +387,9 @@ Code: `engine-tabs/notebook-tab/notebook-neutralizers.js` (`applyRealmSeal`),
 `engine-tabs/notebook-tab/worker-source.js`,
 `engine-tabs/notebook-tab/notebook-tab.js`, `offscreen/job-runner.js`,
 `peerd-runtime/tools/defs/js-notebook.js`, `peerd-runtime/tools/defs/script.js`,
-`peerd-engine/app-compose.js`, `peerd-engine/vm-net/http-bridge.js`,
+`peerd-engine/app-compose.js` (`serveAppFiles`, `keepAppStorageInMemory`), `engine-tabs/app-tab/runner.html`,
+`engine-tabs/app-tab/index.html` (`#app-frame`),
+`peerd-engine/vm-net/http-bridge.js`,
 `peerd-engine/module-resolver.js`, `peerd-egress/denylist/dnr-rules.js`,
 `background/kernel-turn-authority-adapter.js` (`attachAppTabActor`), and the manifest sandbox CSP.
 Red-team: scenario 06,
