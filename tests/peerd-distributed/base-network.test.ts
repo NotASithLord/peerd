@@ -2144,26 +2144,28 @@ describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
     let addProviderAttempts = 0;
     let failTransientAtMin25 = false;
     let blockWindowMin60 = false;
-    let retriedWithin30s = false;
     try {
-      await link(sharer, holder, {
-        onSendFromA: (msg, next) => {
-          if (msg?.ch === 1 && msg?.typ === 0 && msg?.body?.msg?.t === 'ADD_PROVIDER') {
-            addProviderAttempts += 1;
-          }
-          return next();
-        },
-      });
+      await link(sharer, holder);
       await link(holder, reader);
 
+      // Wait for the publish reply before advancing the renewal clock.
+      const announce = sharer.base.node.dht.announceProvider;
+      let stored = 0;
+      sharer.base.node.dht.announceProvider = async (...args: Parameters<typeof announce>) => {
+        const result = await announce(...args);
+        stored = result.stored;
+        return result;
+      };
       const app = await sharer.base.publishApp({ name: 'Live 2h', entry: 'index.html', files: { 'index.html': 'live-2h' } });
-      await sharer.base.announceProvider(app.uri);
+      await waitFor(() => stored > 0);
+      expect(stored).toBeGreaterThan(0);
       const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
       expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
 
       const origHolderHandle = holder.base.node.dht.handle;
       holder.base.node.dht.handle = async (from: string, msg: any) => {
         if (msg?.t === 'ADD_PROVIDER') {
+          addProviderAttempts += 1;
           if (failTransientAtMin25) {
             failTransientAtMin25 = false;
             return { t: 'PROVIDED', ok: false, reason: 'injected-failure' };
@@ -2176,8 +2178,6 @@ describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
       };
 
       const startClock = clock;
-      const initialAttempts = addProviderAttempts;
-      // Walk 120 minutes (2 hours) in 1-minute steps.
       for (let minute = 1; minute <= 120; minute += 1) {
         if (minute === 25) failTransientAtMin25 = true;
         blockWindowMin60 = minute >= 60 && minute < 65;
@@ -2185,13 +2185,14 @@ describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
         clock = startClock + minute * 60_000;
         await sharer.base.refreshProviders();
 
-        // After the transient failure at minute 25, confirm the 30 s retry recovers.
         if (minute === 25) {
+          expect(failTransientAtMin25).toBe(false);
+          expect(stored).toBe(0);
           const attemptsAfterFail = addProviderAttempts;
           clock += 30_000;
           await sharer.base.refreshProviders();
-          if (addProviderAttempts > attemptsAfterFail) retriedWithin30s = true;
-          clock = startClock + minute * 60_000 + 30_000;
+          expect(addProviderAttempts).toBe(attemptsAfterFail + 1);
+          expect(stored).toBeGreaterThan(0);
         }
 
         // Live sharer must never drop out on the holder or reader at any minute.
@@ -2200,9 +2201,8 @@ describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
       }
 
       holder.base.node.dht.handle = origHolderHandle;
-      expect(retriedWithin30s).toBe(true);
       // TTL/3 = 5-minute renewals over 2 hours means at least 20 renewal attempts (vs 4 at 30m).
-      expect(addProviderAttempts - initialAttempts).toBeGreaterThanOrEqual(20);
+      expect(addProviderAttempts).toBeGreaterThanOrEqual(20);
       // Confirm holder enforces the 15-minute TTL once sharer stops.
       clock += EXPECTED_TTL_MS;
       expect(holder.base.dht.cachedProviders(key)).toBeNull();
