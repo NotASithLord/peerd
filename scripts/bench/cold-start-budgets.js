@@ -170,6 +170,7 @@ export const COLD_SOURCE_TARGETS = Object.freeze({
 // window before it opens one. No module. open-home.js gains 322 source bytes
 // in the Chrome kernels and 320 in the Firefox kernels, and 99 packaged bytes
 // in every service worker. Measured once on the combined tree. Exact.
+// The Library file import adds a route and a Preview flag. The ZIP reader loads on demand.
 export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // Chrome's authored graph is the same complete closure that Bun packages;
   // import() is not counted as a lazy boundary in an MV3 service worker.
@@ -183,8 +184,8 @@ export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // provider warnings, verified release byte-count handoff, and Settings
   // read-only network status admission grow existing kernel leaves without
   // adding cold modules. Exact, no reserve.
-  shared: Object.freeze({ modules: 412, graphBytes: 4_219_927 }),
-  target: Object.freeze({ modules: 416, graphBytes: 4_330_578 }),
+  shared: Object.freeze({ modules: 412, graphBytes: 4_221_397 }),
+  target: Object.freeze({ modules: 416, graphBytes: 4_332_048 }),
   // Preview-exclusive update, dweb custody and contributor consent remain
   // fixed authority. This is the exact achieved preview-only closure.
   exclusive: Object.freeze({ modules: 5, graphBytes: 119_156 }),
@@ -194,10 +195,10 @@ export const PREVIEW_KERNEL_SOURCE_CONTRACT = Object.freeze({
 export const FIREFOX_KERNEL_SOURCE_CONTRACT = Object.freeze({
   // Exact shared authority closure including synchronous session revocation,
   // session lock epoch, startup cleanup retry, and per-window panel tracking.
-  modules: 92, graphBytes: 709_237, entryBytes: 239, directImports: 3,
+  modules: 92, graphBytes: 709_245, entryBytes: 239, directImports: 3,
 });
 export const PREVIEW_FIREFOX_KERNEL_SOURCE_CONTRACT = Object.freeze({
-  modules: 94, graphBytes: 716_868, entryBytes: 250, directImports: 2,
+  modules: 94, graphBytes: 716_876, entryBytes: 250, directImports: 2,
 });
 
 // The offscreen entry is a broker/supervisor, not a feature host. Its former
@@ -239,7 +240,7 @@ export const COLD_SOURCE_RATCHETS = Object.freeze({
   // Removing the built-in starter catalog and routes removes 1 module and 4,597 bytes. Exact.
   // Pending app chat send acknowledgment, save-before-start, fail-closed storage,
   // cap refusal, and backup import provider warnings grow existing leaves only. Exact.
-  kernel: Object.freeze({ modules: 412, graphBytes: 4_219_927, entryBytes: 200, directImports: 2 }),
+  kernel: Object.freeze({ modules: 412, graphBytes: 4_221_397, entryBytes: 200, directImports: 2 }),
   // The 8,235-byte shared schema/provenance validator rejects partial or
   // corrupt authority state before first-install actions become clickable.
   // Both shells share the exact module; the increase is reviewed integrity
@@ -294,7 +295,7 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
     // Explicit app chat receipt ack, fail-closed storage, and non-evicting caps add 7,656 packaged bytes. Exact.
     // Saving pending app chat IDs before dispatch and settling timed-out writes add 4,877 packaged bytes. Exact.
     serviceWorker: Object.freeze({
-      modules: 408, graphBytes: 2_175_786, entryBytes: 173,
+      modules: 408, graphBytes: 2_176_864, entryBytes: 173,
       inputSha256: '7dd92bca2afcc274b3c57cc1624ea5b06bb48c07dfbe08e87245da994e11e779',
     }),
     // One shared read-only authority schema/provenance validator rejects
@@ -318,7 +319,7 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
   firefox: Object.freeze({
     // The stamped channel config joins it for the browser-shell flag. Exact.
     // Unlocked Discover, Library, and apps; session lock epoch and startup cleanup retry. Exact.
-    serviceWorker: Object.freeze({ modules: 92, graphBytes: 446_843, entryBytes: 210 }),
+    serviceWorker: Object.freeze({ modules: 92, graphBytes: 446_889, entryBytes: 210 }),
     sidepanel: Object.freeze({ modules: 13, graphBytes: 135_000, entryBytes: 419 }),
     home: Object.freeze({ modules: 13, graphBytes: 135_400, entryBytes: 773 }),
   }),
@@ -348,7 +349,7 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
       // Explicit app chat receipt ack, fail-closed storage, and non-evicting caps add 7,656 packaged bytes. Exact.
       // Saving pending app chat IDs before dispatch and settling timed-out writes add 4,877 packaged bytes. Exact.
       serviceWorker: Object.freeze({
-        modules: 416, graphBytes: 2_302_999, entryBytes: 207,
+        modules: 416, graphBytes: 2_304_126, entryBytes: 207,
         inputSha256: 'a5690cedba2a4871fece8e15a82ba78d04aac6a84e5a04a69e3d2bf21b62e06d',
       }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 130_500, entryBytes: 419 }),
@@ -359,7 +360,7 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
     // generated channel policy bytes.
     firefox: Object.freeze({
       // Unlocked Discover, Library, and apps; session lock epoch and startup cleanup retry. Exact.
-      serviceWorker: Object.freeze({ modules: 94, graphBytes: 452_112, entryBytes: 81 }),
+      serviceWorker: Object.freeze({ modules: 94, graphBytes: 452_157, entryBytes: 81 }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 135_000, entryBytes: 419 }),
       home: Object.freeze({ modules: 13, graphBytes: 135_400, entryBytes: 773 }),
     }),

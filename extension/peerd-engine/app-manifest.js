@@ -13,13 +13,14 @@ const softArtPath = (value) => (typeof value === 'string' && value.length <= MAX
   && SAFE_PATH.test(value) && !value.includes(':') ? value : null);
 
 /** Build the checked-in declaration shared by local creation and Git import. */
-/** @param {{entry:string,dwapp?:boolean}} fields */
-export const buildAppManifest = ({ entry, dwapp = false }) => ({
+/** @param {{entry:string,dwapp?:boolean,runtime?:{schema:number,target:string,requires:string[]}}} fields */
+export const buildAppManifest = ({ entry, dwapp = false, runtime }) => ({
   schema: 1,
   kind: dwapp ? 'dwapp' : 'app',
   entry,
   agent: { kind: 'bound-app', profile: 'developer', surface: 'code' },
   capabilities: dwapp ? ['dweb'] : [],
+  ...(runtime ? { runtime } : {}),
 });
 
 /** @param {string} text */
