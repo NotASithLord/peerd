@@ -101,6 +101,7 @@ const EXACT_TOOL_RELAYS = Object.freeze({
   'app-read-request': Object.freeze(['app/read', 'turn.app.read', ['appId']]),
   'app-delete-request': Object.freeze(['app/delete', 'turn.app.delete', ['appId'], [], [], [], true]),
   'app-write-file-request': Object.freeze(['app/write-file', 'turn.app.write-file', ['appId', 'path', 'content'], [], [], [], true]),
+  'app-copy-pod-files-request': Object.freeze(['app/copy-pod-files', 'turn.app.copy-pod-files', ['direction', 'podId', 'appId', 'files'], [], [], [], true]),
   'app-read-file-request': Object.freeze(['app/read-file', 'turn.app.read-file', ['appId', 'path']]),
   'app-list-files-request': Object.freeze(['app/list-files', 'turn.app.list-files', ['appId']]),
   'app-delete-file-request': Object.freeze(['app/delete-file', 'turn.app.delete-file', ['appId', 'path'], [], [], [], true]),

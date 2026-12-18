@@ -11,6 +11,8 @@
 // translated operations; consumers generate from or positively validate
 // against this data.
 
+import { MESH_CLIENT_METHODS } from './mesh-methods.js';
+
 /** @typedef {'read'|'write'|'delegate'|'spend'} CodeEffect */
 /** @typedef {{ op: string, signature: string, effect: CodeEffect, tool?: string, worker?: string }} CodeMethod */
 /** @typedef {{ global: string, bridge: string, methods: Readonly<Record<string, CodeMethod>>, maxTraceOps: number }} CodeClientManifest */
@@ -63,16 +65,7 @@ export const CODE_CLIENT_MANIFESTS = Object.freeze({
     act: { op: 'act', signature: 'act(action, params?)', effect: 'write', tool: 'app_act', worker: "(action, params) => appCall('act', { action, params: params ?? {} })" },
     wait: { op: 'wait', signature: 'wait(ms)', effect: 'read', worker: "(ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(5000, Number(ms) || 0))))" },
   }),
-  mesh: client('mesh', 'a2a', {
-    peers: { op: 'peers', signature: 'peers()', effect: 'read', worker: "() => meshCall('peers', {})" },
-    card: { op: 'card', signature: 'card(did)', effect: 'read', worker: "(did) => meshCall('card', { did })" },
-    publishCard: { op: 'publishCard', signature: 'publishCard(card)', effect: 'write', worker: "(card) => meshCall('publishCard', { card })" },
-    call: { op: 'ask', signature: 'call(did, message, options?)', effect: 'write', worker: "(did, message, options) => meshCall('call', { did, message, timeoutMs: options && options.timeoutMs })" },
-    cast: { op: 'send', signature: 'cast(did, message)', effect: 'write', worker: "(did, message) => meshCall('cast', { did, message })" },
-    inbox: { op: 'inbox', signature: 'inbox()', effect: 'read', worker: "() => meshCall('inbox', {})" },
-    converse: { op: 'converse', signature: 'converse(did, message, options?)', effect: 'write', worker: "(did, message, options) => meshCall('converse', { did, message, timeoutMs: options && options.timeoutMs })" },
-    say: { op: 'say', signature: 'say(conversationId, message, options?)', effect: 'write', worker: "(conversationId, message, options) => meshCall('say', { convId: conversationId, message, timeoutMs: options && options.timeoutMs })" },
-  }),
+  mesh: client('mesh', 'a2a', MESH_CLIENT_METHODS),
   provider: client('peerd.provider', 'provider', {
     call: { op: 'call', signature: 'call({ prompt|messages, system?, model?, maxTokens? })', effect: 'spend' },
   }),
