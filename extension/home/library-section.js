@@ -311,12 +311,10 @@ export const LibrarySection = {
     // store.
     vnode.state._onInstalled = () => LibrarySection.refresh(liveNode(vnode));
     window.addEventListener('peerd:app-installed', vnode.state._onInstalled);
-    // Poll for newer versions of installed dweb apps while the Library is open, so a
-    // peer's reshare surfaces an "update" badge without a manual refresh. Light: one
-    // cross-reference call, dweb-only, paused when the tab is hidden.
+    // why: each update check requests manifests. Only this timer should poll for updates.
     vnode.state._updTimer = setInterval(() => {
       if (!document.hidden) LibrarySection.refreshUpdates(liveNode(vnode));
-    }, 8000);
+    }, 30_000);
     // Auto-refresh the catalog itself: it changes out from under the page —
     // the agent builds an app, a headless job finishes, another tab renames
     // one. Poll quietly so the grid stays live without a manual ↻. Paused when
@@ -326,7 +324,7 @@ export const LibrarySection = {
       const s = vnode.state;
       if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
           || s.busyId || s.upload || s.gitImportOpen || s.gitImportBusy) return;
-      LibrarySection.quietRefresh(liveNode(vnode));
+      LibrarySection.quietRefresh(liveNode(vnode), false);
     }, 15000);
     // Returning to the tab should feel current at once, not after the next tick.
     vnode.state._onVisible = () => { if (!document.hidden) LibrarySection.quietRefresh(liveNode(vnode)); };
@@ -513,7 +511,7 @@ export const LibrarySection = {
   // success and stays SILENT on failure (the manual ↻ is the loud path). Skips
   // when a manual refresh is already in flight so the two don't stack.
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
-  quietRefresh(vnode) {
+  quietRefresh(vnode, checkUpdates = true) {
     if (vnode.state.refreshing || vnode.state.shareEditId || vnode.state.busyId) return;
     const current = liveNode(vnode);
     const readSeq = ++vnode.state.listReadSeq;
@@ -531,7 +529,7 @@ export const LibrarySection = {
         m.redraw();
       }
     }).catch(() => { /* quiet — best-effort background sync */ });
-    LibrarySection.refreshUpdates(current);
+    if (checkUpdates) LibrarySection.refreshUpdates(current);
     LibrarySection.refreshServing(current);
   },
 
