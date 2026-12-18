@@ -343,17 +343,17 @@ const contactsState = ([mode, frame, ready, effects, { plain = false, lines = fa
 const installControlState = (mode, narrow) => ({
   name: `discovery-install-${mode}${narrow ? '-narrow' : ''}`, kind: 'visual', phase: 'post-unlock', responder: null,
   async run(ctx, rec) {
-    const surface = discoverSurface();
-    if (surface.base && !existsSync(join(surface.tree, 'home/install-transfer.js'))) {
-      rec.observe('merge-base surface', { present: false, reason: 'Install controls introduced on this branch' }); return;
-    }
+    const { base, tree } = discoverSurface();
+    const file = base && join(tree, 'home/install-transfer.js');
+    if (file && !existsSync(file)) return rec.observe('merge-base surface', { present: false, reason: 'Install controls introduced on this branch' });
+    const progress = !base || readFileSync(file, 'utf8').includes('export const transferPanel');
     const page = await openExtPage(ctx, `tests/fixtures/explore.html?state=install-${mode}`);
     try {
       await page.send('Emulation.setDeviceMetricsOverride', { width: narrow ? 320 : 960, height: narrow ? 1450 : 900, deviceScaleFactor: 1, mobile: false });
-      const text = mode === 'progress' ? (surface.base ? 'Downloading and checking files: 2 of 8 pieces.' : '25%')
+      const text = mode === 'progress' ? (progress ? '25%' : 'Downloading and checking files: 2 of 8 pieces.')
         : mode === 'committing' ? 'Finishing installation. It is too late to cancel.' : 'Installation cancelled.';
       rec.check('install state renders', !!await waitFor(() => evalIn(page, has(text)), { budgetMs: 8000, pollMs: 50 }));
-      if (!surface.base && mode !== 'cancelled') rec.check('progress matches the install phase', await evalIn(page,
+      if (progress && mode !== 'cancelled') rec.check('progress matches the install phase', await evalIn(page,
         `document.querySelector('.disc-transfer progress')?.value === ${mode === 'progress' ? 25 : 100}`));
       rec.check('install controls fit viewport', await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
       rec.check('only precommit retrieval offers Cancel', await evalIn(page,
