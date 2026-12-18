@@ -1590,7 +1590,7 @@ const editMode = async () => {
       pinnedFile: appMeta.entryFile,
       isReadOnlyFile: (path) => binaryFilePaths.has(path) || isBinaryAssetPath(path),
       onReadOnlyFile: (path) => showNotice(
-        `${path} is a binary file and cannot be edited here. Ask Peerd to replace it, or import another App package.`,
+        `${path} is read-only. Ask Peerd to replace it. To import an app, open Library > More actions. Choose Add from a file or Import from Git.`,
         { persistent: true },
       ),
       writeFile: async (path, content) => {

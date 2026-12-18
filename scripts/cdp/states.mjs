@@ -13438,7 +13438,7 @@ Promise.resolve().then(async () => {
             && editorState.labels?.some((label) => label === 'model.custom, binary asset, read-only'),
           JSON.stringify(editorState));
         rec.check('selecting a binary file explains the safe replacement paths',
-          editorState?.notice?.includes('Ask Peerd to replace it') && editorState.notice.includes('import'),
+          ['Ask Peerd to replace it', 'import', 'Library', 'More actions', 'Add from a file', 'Import from Git'].every((text) => editorState?.notice?.includes(text)),
           editorState?.notice ?? '');
         const replacementNoticeFocus = await evalIn(appPage, `(() => {
           const rows = [...document.querySelectorAll('.pe-node.is-readonly')];

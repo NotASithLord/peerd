@@ -482,7 +482,7 @@ describe('home.library', () => {
       const warning = need(root, '.library-share .library-publish').getAttribute('aria-describedby');
       expect(root.querySelector(`#${warning}`)?.textContent).toContain('Your ordinary saved data stays on this computer.');
       const input = need(root, '.library-share input', HTMLInputElement);
-      expect(input.form).toBe(null);
+      expect([input.form, input.getAttribute('aria-describedby')]).toEqual([null, warning]);
       expect(input.disabled).toBe(false);        // editable on first share
       expect(need(root, '.library-share .pd-dialog-title').textContent).toBe('Share Snake Game');
       expect(root.querySelector('.library-share .library-share-id')).toBeFalsy();
