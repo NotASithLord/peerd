@@ -1391,6 +1391,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
   };
   /** @type {Map<string,Promise<string|null>>} */
   const appActorTails = new Map();
+  /** @type {Map<string,string>} */
+  const retiringAppWriters = new Map();
   const retireStale = async (/** @type {string|null|undefined} */ actorSessionId) => {
     if (!actorSessionId) return;
     live.shared.turnSlots.stop(actorSessionId);
@@ -1450,9 +1452,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
     const operation = previous.catch(() => null).then(async () => {
       const record = await engine.appRegistry.get(appId);
       if (!record) return null;
-      const contract = parseAppManifest(
-        await engine.appClient.readFile({ appId, path: 'peerd.json' }),
-      );
+      const contract = parseAppManifest(await engine.appClient.readFile({ appId, path: 'peerd.json' }));
       const manifestDigest = await sha256Hex(canonicalAppActorManifest(contract));
       const role = makeAppRole({ contract, record, manifestDigest });
       const owner = await live.shared.sessions.get(ownerSessionId);
@@ -1476,7 +1476,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         const durable = await live.shared.sessions.findActorSession({
           parentSessionId: ownerSessionId, instanceId: appId, actorType: 'app',
         });
-        if (!durable) break;
+        if (!durable || retiringAppWriters.has(durable)) break;
         actor = await live.shared.sessions.get(durable).catch(() => null);
         if (appActorSessionMatches(actor, expected)) {
           actorSessionId = durable;
@@ -1503,14 +1503,25 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       if (appActorTails.get(key) === operation) appActorTails.delete(key);
     });
   };
-  const retireAppActors = async (/** @type {string} */ appId) => {
+  const retireAppActors = async (/** @type {string} */ appId,
+    /** @type {string|undefined} */ writerSessionId = undefined) => {
     await bindingReady;
     const retirements = [];
     for (const [key, actorSessionId] of appActorBindings.entries()) {
       const gap = key.indexOf('\0');
       if (gap < 0 || key.slice(gap + 1) !== appId) continue;
       appActorBindings.drop(key.slice(0, gap), appId);
-      retirements.push(retireStale(actorSessionId));
+      // why: let the writer finish its turn while the tab attaches to a new actor.
+      if (actorSessionId === writerSessionId) {
+        retiringAppWriters.set(actorSessionId, appId);
+        live.shared.turnSlots.runWhenIdle(actorSessionId, () => {
+          void retireStale(actorSessionId).finally(() => retiringAppWriters.delete(actorSessionId));
+          live.shared.turnSlots.advanceQueue(actorSessionId);
+        });
+      } else retirements.push(retireStale(actorSessionId));
+    }
+    for (const [id, app] of retiringAppWriters) {
+      if (app === appId && id !== writerSessionId) retirements.push(retireStale(id));
     }
     await persistAppActors();
     await Promise.all(retirements);

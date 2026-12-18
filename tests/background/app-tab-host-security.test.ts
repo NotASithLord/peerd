@@ -222,12 +222,12 @@ describe('App tab required-actor and runtime lifecycle contracts', () => {
 
   test('edit mode replaces the runner and manifest runtime methods gate playtesting', async () => {
     const source = await Bun.file('./extension/engine-tabs/app-tab/app-tab.js').text();
-    expect(source).toContain("mode !== 'render' || runnerPhase !== 'delivered'");
-    expect(source).toContain("appMeta?.agent?.runtime?.includes('observe')");
-    expect(source).toContain("appMeta?.agent?.runtime?.includes('act')");
-    expect(source).toContain("frame.src = 'about:blank'");
-    expect(source).toContain("rejectAgentCalls('app_runtime_suspended_for_editing')");
-    expect(source).toContain('appMeta = null;');
+    for (const expected of [
+      "mode !== 'render' || runnerPhase !== 'delivered'", "appMeta?.agent?.runtime?.includes('observe')",
+      "appMeta?.agent?.runtime?.includes('act')", "rejectAgentCalls('app_runtime_suspended_for_editing')",
+      'pendingAppDataRequests.add(pending)', 'appMeta = null;',
+    ]) expect(source).toContain(expected);
+    expect(source).toMatch(/frame.src = 'about:blank';\s+await Promise.allSettled\(pendingAppDataRequests\)/);
   });
 
   test('a timed-out runner generation poisons queued work and requests replacement', async () => {
