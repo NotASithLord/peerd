@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { init, parse } from 'es-module-lexer';
+import { init, parse } from 'es-module-lexer/minimal';
 import { EXTENSION_DIR } from '../../packaging/lib.ts';
 import {
   collectStaticModuleGraph,
@@ -370,7 +370,7 @@ describe('cold entry graphs', () => {
 
   test('the native Chrome authority entry has no reachable runtime module import', async () => {
     const measured = await nativeKernelStats();
-    await init;
+    await init();
     const offenders = [];
     for (const relativePath of measured.modulesSet) {
       const source = readFileSync(join(EXTENSION_DIR, relativePath), 'utf8');
