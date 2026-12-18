@@ -11,8 +11,10 @@
 //
 // Lives in bun tests (no browser, no chrome.*); skipped if bash is unavailable.
 
-import { describe, test, expect, beforeAll } from 'bun:test';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { stubsBash } from '../../../extension/peerd-engine/vm-net/socket-stubs.js';
 import { aptShimsBash, peerdNetBash } from '../../../extension/peerd-engine/vm-net/capability-info.js';
@@ -21,8 +23,8 @@ import { decodeRequest, GET_MARKER, REQ_MARKER } from '../../../extension/peerd-
 const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
 const d = hasBash ? describe : describe.skip;
 
-let DATA = '';
-const WRAPPERS_PATH = `/tmp/peerd-wrappers-test-${process.pid}.sh`;
+const DATA = mkdtempSync(join(tmpdir(), 'peerd-wrappers-'));
+afterAll(() => rmSync(DATA, { recursive: true, force: true }));
 
 beforeAll(() => {
   // Evaluate the WRAPPERS_BASH template literal exactly as the module does —
@@ -32,11 +34,8 @@ beforeAll(() => {
   const m = src.match(/const WRAPPERS_BASH = `([\s\S]*?)`;/);
   if (!m) throw new Error('WRAPPERS_BASH not found in vm-tab.js');
   // eslint-disable-next-line no-new-func
-  let bash: string = new Function('stubsBash', 'aptShimsBash', 'peerdNetBash', 'return `' + m[1] + '`;')(stubsBash, aptShimsBash, peerdNetBash);
-  DATA = `/tmp/pd_test_${process.pid}_${Date.now()}`;
-  mkdirSync(DATA, { recursive: true });
-  bash = bash.split('/peerd-data').join(DATA); // remap the host↔VM mount to a writable tmp dir
-  writeFileSync(WRAPPERS_PATH, bash);
+  const bash: string = new Function('stubsBash', 'aptShimsBash', 'peerdNetBash', 'return `' + m[1] + '`;')(stubsBash, aptShimsBash, peerdNetBash);
+  writeFileSync(join(DATA, 'wrappers.sh'), bash.replaceAll('/peerd-data', '.'));
 });
 
 type Captured = { kind: 'get' | 'req'; id: string; url?: string; request?: any; err?: string };
@@ -46,11 +45,11 @@ type Captured = { kind: 'get' | 'req'; id: string; url?: string; request?: any; 
 function run(cmd: string, opts: { body?: string; status?: number; noOut?: boolean } = {}): Promise<{ captured: Captured | null; exit: number; stderr: string }> {
   const { body = 'RESP', status = 200, noOut = false } = opts;
   return new Promise((resolve) => {
-    const bodyFile = `${DATA}/cmdout_${Math.random().toString(36).slice(2)}`;
+    const bodyFile = `cmdout_${Math.random().toString(36).slice(2)}`;
     const full = noOut ? cmd : `${cmd} -o ${bodyFile}`;
     // cwd in the temp dir: a wrapper that writes a default-named output file
     // (e.g. `wget URL` → ./<basename>) must drop it in tmp, not the repo root.
-    const child = spawn('bash', ['-c', `source ${WRAPPERS_PATH}; ${full}; echo "__EXIT:$?"`], { cwd: DATA });
+    const child = spawn('bash', ['-c', `source ./wrappers.sh; ${full}; echo "__EXIT:$?"`], { cwd: DATA });
     let buf = '', stderr = '';
     let captured: Captured | null = null;
     child.stderr.on('data', (c) => { stderr += c.toString(); });
@@ -159,7 +158,7 @@ d('bash wrappers — control ops', () => {
 
 d('bash wrappers — stubs + framing', () => {
   const runBare = (cmd: string) => new Promise<{ out: string; err: string }>((resolve) => {
-    const c = spawn('bash', ['-c', `source ${WRAPPERS_PATH}; ${cmd}; echo "__EXIT:$?"`], { cwd: DATA });
+    const c = spawn('bash', ['-c', `source ./wrappers.sh; ${cmd}; echo "__EXIT:$?"`], { cwd: DATA });
     let out = '', err = '';
     c.stdout.on('data', (x) => { out += x; });
     c.stderr.on('data', (x) => { err += x; });

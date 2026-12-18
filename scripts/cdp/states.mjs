@@ -35,6 +35,7 @@ import {
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
   NETWORK_GUARD_UNRELATED_HOST, SITE_CLIENT_FIXTURE_TLS_PORT,
 } from './e2e-harness.mjs';
+import { invoke } from './twopeer-harness.mjs';
 import { startWebFixtureServer } from './fixtures/web-suite.mjs';
 import { recordNetworkFloorVector, recordPrivateChildFloor, ordinaryProbeReached } from './network-floor-oracle.mjs';
 import { NOTEBOOK_FETCH_STATE } from './notebook-fetch-state.mjs';
@@ -4259,7 +4260,9 @@ export const STATES = [
         rec.check('the orchestrator delegated the read via message_actor', harvestDelegated === true);
         rec.check('the web-actor sub-loop ran (page code + report, ≥2 actor model calls)', harvestActorTurn >= 2, `actor turns: ${harvestActorTurn}`);
         rec.check('the preview web actor used the code-first page surface', harvestActorUsedCode === true);
-        const actorTabs = await evalIn(ctx.page, `chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => tab.url?.startsWith(${JSON.stringify(harvestFixtureUrl)})).map(({ id, url }) => ({ id, url })))`, true);
+        const actorTabs = await invoke(ctx.page, `async function(urlPrefix) {
+          return (await chrome.tabs.query({})).filter((tab) => tab.url?.startsWith(urlPrefix)).map(({ id, url }) => ({ id, url }));
+        }`, [harvestFixtureUrl]);
         rec.check('concurrent first page calls share one actor tab in FIFO order',
           actorTabs.length === 1 && actorTabs[0]?.url === harvestFixtureUrl && firstResponseAt > 0 && rootRequestAt >= firstResponseAt,
           JSON.stringify({ actorTabs, firstResponseAt, rootRequestAt }));
@@ -9184,8 +9187,11 @@ export const STATES = [
       page.on((method, params) => { if (method === 'Network.requestWillBeSent' && params.request.url.startsWith('https://')) requests.push(params.request.url); });
       try {
         await page.send('Network.enable');
-        if (!await waitFor(() => evalIn(page, `[...document.querySelectorAll('.voice-section button')].some((button) => button.textContent === ${JSON.stringify(upgradeLabel)} && !button.disabled)`))) throw new Error('real Voice upgrade trigger is missing');
-        await evalIn(page, `(() => { 'use strict'; const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === ${JSON.stringify(upgradeLabel)}); trigger.focus(); trigger.click(); })()`);
+        if (!await waitFor(() => invoke(page, `function(label) {
+          const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === label && !button.disabled);
+          if (!trigger) return false;
+          trigger.focus(); trigger.click(); return true;
+        }`, [upgradeLabel]))) throw new Error('real Voice upgrade trigger is missing');
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('real Voice confirmation did not open');
         const dialog = await evalIn(page, `(() => { 'use strict'; const dialog = document.querySelector('.voice-section .peerd-modal');
           return { role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'), title: dialog.getAttribute('aria-labelledby'),
@@ -9196,20 +9202,21 @@ export const STATES = [
           && dialog.title === 'voice-confirm-title' && dialog.cancelFocused, JSON.stringify(dialog));
         await checkAccessibleNames(page, rec, 'Voice exposes its named download dialog', [['.voice-section .peerd-modal', 'Download on-device voice model?', 'dialog']]);
         await rec.visualPage('options-voice-confirm', page);
-        await evalIn(page, `document.querySelector(${JSON.stringify(firstFocusable)}).focus()`);
+        await invoke(page, 'function(selector) { document.querySelector(selector).focus(); }', [firstFocusable]);
         await pressNativeKey(page, 'Tab', true);
         const reverse = await evalIn(page, `document.activeElement?.textContent === 'Download & enable'`);
         await pressNativeKey(page, 'Tab');
-        const forward = await evalIn(page, `document.activeElement === document.querySelector(${JSON.stringify(firstFocusable)})`);
+        const forward = await invoke(page, 'function(selector) { return document.activeElement === document.querySelector(selector); }', [firstFocusable]);
         await pressNativeKey(page, 'Escape');
         const escaped = await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`), { budgetMs: 1_000, pollMs: 40 });
-        const returned = await evalIn(page, `document.activeElement?.textContent === ${JSON.stringify(upgradeLabel)}`);
+        const returned = await evalIn(page, 'document.activeElement?.textContent') === upgradeLabel;
         if (baseRender) rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
         else rec.check('native Tab wraps and Escape returns focus to the Voice trigger', reverse && forward && escaped && returned);
         if (!escaped) await evalIn(page, `document.querySelector('.voice-section .peerd-modal button.secondary').click()`);
         if (!await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('Voice Cancel did not close');
-        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await evalIn(page,
-          `[...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === ${JSON.stringify(ocrDisabledLabel)})`));
+        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await invoke(page, `function(label) {
+          return [...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === label);
+        }`, [ocrDisabledLabel]));
         const after = await rpc(page, { type: 'state/get' });
         const auditAfter = await rpc(page, { type: 'audit/list', limit: 800 });
         if (!after?.ok || !after.state?.settings || !auditAfter?.ok || !Array.isArray(auditAfter.entries)) throw new Error('Voice settled read refused');
@@ -10809,9 +10816,11 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       // why observe on the merge base: its render only supplies the before pictures.
       const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       const verdict = (name, pass, detail) => (baseRender ? rec.observe(`base ${name}`, { pass, detail }) : rec.check(name, pass, detail));
-      const center = (selector) => evalIn(app, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       const click = async (selector) => {
-        const point = await center(selector);
+        const point = await invoke(app, `function(selector) {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }`, [selector]);
         for (const type of ['mousePressed', 'mouseReleased']) {
           await app.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
         }
