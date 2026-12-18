@@ -11451,7 +11451,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           globalThis.__engineReplies = [];
           browser.runtime.sendMessage = async (message, ...args) => {
             const reply = await original(message, ...args);
-            if (message?.type === 'app/editor-write' || (message?.type === 'app/actor-chat' && !message.checkOnly)) {
+            if (['app/editor-write', 'app/actor-chat'].includes(message?.type) && !message.checkOnly) {
               globalThis.__engineReplies.push({ type: message.type, path: message.path, reply });
             }
             return reply;

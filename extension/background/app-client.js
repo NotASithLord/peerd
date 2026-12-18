@@ -132,7 +132,7 @@ const validateAppPath = (path) => {
   return path;
 };
 
-// why: listFiles returns one leading slash. File maps still require relative paths.
+// why: listFiles adds one slash. File maps use relative paths.
 const requestedAppPath = (/** @type {string} */ path) =>
   validateAppPath(typeof path === 'string' && path.startsWith('/') ? path.slice(1) : path);
 
@@ -680,7 +680,7 @@ export const createAppClient = ({
     });
   };
 
-  /** Update the entry with `html` or another file with `path` and `content`.
+  /** Update the entry or one other App file.
    * @param {{ appId?: string, name?: string, html?: string, path?: string,
    *   content?: unknown, tags?: string[], entryFile?: string, sessionId?: string,
    *   signal?: AbortSignal }} [opts]
@@ -770,7 +770,7 @@ export const createAppClient = ({
     const id = await resolveId({ sessionId, appId });
     const result = await withMutation(id, () => writeFileUnlocked(id, path, content, signal), invalidateDweb);
     await afterFileChange(id, path, sessionId);
-    // why: wait outside both locks so the tab can attach before the next write.
+    // why: release both locks before the tab attaches.
     if (reload) await tracker.reloadTab(id).catch(() => {});
     return result;
   };
