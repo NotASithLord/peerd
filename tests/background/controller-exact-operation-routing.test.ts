@@ -705,16 +705,20 @@ describe('controller exact-operation executable routing', () => {
       .toEqual(['resource.readResult']);
   });
 
-  test('a refused Pod binding releases its reserved claim before call settlement', async () => {
-    const invalid = {
-      ...specs['turn.pod.status'],
-      value: { podId: 'another-pod', jobId: 'job-1', stream: 'stdout', offset: 0, limit: 10 },
-    };
-    const result = await executeActor('turn.pod.status', invalid);
-    expect(result.operationResult).toEqual({
-      ok: false, error: 'pod/status: authority mismatch', outcomeKnown: true,
-    });
-    expect(result.calls).toEqual([]);
+  test('a Pod actor can only use its assigned Pod', async () => {
+    for (const operation of ['turn.pod.status', 'turn.pod.cancel', 'turn.pod.read-file', 'turn.pod.write-file']) {
+      const spec = specs[operation];
+      const { podId: _id, ...value } = spec.value;
+      const assigned = await executeActor(operation, { ...spec, value: { ...value, podId: undefined } });
+      assertExactExecution(operation, spec, assigned, `actor-${operation}`, `actor-call-${operation}`);
+      for (const invalid of [value, { ...value, podId: 'another-pod' }]) {
+        const refused = await executeActor(operation, { ...spec, value: invalid });
+        expect(refused.operationResult).toEqual({
+          ok: false, error: `${actorRoute(operation)}: authority mismatch`, outcomeKnown: true,
+        });
+        expect(refused.calls).toEqual([]);
+      }
+    }
   });
 
   test('a Pod job requires the original command and consent for remote Git', async () => {
