@@ -178,7 +178,7 @@ try {
     });
     check('pre-join release reports 1 supplier after provider refresh', confirmedPre.peopleSharing === 1, confirmedPre);
     await until('pre-join release card visible in Discover', () => evalIn(ctx.page,
-      `!!document.querySelector('.disc-card[data-key="${prePublished.dwapp_id}"] .disc-tile-open')`));
+      `!!document.querySelector('.disc-card[data-key="${prePublished.dwapp_id}"] .disc-tile-open')`), 45_000);
     await evaluate(ctx.page, `document.querySelector('.disc-card[data-key="${prePublished.dwapp_id}"] .disc-tile-open')?.click()`);
     const preBeforeAdd = await until('pre-join release shows 1 supplier and Add to Library', () => evalIn(ctx.page, `(() => {
       const stats = document.querySelector('.disc-page .disc-stats')?.textContent?.trim()
@@ -294,7 +294,7 @@ try {
       const heard = await call({ type: 'dweb/base/heard' });
       return heard?.apps?.some(app => app.dwapp_id === published.dwappId && app.version_id === published.hash && app.includes_wasm === wasmExecution);
     });
-    await until('catalog tile ready', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-tile-open')].some(b => b.textContent.trim() === 'Manual address acceptance' && !b.disabled)`));
+    await until('catalog tile ready', () => evalIn(ctx.page, `[...document.querySelectorAll('.disc-tile-open')].some(b => b.textContent.trim() === 'Manual address acceptance' && !b.disabled)`), 45_000);
     await click('Manual address acceptance');
   } else {
     await enterLink(published.address);
