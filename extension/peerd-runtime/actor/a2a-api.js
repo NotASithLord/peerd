@@ -1,6 +1,6 @@
 // @ts-check
 // Translate mesh calls and replies. The host checks consent and sends messages.
-import { MESH_CLIENT_METHODS } from './mesh-methods.js';
+import { MESH_OPERATIONS } from './mesh-methods.js';
 
 /** A failed mesh op REJECTS like a thrown call, so `await mesh.call(...)` throws. */
 export class MeshApiError extends Error {
@@ -115,7 +115,7 @@ const MESH_METHODS = {
 };
 
 /** The method names — drives the worker stub + the lore. */
-export const MESH_API_METHODS = Object.freeze(Object.keys(MESH_CLIENT_METHODS));
+export const MESH_API_METHODS = Object.freeze(Object.keys(MESH_OPERATIONS));
 
 /** Names of the SIGNING methods; the SW gates these. */
 export const MESH_SIGNING_METHODS = Object.freeze(
@@ -134,8 +134,7 @@ export const meshMethodSigns = (method) => MESH_METHODS[method]?.signs === true;
 export const meshCallToOp = (call) => {
   const method = call?.method;
   const spec = typeof method === 'string' && Object.hasOwn(MESH_METHODS, method) ? MESH_METHODS[method] : undefined;
-  const declared = MESH_CLIENT_METHODS[String(method)];
-  if (!spec || !declared || declared.op !== spec.op) {
+  if (!spec || MESH_OPERATIONS[String(method)] !== spec.op) {
     throw new MeshApiError(`unknown mesh method: ${String(method)}`);
   }
   return { op: spec.op, args: spec.toArgs(call?.args ?? {}), signs: spec.signs === true };

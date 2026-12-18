@@ -1,17 +1,8 @@
 // @ts-check
-// capability-manifest.js — the declarative contract for every code client an
-// agent-facing worker may receive, plus the effective surface of each bound
-// actor kind.
-//
-// why one manifest: these capabilities cross four independently-loaded realms
-// (model prompt → generated worker client → offscreen host relay → SW policy
-// route). A hand-maintained method list at each hop turns a rename into a
-// hallucinated or unusable API. The manifest contains only inert semantic
-// surface data. Exact host grants and live policy independently constrain the
-// translated operations; consumers generate from or positively validate
-// against this data.
+// The prompt and worker use one list of methods. The host checks each operation.
+// Keep worker code here so the service worker loads only the mesh operations.
 
-import { MESH_CLIENT_METHODS } from './mesh-methods.js';
+import { MESH_OPERATIONS } from './mesh-methods.js';
 
 /** @typedef {'read'|'write'|'delegate'|'spend'} CodeEffect */
 /** @typedef {{ op: string, signature: string, effect: CodeEffect, tool?: string, worker?: string }} CodeMethod */
@@ -65,7 +56,16 @@ export const CODE_CLIENT_MANIFESTS = Object.freeze({
     act: { op: 'act', signature: 'act(action, params?)', effect: 'write', tool: 'app_act', worker: "(action, params) => appCall('act', { action, params: params ?? {} })" },
     wait: { op: 'wait', signature: 'wait(ms)', effect: 'read', worker: "(ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(5000, Number(ms) || 0))))" },
   }),
-  mesh: client('mesh', 'a2a', MESH_CLIENT_METHODS),
+  mesh: client('mesh', 'a2a', {
+    peers: { op: MESH_OPERATIONS.peers, signature: 'peers()', effect: 'read', worker: "() => meshCall('peers', {})" },
+    card: { op: MESH_OPERATIONS.card, signature: 'card(did)', effect: 'read', worker: "(did) => meshCall('card', { did })" },
+    publishCard: { op: MESH_OPERATIONS.publishCard, signature: 'publishCard(card)', effect: 'write', worker: "(card) => meshCall('publishCard', { card })" },
+    call: { op: MESH_OPERATIONS.call, signature: 'call(did, message, options?)', effect: 'write', worker: "(did, message, options) => meshCall('call', { did, message, timeoutMs: options && options.timeoutMs })" },
+    cast: { op: MESH_OPERATIONS.cast, signature: 'cast(did, message)', effect: 'write', worker: "(did, message) => meshCall('cast', { did, message })" },
+    inbox: { op: MESH_OPERATIONS.inbox, signature: 'inbox()', effect: 'read', worker: "() => meshCall('inbox', {})" },
+    converse: { op: MESH_OPERATIONS.converse, signature: 'converse(did, message, options?)', effect: 'write', worker: "(did, message, options) => meshCall('converse', { did, message, timeoutMs: options && options.timeoutMs })" },
+    say: { op: MESH_OPERATIONS.say, signature: 'say(conversationId, message, options?)', effect: 'write', worker: "(conversationId, message, options) => meshCall('say', { convId: conversationId, message, timeoutMs: options && options.timeoutMs })" },
+  }),
   provider: client('peerd.provider', 'provider', {
     call: { op: 'call', signature: 'call({ prompt|messages, system?, model?, maxTokens? })', effect: 'spend' },
   }),
