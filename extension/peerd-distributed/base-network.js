@@ -48,6 +48,9 @@ const sha256hex = async (s) => toHex(new Uint8Array(await crypto.subtle.digest('
 const contentKey = (contentAddr) => sha256hex(String(contentAddr));
 
 export const BASE_TOPIC = 'peerd/base/1';
+// why: renew live provider claims at TTL/3 (5 min for the 15 min TTL) so one
+// missed renewal leaves a full retry cycle before the claim runs out.
+export const PROVIDER_RENEW_INTERVAL_MS = Math.floor(PROVIDER_TTL_MS / 3);
 const T_ON = `${BASE_TOPIC}/on`;          // PEER_ON_DWAPP — "I'm running dwapp X"
 /** @param {string} id */
 const encodeRoomId = (id) => encodeURIComponent(String(id));
@@ -81,6 +84,10 @@ export const createBaseNetwork = async ({
   let maintenanceTimer = null;
   /** @type {Map<string, number>} */
   const providerRenewals = new Map();
+  // why: track local GET_PROVIDERS refreshes separately from remote
+  // providerRenewals so local reads never postpone remote ADD_PROVIDER renewals.
+  /** @type {Map<string, number>} */
+  const localProviderRenewals = new Map();
   /** @type {Set<string>} */
   const needsPeerAnnounce = new Set();
   /** @type {Map<string, string>} */
@@ -89,14 +96,20 @@ export const createBaseNetwork = async ({
   const hashToAnnouncedKey = new Map();
   /** @type {Map<string, Promise<void>>} */
   const localRenewals = new Map();
-  /** @type {Map<string, number>} */
-  const lastClaimTs = new Map();
+  /** @type {Map<string, { ts: number, claim: ReturnType<typeof signProvider> }>} */
+  const lastClaims = new Map();
   /** @param {string} key */
-  const nextClaimTs = (key) => {
-    const prev = lastClaimTs.get(key) ?? -1;
-    const next = Math.max(now(), prev + 1);
-    lastClaimTs.set(key, next);
-    return next;
+  const providerClaim = (key) => {
+    const ts = now();
+    const prev = lastClaims.get(key);
+    if (prev?.ts === ts) return prev.claim;
+    // why: use our clock even if it moved back. A holder keeps a newer or
+    // equal claim until its 15 minutes run out, so the sharer stays visible.
+    // A holder that cleared its copy accepts this claim at once. The next
+    // renewal in 5 minutes is newer if the clock moved back less than 5 minutes.
+    const claim = signProvider({ key, ts }, identity);
+    lastClaims.set(key, { ts, claim });
+    return claim;
   };
   let renewingProviders = false;
   /** @type {Set<AbortController>} */
@@ -129,20 +142,32 @@ export const createBaseNetwork = async ({
    * @param {string} key
    */
   const ensureLocalProvider = (key) => {
-    if (closed || !started) return;
     const hash = announcedKeyToHash.get(key);
-    if (!hash || !node.content.isAnnounced(hash)) return;
-    const due = providerRenewals.get(hash) ?? 0;
+    if (closed || !hash || !node.content.isAnnounced(hash)) {
+      // why: never serve a claim for ourselves for a release we are not
+      // sharing now, even if a stale local entry remained.
+      node.dht.forgetProvider?.(key, identity.did);
+      return;
+    }
+    if (!started) return;
+    const localDue = localProviderRenewals.get(hash) ?? 0;
     const hasOwnClaim = node.dht.cachedProviders(key)?.includes(identity.did) ?? false;
-    if (hasOwnClaim && now() < due) return;
+    if (hasOwnClaim && now() < localDue) return;
     const existing = localRenewals.get(key);
     if (existing) return existing;
     const pending = (async () => {
-      const entry = await signProvider({ key, ts: nextClaimTs(key) }, identity);
+      const entry = await providerClaim(key);
       if (closed || !node.content.isAnnounced(hash)) return;
       await node.dht.recordLocalProvider?.(entry);
-      if (closed || !node.content.isAnnounced(hash)) return;
-      providerRenewals.set(hash, now() + PROVIDER_TTL_MS / 2);
+      if (closed || !node.content.isAnnounced(hash)) {
+        // why: if sharing stopped while verification ran, drop this claim at
+        // once without disturbing any newer claim from a subsequent re-share.
+        node.dht.forgetProvider?.(key, identity.did, { maxTs: entry.ts });
+        return;
+      }
+      // why: update only the local refresh schedule; remote renewal and retry
+      // timing must depend solely on network ADD_PROVIDER outcomes.
+      localProviderRenewals.set(hash, now() + PROVIDER_RENEW_INTERVAL_MS);
     })().catch(() => {}).finally(() => { localRenewals.delete(key); });
     localRenewals.set(key, pending);
     return pending;
@@ -252,29 +277,20 @@ export const createBaseNetwork = async ({
   };
   // The injected dialer must honor cancellation by closing pending transports.
   // Production propagates it through the room dial and HELLO admission fence.
-  /** @template T @param {(signal: AbortSignal) => Promise<T>} run @param {string} [hash] @param {AbortSignal} [parentSignal] */
-  const withNetworkBudget = async (run, hash, parentSignal) => {
+  /** @template T @param {(signal: AbortSignal) => Promise<T>} run @param {AbortSignal} [parentSignal] */
+  const withNetworkBudget = async (run, parentSignal) => {
     if (closed) throw new Error('base network closed');
     parentSignal?.throwIfAborted();
     const ac = new AbortController();
     const cancel = () => ac.abort(parentSignal?.reason);
     parentSignal?.addEventListener('abort', cancel, { once: true });
     operations.add(ac);
-    if (hash) {
-      if (!providerAttempts.has(hash)) providerAttempts.set(hash, new Set());
-      providerAttempts.get(hash)?.add(ac);
-    }
     const timer = setTimeout(() => ac.abort(), 5_000);
     try { return await run(ac.signal); }
     finally {
       clearTimeout(timer);
       parentSignal?.removeEventListener('abort', cancel);
       operations.delete(ac);
-      if (hash) {
-        const attempts = providerAttempts.get(hash);
-        attempts?.delete(ac);
-        if (!attempts?.size) providerAttempts.delete(hash);
-      }
       ac.abort();
     }
   };
@@ -282,9 +298,11 @@ export const createBaseNetwork = async ({
   const revokeProvider = (hash) => {
     for (const ac of providerAttempts.get(hash) ?? []) ac.abort();
     providerRenewals.delete(hash);
+    localProviderRenewals.delete(hash);
     needsPeerAnnounce.delete(hash);
     const trackedKey = hashToAnnouncedKey.get(hash);
     if (trackedKey) {
+      lastClaims.delete(trackedKey);
       hashToAnnouncedKey.delete(hash);
       announcedKeyToHash.delete(trackedKey);
       node.dht.forgetProvider?.(trackedKey, identity.did);
@@ -395,8 +413,9 @@ export const createBaseNetwork = async ({
   // it reuses these exactly — no second content store, no second transport.
   // Announce that WE serve the bytes at `contentAddr` (Plane 2 provider set):
   // sign a provider record + ADD_PROVIDER to the k-closest DHT nodes. Idempotent
-  // (re-PUT refreshes the TTL — self-healing). Best-effort: a cold DHT just stores
-  // locally, which is enough for a linked peer to find us via the mesh fallback.
+  // (re-PUT refreshes the 15-minute TTL at TTL/3 while sharing; a failed store
+  // retries after 30 s). Best-effort: a cold DHT just stores locally, which is
+  // enough for a linked peer to find us via the mesh fallback.
   /** @param {string} contentAddr */
   const announceProvider = async (contentAddr) => {
     const { hash } = parsePeerdUri(contentAddr);
@@ -404,25 +423,42 @@ export const createBaseNetwork = async ({
     if (closed || !node.content.isAnnounced(hash)) return { key, stored: 0 };
     announcedKeyToHash.set(key, hash);
     hashToAnnouncedKey.set(hash, key);
+    // why: stop and close must cancel the announcement even if signing is still in progress.
+    const attempt = new AbortController();
+    const attempts = providerAttempts.get(hash) ?? new Set();
+    providerAttempts.set(hash, attempts);
+    attempts.add(attempt);
+    operations.add(attempt);
+    let announcedTs = -1;
     try {
-      const result = await withNetworkBudget(async (signal) => {
-        const entry = await signProvider({ key, ts: nextClaimTs(key) }, identity);
-        signal.throwIfAborted();
-        return node.dht.announceProvider(key, entry, { signal });
-      }, hash);
+      const entry = await providerClaim(key);
+      announcedTs = entry.ts;
+      const result = await withNetworkBudget(
+        (signal) => node.dht.announceProvider(key, entry, { signal }), attempt.signal);
       if (!closed && node.content.isAnnounced(hash)) {
         if (result.stored) needsPeerAnnounce.delete(hash);
         else needsPeerAnnounce.add(hash);
-        providerRenewals.set(hash, now() + (result.stored ? PROVIDER_TTL_MS / 2 : 30_000));
+        localProviderRenewals.set(hash, now() + PROVIDER_RENEW_INTERVAL_MS);
+        // why: renew at TTL/3 (5 min) when stored so one missed renewal does
+        // not drop a live sharer; keep the 30 s retry when no remote peer stored it.
+        providerRenewals.set(hash, now() + (result.stored ? PROVIDER_RENEW_INTERVAL_MS : 30_000));
+      } else if (announcedTs >= 0) {
+        node.dht.forgetProvider?.(key, identity.did, { maxTs: announcedTs });
       }
       return result;
     } catch (e) {
       if (!closed && node.content.isAnnounced(hash)) {
         needsPeerAnnounce.add(hash);
         providerRenewals.set(hash, now() + 30_000);
+      } else if (announcedTs >= 0) {
+        node.dht.forgetProvider?.(key, identity.did, { maxTs: announcedTs });
       }
       dlog('base', `announceProvider ${key.slice(0, 8)} failed: ${/** @type {{ message?: string }} */ (e)?.message ?? String(e)}`);
       return { key, stored: 0 };
+    } finally {
+      operations.delete(attempt);
+      attempts.delete(attempt);
+      if (!attempts.size) providerAttempts.delete(hash);
     }
   };
   const refreshProviders = async () => {
@@ -432,6 +468,7 @@ export const createBaseNetwork = async ({
       const hashes = node.content.announcedHashes();
       const live = new Set(hashes);
       for (const hash of providerRenewals.keys()) if (!live.has(hash)) providerRenewals.delete(hash);
+      for (const hash of localProviderRenewals.keys()) if (!live.has(hash)) localProviderRenewals.delete(hash);
       // Bounded maintenance traffic; later ticks pick up the remaining due apps.
       const due = hashes.filter((hash) => (providerRenewals.get(hash) ?? 0) <= now())
         .sort((a, b) => (providerRenewals.get(a) ?? 0) - (providerRenewals.get(b) ?? 0)).slice(0, 8);
@@ -682,7 +719,7 @@ export const createBaseNetwork = async ({
         // caller's cancellation is checked below before any provider is dialed.
         lookupCompleted = !queryFailed && !signal.aborted;
         return found;
-      }, undefined, callerSignal).catch(() => []);
+      }, callerSignal).catch(() => []);
       callerSignal?.throwIfAborted();
       const candidates = contacts.filter((/** @type {any} */ contact) => contact.did !== identity.did && !isBlocked(contact.did)).slice(0, 8);
       if(dial?.retrieval&&candidates.length){
@@ -704,7 +741,7 @@ export const createBaseNetwork = async ({
               const lease = await acquireContent(contact, { signal, leaseSignal: callerSignal ?? null });
               leases.push(lease);
             } else await dial(contact, { signal });
-          }, undefined, callerSignal); }
+          }, callerSignal); }
           catch { /* another provider may be reachable */ }
         }
       };
@@ -884,7 +921,7 @@ export const createBaseNetwork = async ({
         && (!maker || node.content.getManifest(hash)?.publisher === maker);
       const hasLocalClaim = () => isLocalServing()
         && (node.dht.cachedProviders(key)?.includes(identity.did) ?? false);
-      /** @returns {Map<string, { ts: number, seq: number }>} */
+      /** @returns {Map<string, { ts: number, seq: number, relayed?: boolean }>} */
       const readCachedClaims = () => {
         const map = node.dht.cachedProviderClaims?.(key);
         if (map) return map;
@@ -993,14 +1030,17 @@ export const createBaseNetwork = async ({
         for (const peer of remaining) {
           const absent = confirmedAbsent.get(peer);
           const claim = afterClaims.get(peer);
-          if (!absent) {
+          // why: a holder can return the old claim. Check service, but let a
+          // second absence confirm that the provider stopped sharing.
+          if (!absent || (claim?.relayed && claim.ts <= absent.ts)) {
             toProbe.push(peer);
-          } else if (claim && claim.ts > absent.ts) {
+          } else if (claim && claim.seq > absent.seq) {
+            // why: a claim can arrive later with the same or an earlier signed time.
             confirmedAbsent.delete(peer);
             reprobedAfterAbsence.add(peer);
             toReprobe.push(peer);
           } else {
-            node.dht.forgetProvider?.(key, peer, { maxTs: absent.ts });
+            node.dht.forgetProvider?.(key, peer, { maxSeq: absent.seq });
           }
         }
         await probeClaimed(toProbe, false);
@@ -1338,6 +1378,6 @@ export const createBaseNetwork = async ({
       // subscribe to current peers too, or a late starter's Library stays empty.
       discovery.subscribeAll();
     },
-    close: () => { closed = true; started = false; offMeshPeer(); offMeshGone(); offPresJoin(); offPresLeave(); refreshedThisEpoch.clear(); needsPeerAnnounce.clear(); announcedKeyToHash.clear(); hashToAnnouncedKey.clear(); localRenewals.clear(); lastClaimTs.clear(); retrievalHistory.clear(); library.clearContributors(); for (const lane of peerProbeLanes.values()) { while (lane.queue.length) lane.queue.shift()?.(); } peerProbeLanes.clear(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
+    close: () => { closed = true; started = false; offMeshPeer(); offMeshGone(); offPresJoin(); offPresLeave(); refreshedThisEpoch.clear(); needsPeerAnnounce.clear(); announcedKeyToHash.clear(); hashToAnnouncedKey.clear(); localRenewals.clear(); localProviderRenewals.clear(); lastClaims.clear(); retrievalHistory.clear(); library.clearContributors(); for (const lane of peerProbeLanes.values()) { while (lane.queue.length) lane.queue.shift()?.(); } peerProbeLanes.clear(); for (const ac of operations) ac.abort(); if (maintenanceTimer) clearInterval(maintenanceTimer); providerRenewals.clear(); dlog('base', 'base network closing'); discovery.close(); node.close(); },
   });
 };

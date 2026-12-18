@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import { generateIdentity } from '../../extension/peerd-distributed/identity/keypair.js';
 import { createDhtNode } from '../../extension/peerd-distributed/dht/node.js';
 import { createDhtStore } from '../../extension/peerd-distributed/dht/store.js';
-import { createProviderStore } from '../../extension/peerd-distributed/dht/provider-store.js';
+import { createProviderStore, PROVIDER_TTL_MS, PROVIDER_CLOCK_SKEW_MS } from '../../extension/peerd-distributed/dht/provider-store.js';
 import { nodeIdOf } from '../../extension/peerd-distributed/dht/distance.js';
 import { signProvider } from '../../extension/peerd-distributed/dht/records.js';
 
@@ -34,9 +34,10 @@ describe('dht/provider-store', () => {
   test('verifies the self-signature, lists live providers, refuses a forgery', async () => {
     const a = await generateIdentity();
     const store = createProviderStore();
-    expect((await store.add(await signProvider({ key: KEY, ts: 1 }, a))).ok).toBe(true);
+    const now = Date.now();
+    expect((await store.add(await signProvider({ key: KEY, ts: now }, a))).ok).toBe(true);
     expect(store.list(KEY)).toEqual([a.did]);
-    const forged = { ...(await signProvider({ key: KEY, ts: 2 }, a)), provider: 'did:key:zSomeoneElse' };
+    const forged = { ...(await signProvider({ key: KEY, ts: now + 1 }, a)), provider: 'did:key:zSomeoneElse' };
     expect((await store.add(forged)).ok).toBe(false);
   });
 
@@ -314,4 +315,244 @@ test('B01 review: provider-store uses one time reference for expiry check and st
 
   fixedClock = 2000; // exact expiry: must NOT be extended to 2001
   expect(readerStore.lookup(KEY)).toBeNull();
+});
+
+describe('provider claim 15-minute expiry and signed-ts age bound', () => {
+  const EXPECTED_TTL_MS = 15 * 60 * 1000;
+  const EXPECTED_SKEW_MS = PROVIDER_CLOCK_SKEW_MS;
+
+  test('claim whose sharer stopped renewing expires across holders and re-importers within 15 minutes plus skew', async () => {
+    expect(PROVIDER_TTL_MS).toBe(EXPECTED_TTL_MS);
+
+    let clock = 1_700_000_000_000;
+    const sharer = await generateIdentity();
+    const holder = await generateIdentity();
+    const importer1 = await generateIdentity();
+    const importer2 = await generateIdentity();
+    const replayImporter = await generateIdentity();
+
+    const holderStore = createProviderStore({ now: () => clock });
+    const importer1Store = createProviderStore({ now: () => clock });
+    const importer2Store = createProviderStore({ now: () => clock });
+    const replayStore = createProviderStore({ now: () => clock });
+
+    const holderNode = createDhtNode({
+      identity: holder,
+      selfId: await nodeIdOf(holder.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: holderStore,
+      rpc: async () => ({ t: 'ERR' }),
+      now: () => clock,
+    });
+    const importer1Node = createDhtNode({
+      identity: importer1,
+      selfId: await nodeIdOf(importer1.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: importer1Store,
+      rpc: async (_c, msg) => holderNode.handle(importer1.did, msg),
+      now: () => clock,
+    });
+    const importer2Node = createDhtNode({
+      identity: importer2,
+      selfId: await nodeIdOf(importer2.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: importer2Store,
+      rpc: async (_c, msg) => importer1Node.handle(importer2.did, msg),
+      now: () => clock,
+    });
+    await importer1Node.learn(holder.did);
+    await importer2Node.learn(importer1.did);
+
+    // Sharer announces once at t = 0 and then stops renewing.
+    const claim = await signProvider({ key: KEY, ts: clock }, sharer);
+    expect(await holderNode.handle(sharer.did, { t: 'ADD_PROVIDER', entry: claim })).toMatchObject({ t: 'PROVIDED', ok: true });
+
+    // Honest re-importers fetch at t = 6m and t = 10m.
+    clock += 6 * 60_000;
+    await importer1Node.findProviderContacts(KEY);
+    expect(importer1Store.lookup(KEY)).toEqual([sharer.did]);
+    expect(importer1Store.entries(KEY)[0].ageMs).toBe(6 * 60_000);
+
+    clock += 4 * 60_000; // t = 10m
+    await importer2Node.findProviderContacts(KEY);
+    expect(importer2Store.lookup(KEY)).toEqual([sharer.did]);
+    expect(importer2Store.entries(KEY)[0].ageMs).toBe(10 * 60_000);
+
+    // A stale peer replays the exact claim via ADD_PROVIDER (no ageMs) at t = 10m.
+    expect((await replayStore.add(claim)).ok).toBe(true);
+    expect(replayStore.entries(KEY)[0].ageMs).toBe(10 * 60_000);
+
+    // Just before 15m, honest holders and re-importers still see it.
+    clock += 5 * 60_000 - 1; // t = 14m59.999s
+    expect(holderStore.lookup(KEY)).toEqual([sharer.did]);
+    expect(importer1Store.lookup(KEY)).toEqual([sharer.did]);
+    expect(importer2Store.lookup(KEY)).toEqual([sharer.did]);
+    expect(replayStore.lookup(KEY)).toEqual([sharer.did]);
+
+    // At 15m exact, all honest holders, re-importers, and matching-clock replays drop it.
+    clock += 1; // t = 15m00s
+    expect(holderStore.lookup(KEY)).toBeNull();
+    expect(importer1Store.lookup(KEY)).toBeNull();
+    expect(importer2Store.lookup(KEY)).toBeNull();
+    expect(replayStore.lookup(KEY)).toBeNull();
+    expect(await replayStore.add(claim)).toEqual({ ok: false, reason: 'expired' });
+    expect(await replayStore.add(claim, { ageMs: 0, elapsedMs: 0 })).toEqual({ ok: false, reason: 'expired' });
+
+    // At 15m + skew, still expired and refuses any new replay.
+    clock += EXPECTED_SKEW_MS; // t = 16m00s
+    expect(replayStore.lookup(KEY)).toBeNull();
+    expect(await replayStore.add(claim)).toEqual({ ok: false, reason: 'expired' });
+    expect(await replayStore.add(claim, { ageMs: 0, elapsedMs: 0 })).toEqual({ ok: false, reason: 'expired' });
+
+    // A far-future signed ts beyond the skew allowance is also rejected.
+    const postDated = await signProvider({ key: KEY, ts: clock + EXPECTED_SKEW_MS + 1 }, sharer);
+    expect(await replayStore.add(postDated)).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  test('re-served copy cannot reset its age across honest or age-omitting hops', async () => {
+    let clock = 1_700_000_000_000;
+    const sharer = await generateIdentity();
+    const peerA = await generateIdentity();
+    const peerB = await generateIdentity();
+
+    const storeA = createProviderStore({ now: () => clock });
+    const storeB = createProviderStore({ now: () => clock });
+    const claim = await signProvider({ key: KEY, ts: clock }, sharer);
+    expect((await storeA.add(claim)).ok).toBe(true);
+
+    // Peer A re-serves at t = 12m, but lies with ageMs: 0 (or omits ageMs like an old format).
+    clock += 12 * 60_000;
+    expect(storeA.entries(KEY)).toEqual([{ entry: claim, ageMs: 12 * 60_000 }]);
+
+    const lyingNode = createDhtNode({
+      identity: peerB,
+      selfId: await nodeIdOf(peerB.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: storeB,
+      rpc: async () => ({ t: 'PROVIDERS', providers: [sharer.did], claims: [{ entry: claim, ageMs: 0 }], nodes: [] }),
+      now: () => clock,
+    });
+    await lyingNode.learn(peerA.did);
+    await lyingNode.findProviderContacts(KEY);
+
+    // Peer B's stored age must be bounded by signed ts (12m), never reset to 0.
+    expect(storeB.entries(KEY)).toEqual([{ entry: claim, ageMs: 12 * 60_000 }]);
+    // Negative ageMs must be rejected outright.
+    const storeC = createProviderStore({ now: () => clock });
+    expect(await storeC.add(claim, { ageMs: -1_000, elapsedMs: 0 })).toEqual({ ok: false, reason: 'expired' });
+
+    // Peer B expires at t = 15m, not 12m + 15m = 27m.
+    clock += 3 * 60_000; // t = 15m
+    expect(storeB.lookup(KEY)).toBeNull();
+  });
+
+  test('old-format peer renewing every 30 minutes is visible to new readers from each renewal until 15 minutes after it', async () => {
+    let clock = 1_700_000_000_000;
+    const oldSharer = await generateIdentity();
+    const newReader = await generateIdentity();
+
+    // Old Peerd version: 1h TTL store, renews every 30 minutes, sends bare claims without ageMs.
+    const oldStore = createProviderStore({ now: () => clock, ttl: 60 * 60 * 1000 });
+    const newStore = createProviderStore({ now: () => clock });
+    const newReaderNode = createDhtNode({
+      identity: newReader,
+      selfId: await nodeIdOf(newReader.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: newStore,
+      rpc: async () => {
+        const current = oldStore.entries(KEY);
+        return {
+          t: 'PROVIDERS',
+          providers: current.map((c: any) => c.entry.provider),
+          claims: current.map((c: any) => c.entry),
+          nodes: [],
+        };
+      },
+      now: () => clock,
+    });
+    await newReaderNode.learn(oldSharer.did);
+
+    // Walk through 3 old-style 30-minute renewal cycles (0m, 30m, 60m).
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const claim = await signProvider({ key: KEY, ts: clock }, oldSharer);
+      await oldStore.add(claim);
+      // Old peer pushes ADD_PROVIDER on renewal.
+      expect((await newStore.add(claim)).ok).toBe(true);
+      expect(newStore.lookup(KEY)).toEqual([oldSharer.did]);
+
+      // Still visible 14m59s after renewal.
+      clock += EXPECTED_TTL_MS - 1_000;
+      expect(newStore.lookup(KEY)).toEqual([oldSharer.did]);
+
+      // Expires at 15m after renewal.
+      clock += 1_000;
+      expect(newStore.lookup(KEY)).toBeNull();
+
+      // At 20m (past 15m + skew), old peer still holds its 60m claim, but new reader rejects it.
+      clock += 5 * 60_000;
+      expect(oldStore.lookup(KEY)).toEqual([oldSharer.did]);
+      await newReaderNode.findProviderContacts(KEY);
+      expect(newStore.lookup(KEY)).toBeNull();
+
+      // Advance to next 30m renewal.
+      clock += 10 * 60_000;
+    }
+  });
+
+  test('fast signer clock (60 s ahead) re-added without age expires by 16 minutes after actual signing and never lasts 17 minutes', async () => {
+    const t0 = 1_700_000_000_000;
+    let clock = t0;
+    const sharer = await generateIdentity();
+    const reader = await generateIdentity();
+    const sender = await generateIdentity();
+
+    const directStore = createProviderStore({ now: () => clock });
+    const lookupStore = createProviderStore({ now: () => clock });
+
+    // Signer clock is 60 s ahead of receiver clock.
+    const claim = await signProvider({ key: KEY, ts: t0 + EXPECTED_SKEW_MS }, sharer);
+    expect((await directStore.add(claim)).ok).toBe(true);
+    expect(directStore.lookup(KEY)).toEqual([sharer.did]);
+
+    // First copy expires at minute 15 (receiver time).
+    clock = t0 + EXPECTED_TTL_MS;
+    expect(directStore.lookup(KEY)).toBeNull();
+
+    // Re-add the exact same claim without ageMs (direct ADD_PROVIDER and via GET_PROVIDERS omitting ageMs).
+    const lookupNode = createDhtNode({
+      identity: reader,
+      selfId: await nodeIdOf(reader.did),
+      store: createDhtStore({ now: () => clock }),
+      providers: lookupStore,
+      rpc: async () => ({ t: 'PROVIDERS', providers: [sharer.did], claims: [{ entry: claim }], nodes: [] }),
+      now: () => clock,
+    });
+    await lookupNode.learn(sender.did);
+    await directStore.add(claim);
+    await lookupNode.findProviderContacts(KEY);
+
+    // At minute 16 (15 minutes after signed ts, 16 minutes after actual signing),
+    // both copies MUST already be expired and cannot be re-added; never live to minute 17.
+    clock = t0 + EXPECTED_TTL_MS + EXPECTED_SKEW_MS; // minute 16
+    expect(directStore.lookup(KEY)).toBeNull();
+    expect(lookupStore.lookup(KEY)).toBeNull();
+    expect(await directStore.add(claim)).toEqual({ ok: false, reason: 'expired' });
+    await lookupNode.findProviderContacts(KEY);
+    expect(lookupStore.lookup(KEY)).toBeNull();
+
+    // Also gone at 16 minutes after the signed ts (minute 17 receiver time).
+    clock = claim.ts + EXPECTED_TTL_MS + EXPECTED_SKEW_MS;
+    expect(directStore.lookup(KEY)).toBeNull();
+    expect(lookupStore.lookup(KEY)).toBeNull();
+    expect(await directStore.add(claim)).toEqual({ ok: false, reason: 'expired' });
+
+    // With matching clocks, re-adding without age at minute 15 is rejected immediately (never lasts to minute 16).
+    let matchClock = t0;
+    const matchStore = createProviderStore({ now: () => matchClock });
+    const matchClaim = await signProvider({ key: KEY, ts: t0 }, sharer);
+    expect((await matchStore.add(matchClaim)).ok).toBe(true);
+    matchClock = t0 + EXPECTED_TTL_MS;
+    expect(matchStore.lookup(KEY)).toBeNull();
+    expect(await matchStore.add(matchClaim)).toEqual({ ok: false, reason: 'expired' });
+  });
 });

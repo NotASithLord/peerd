@@ -4,7 +4,8 @@ import { generateIdentity } from '../../extension/peerd-distributed/identity/key
 import { memoryPair } from '../../extension/peerd-distributed/transport/channel.js';
 import { createSession } from '../../extension/peerd-distributed/transport/session.js';
 import { createRoomMesh } from '../../extension/peerd-distributed/transport/mesh.js';
-import { createBaseNetwork } from '../../extension/peerd-distributed/base-network.js';
+import { createBaseNetwork, PROVIDER_RENEW_INTERVAL_MS } from '../../extension/peerd-distributed/base-network.js';
+import { PROVIDER_TTL_MS, PROVIDER_CLOCK_SKEW_MS } from '../../extension/peerd-distributed/dht/provider-store.js';
 
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (predicate: () => boolean, timeoutMs = 1_000) => {
@@ -305,9 +306,9 @@ test('B01: empty check invalidates when peer set changes and expired claims stay
 
     // 2) Claim expires just after a positive check (still inside 30s checkTtl).
     // Advance close to expiry so reader runs a positive check, then step 15s past TTL.
-    clock += 59 * 60_000 + 50_000;
+    clock += PROVIDER_TTL_MS - 10_000;
     expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
-    clock += 15_000; // old claim expired (60m05s), only 15s since the positive check
+    clock += 15_000; // old claim expired (TTL + 5s), only 15s since the positive check
     // Expired claim must be unknown (null) before a fresh check, never stale empty [].
     const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
     const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
@@ -483,7 +484,7 @@ test('B01: empty reply after expiry stays unknown while live and drops to 0 only
   try {
     const app = await maker.base.publishApp({ name: 'Expiry withdrawal', entry: 'index.html', files: { 'index.html': 'bytes' } });
     await maker.base.announceProvider(app.uri);
-    clock += 59 * 60_000 + 50_000;
+    clock += PROVIDER_TTL_MS - 10_000;
     await link(maker, reader);
     expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
 
@@ -688,6 +689,49 @@ test('B01: conflicting newer claim after absence check followed by withdrawal re
   }
 });
 
+test('B01: sharing again after a 10 second clock correction counts during a paused lookup', async () => {
+  const clock = Date.now();
+  let offset = 10_000;
+  const maker = await spawn('maker', { now: () => clock + offset });
+  const reader = await spawn('reader', { now: () => clock });
+  const lookup = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  try {
+    maker.base.start();
+    reader.base.start();
+    await link(maker, reader);
+    const opts = { name: 'Clock correction', entry: 'index.html', files: { 'index.html': 'live' } };
+    const app = await maker.base.publishApp(opts);
+    await maker.base.announceProvider(app.uri);
+    expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
+    await maker.base.unshareApp({ hash: app.hash });
+
+    const handle = maker.base.node.dht.handle;
+    maker.base.node.dht.handle = async (from: string, msg: any) => {
+      if (msg?.t === 'GET_PROVIDERS') {
+        lookup.resolve(msg.key);
+        await resume.promise;
+      }
+      return handle(from, msg);
+    };
+    const count = reader.base.knownSeederCounts([app]);
+    const key = await lookup.promise;
+    expect(reader.base.dht.cachedProviders(key)).toBeNull();
+
+    offset = 0;
+    await maker.base.publishApp({ ...opts, created: app.created, expectedHash: app.hash });
+    await maker.base.announceProvider(app.uri);
+    const claim = () => reader.base.dht.cachedProviderClaims(key)?.get(maker.identity.did);
+    expect(claim()?.ts).toBe(clock);
+    resume.resolve();
+    expect(await count).toEqual([1]);
+    expect(claim()?.ts).toBe(clock);
+  } finally {
+    resume.resolve();
+    for (const peer of [maker, reader]) { peer.base.close(); peer.mesh.close(); }
+  }
+});
+
 test('B01: positive count re-checks claim expiry at return time and isolated makers require a current local claim', async () => {
   const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
   // 1) Advance clock from 1ms before expiry to 1ms after expiry during the manifest request -> null, never 1.
@@ -702,8 +746,8 @@ test('B01: positive count re-checks claim expiry at return time and isolated mak
       const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
       expect(await reader.base.knownSeederCounts([app])).toEqual([1]);
 
-      // Advance to 1ms before the 60m claim expiry.
-      clock += 60 * 60_000 - 1;
+      // Advance to 1ms before the claim expiry.
+      clock += PROVIDER_TTL_MS - 1;
       expect(reader.base.dht.cachedProviders(appKey)).toEqual([maker.identity.did]);
 
       // Advance across expiry (+2ms -> 1ms past expiry) during the manifest request.
@@ -957,7 +1001,7 @@ test('B01 race 2: slow third release in a batch re-checks earlier results before
       reader.base.dht.forgetProvider(key3, maker.identity.did);
 
       // Advance clock to 1 ms before app2 expires.
-      clock = 1000 + 60 * 60_000 - 1;
+      clock = 1000 + PROVIDER_TTL_MS - 1;
       expect(reader.base.dht.cachedProviders(key2)).toEqual([maker.identity.did]);
       expect(maker.base.dht.cachedProviders(key3)).toEqual([maker.identity.did]);
 
@@ -1054,9 +1098,8 @@ test('B01 race 2: slow third release in a batch re-checks earlier results before
 });
 
 test('B01 review: batch never reports zero for withdrawn releases, and single-release checks never report zero for a reshared release', async () => {
-  let clock = 1000;
-  const maker = await spawn('b01-last-zero-maker', { now: () => clock });
-  const reader = await spawn('b01-last-zero-reader', { now: () => clock });
+  const maker = await spawn('b01-last-zero-maker');
+  const reader = await spawn('b01-last-zero-reader');
   try {
     await link(maker, reader);
     const app1Opts = { name: 'Withdrawn first', entry: 'index.html', files: { 'index.html': 'withdrawn-1' } };
@@ -1068,22 +1111,16 @@ test('B01 review: batch never reports zero for withdrawn releases, and single-re
     await maker.base.announceProvider(app2.uri);
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, 1]);
 
-    // Withdraw both releases: batch returns [null, null] (never [0, 0]); single-release checks return 0.
     await maker.base.unshareApp({ publisher: maker.identity.did, hash: app1.hash });
     await maker.base.unshareApp({ publisher: maker.identity.did, hash: app2.hash });
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([null, null]);
     expect(await reader.base.checkSeederCount(app1)).toBe(0);
     expect(await reader.base.checkSeederCount(app2)).toBe(0);
 
-    // Share app2 again and delay its announcement.
-    const origAnnounce = maker.base.node.dht.announceProvider;
-    let releaseAnnounce!: () => void;
-    const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
-    maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
-      await announceGate;
-      return origAnnounce(key, entry, opts);
-    };
-
+    // why: delay the announcement while the reader can already download the release.
+    const gate = Promise.withResolvers<void>();
+    const announce = maker.base.node.dht.announceProvider;
+    maker.base.node.dht.announceProvider = (...args: Parameters<typeof announce>) => gate.promise.then(() => announce(...args));
     const reshared2 = await maker.base.publishApp({ ...app2Opts, created: app2.created, expectedHash: app2.hash });
     expect(reshared2.uri).toBe(app2.uri);
 
@@ -1091,7 +1128,6 @@ test('B01 review: batch never reports zero for withdrawn releases, and single-re
     expect(beforeDl.manifest.publisher).toBe(maker.identity.did);
     expect(beforeDl.payload).toEqual(original2.payload);
 
-    // Batch returns [null, null]; single-release check returns 0 for withdrawn app1 and null (never 0) for reshared app2.
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([null, null]);
     expect(await reader.base.checkSeederCount(app1)).toBe(0);
     expect(await reader.base.checkSeederCount(app2)).toBeNull();
@@ -1100,8 +1136,7 @@ test('B01 review: batch never reports zero for withdrawn releases, and single-re
     expect(afterDl.manifest.publisher).toBe(maker.identity.did);
     expect(afterDl.payload).toEqual(original2.payload);
 
-    releaseAnnounce();
-    maker.base.node.dht.announceProvider = origAnnounce;
+    gate.resolve();
     await maker.base.announceProvider(reshared2.uri);
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([null, 1]);
     expect(await reader.base.checkSeederCount(app1)).toBe(0);
@@ -1112,9 +1147,8 @@ test('B01 review: batch never reports zero for withdrawn releases, and single-re
 });
 
 test('B01 round 32: batch reads never return zero and single-release check closes the fu30 race by design', async () => {
-  let clock = 1000;
-  const maker = await spawn('r32-maker', { now: () => clock });
-  const reader = await spawn('r32-reader', { now: () => clock });
+  const maker = await spawn('r32-maker');
+  const reader = await spawn('r32-reader');
   try {
     await link(maker, reader);
     const app1Opts = { name: 'Withdrawn first', entry: 'index.html', files: { 'index.html': 'r32-withdrawn-1' } };
@@ -1126,7 +1160,6 @@ test('B01 round 32: batch reads never return zero and single-release check close
     await maker.base.announceProvider(app2.uri);
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, 1]);
 
-    // Withdraw both releases: a batch read (and allowZero: false) NEVER returns 0.
     await maker.base.unshareApp({ publisher: maker.identity.did, hash: app1.hash });
     await maker.base.unshareApp({ publisher: maker.identity.did, hash: app2.hash });
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([null, null]);
@@ -1136,30 +1169,22 @@ test('B01 round 32: batch reads never return zero and single-release check close
     expect(await reader.base.checkSeederCount(app1)).toBe(0);
     expect(await reader.base.checkSeederCount(app2)).toBe(0);
 
-    // fu30 race: share app1 again with a delayed announcement and NO download on the reader.
-    const origAnnounce = maker.base.node.dht.announceProvider;
-    let releaseAnnounce!: () => void;
-    const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
-    maker.base.node.dht.announceProvider = async (key: string, entry: any, opts: any) => {
-      await announceGate;
-      return origAnnounce(key, entry, opts);
-    };
+    // why: delay the announcement while the reader can already download the release.
+    const gate = Promise.withResolvers<void>();
+    const announce = maker.base.node.dht.announceProvider;
+    maker.base.node.dht.announceProvider = (...args: Parameters<typeof announce>) => gate.promise.then(() => announce(...args));
     const reshared1 = await maker.base.publishApp({ ...app1Opts, created: app1.created, expectedHash: app1.hash });
     expect(reshared1.uri).toBe(app1.uri);
 
-    // Batch returns [null, null] (never [0, 0]); single-release check returns null for reshared1 (downloadable!) and 0 for app2.
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([null, null]);
     expect(await reader.base.checkSeederCount(app1)).toBeNull();
     expect(await reader.base.checkSeederCount(app2)).toBe(0);
 
-    // Release can still download while checkSeederCount returned null.
     const dl = await reader.base.fetchApp(app1.uri, { timeoutMs: 500 });
     expect(dl.manifest.publisher).toBe(maker.identity.did);
     expect(dl.payload).toEqual(original1.payload);
 
-    // Once announcement arrives, both batch and single-release check report 1 for app1; batch still never reports 0 for app2.
-    releaseAnnounce();
-    maker.base.node.dht.announceProvider = origAnnounce;
+    gate.resolve();
     await maker.base.announceProvider(reshared1.uri);
     expect(await reader.base.knownSeederCounts([app1, app2])).toEqual([1, null]);
     expect(await reader.base.checkSeederCount(app1)).toBe(1);
@@ -1357,8 +1382,8 @@ test('B01 race 3: claim in transit subtracts elapsed request time before caching
       const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
       await link(maker, reader);
 
-      // Advance to 10 ms before the 60 m expiry.
-      clock = 1000 + 60 * 60_000 - 10;
+      // Advance to 10 ms before the claim expiry.
+      clock = 1000 + PROVIDER_TTL_MS - 10;
       expect(maker.base.dht.cachedProviders(appKey)).toEqual([maker.identity.did]);
 
       const origHandle = maker.base.node.dht.handle;
@@ -1394,7 +1419,7 @@ test('B01 race 3: claim in transit subtracts elapsed request time before caching
       const appKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
       await link(maker, reader);
 
-      clock = 1000 + 60 * 60_000 - 10;
+      clock = 1000 + PROVIDER_TTL_MS - 10;
       const origHandle = maker.base.node.dht.handle;
       let delayedOnce = false;
       maker.base.node.dht.handle = async (from: string, msg: any) => {
@@ -1442,11 +1467,11 @@ describe('provider reachability and leases', () => {
       // why: exercise the signed provider store and renewal owner together,
       // beyond multiple original leases, without a wall-clock hour-long test.
       for (let round = 0; round < 6; round++) {
-        clock += 31 * 60_000;
+        clock += PROVIDER_RENEW_INTERVAL_MS + 60_000;
         await seeder.base.refreshProviders();
         const providers = await index.base.findProviders(uri);
         expect(providers).toContain(seeder.identity.did);
-        if (round > 0) expect(providers).not.toContain(publisher.identity.did);
+        if (round >= 3) expect(providers).not.toContain(publisher.identity.did);
       }
       const calls: any[] = [];
       let reader: Awaited<ReturnType<typeof spawn>>;
@@ -1505,13 +1530,13 @@ describe('provider reachability and leases', () => {
       await link(publisher, index);
       const { uri, hash } = await publisher.base.publishApp({ name: 'lease', entry: 'index.html', files: { 'index.html': 'hello' } });
       await publisher.base.announceProvider(uri);
-      clock += 31 * 60_000;
+      clock += PROVIDER_RENEW_INTERVAL_MS + 60_000;
       await publisher.base.refreshProviders();
-      clock += 31 * 60_000;
+      clock += PROVIDER_RENEW_INTERVAL_MS + 60_000;
       expect(await index.base.findProviders(uri)).toContain(publisher.identity.did);
       publisher.base.unserveContent(hash);
       await publisher.base.refreshProviders();
-      clock += 61 * 60_000;
+      clock += PROVIDER_TTL_MS + 60_000;
       expect(await index.base.findProviders(uri)).not.toContain(publisher.identity.did);
       publisher.base.close();
       await publisher.base.refreshProviders();
@@ -1946,4 +1971,406 @@ test('B38: snapshot keeps a missing DHT count null instead of turning it into ze
     peer.base.close();
     peer.mesh.close();
   }
+});
+
+describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
+  const EXPECTED_TTL_MS = PROVIDER_TTL_MS;
+  const EXPECTED_SKEW_MS = PROVIDER_CLOCK_SKEW_MS;
+
+  test('stopped sharer claim expires from holders and re-importers within 15 minutes plus skew', async () => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = 1_700_000_000_000;
+    const sharer = await spawn('r39-sharer', { now: () => clock });
+    const holder = await spawn('r39-holder', { now: () => clock });
+    const importer = await spawn('r39-importer', { now: () => clock });
+    try {
+      await link(sharer, holder);
+      const app = await sharer.base.publishApp({ name: 'Short lease', entry: 'index.html', files: { 'index.html': 'short' } });
+      await sharer.base.announceProvider(app.uri);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      // Sharer goes offline and stops renewing.
+      sharer.base.close();
+      sharer.mesh.close();
+      holder.mesh.removeLink(sharer.identity.did);
+
+      // Re-importer connects to holder at t = 6m and imports the claim via GET_PROVIDERS.
+      clock += 6 * 60_000;
+      await link(holder, importer);
+      expect(await importer.base.findProviders(app.uri)).toContain(sharer.identity.did);
+      expect(importer.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      // At 15m exact, both holder and re-importer drop the claim.
+      clock += 9 * 60_000;
+      expect(holder.base.dht.cachedProviders(key)).toBeNull();
+      expect(importer.base.dht.cachedProviders(key)).toBeNull();
+      expect(await importer.base.findProviders(app.uri)).not.toContain(sharer.identity.did);
+
+      // Even after 15m + skew, no peer retains the stopped sharer's claim.
+      clock += EXPECTED_SKEW_MS;
+      expect(holder.base.dht.cachedProviders(key)).toBeNull();
+      expect(importer.base.dht.cachedProviders(key)).toBeNull();
+    } finally {
+      for (const peer of [sharer, holder, importer]) {
+        peer.base.close();
+        peer.mesh.close();
+      }
+    }
+  });
+
+  test('live sharer never drops out across 2 hours of renewals with one renewal failing', async () => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = 1_700_000_000_000;
+    const sharer = await spawn('r39-live-sharer', { now: () => clock });
+    const holder = await spawn('r39-live-holder', { now: () => clock });
+    const reader = await spawn('r39-live-reader', { now: () => clock });
+    let addProviderAttempts = 0;
+    let failTransientAtMin25 = false;
+    let blockWindowMin60 = false;
+    let retriedWithin30s = false;
+    try {
+      await link(sharer, holder, {
+        onSendFromA: (msg, next) => {
+          if (msg?.ch === 1 && msg?.typ === 0 && msg?.body?.msg?.t === 'ADD_PROVIDER') {
+            addProviderAttempts += 1;
+          }
+          return next();
+        },
+      });
+      await link(holder, reader);
+
+      const app = await sharer.base.publishApp({ name: 'Live 2h', entry: 'index.html', files: { 'index.html': 'live-2h' } });
+      await sharer.base.announceProvider(app.uri);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      const origHolderHandle = holder.base.node.dht.handle;
+      holder.base.node.dht.handle = async (from: string, msg: any) => {
+        if (msg?.t === 'ADD_PROVIDER') {
+          if (failTransientAtMin25) {
+            failTransientAtMin25 = false;
+            return { t: 'PROVIDED', ok: false, reason: 'injected-failure' };
+          }
+          if (blockWindowMin60) {
+            return { t: 'PROVIDED', ok: false, reason: 'injected-outage' };
+          }
+        }
+        return origHolderHandle(from, msg);
+      };
+
+      const startClock = clock;
+      const initialAttempts = addProviderAttempts;
+      // Walk 120 minutes (2 hours) in 1-minute steps.
+      for (let minute = 1; minute <= 120; minute += 1) {
+        if (minute === 25) failTransientAtMin25 = true;
+        blockWindowMin60 = minute >= 60 && minute < 65;
+
+        clock = startClock + minute * 60_000;
+        await sharer.base.refreshProviders();
+
+        // After the transient failure at minute 25, confirm the 30 s retry recovers.
+        if (minute === 25) {
+          const attemptsAfterFail = addProviderAttempts;
+          clock += 30_000;
+          await sharer.base.refreshProviders();
+          if (addProviderAttempts > attemptsAfterFail) retriedWithin30s = true;
+          clock = startClock + minute * 60_000 + 30_000;
+        }
+
+        // Live sharer must never drop out on the holder or reader at any minute.
+        expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+        expect(await reader.base.findProviders(app.uri)).toContain(sharer.identity.did);
+      }
+
+      holder.base.node.dht.handle = origHolderHandle;
+      expect(retriedWithin30s).toBe(true);
+      // TTL/3 = 5-minute renewals over 2 hours means at least 20 renewal attempts (vs 4 at 30m).
+      expect(addProviderAttempts - initialAttempts).toBeGreaterThanOrEqual(20);
+      // Confirm holder enforces the 15-minute TTL once sharer stops.
+      clock += EXPECTED_TTL_MS;
+      expect(holder.base.dht.cachedProviders(key)).toBeNull();
+    } finally {
+      for (const peer of [sharer, holder, reader]) {
+        peer.base.close();
+        peer.mesh.close();
+      }
+    }
+  });
+
+  test('stop sharing drops local claim at once even while an announcement is in flight and stops renewing', async () => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = 1_700_000_000_000;
+    const sharer = await spawn('r39-stop-sharer', { now: () => clock });
+    const holder = await spawn('r39-stop-holder', { now: () => clock });
+    let addProviderSent = 0;
+    try {
+      await link(sharer, holder, {
+        onSendFromA: (msg, next) => {
+          if (msg?.ch === 1 && msg?.typ === 0 && msg?.body?.msg?.t === 'ADD_PROVIDER') {
+            addProviderSent += 1;
+          }
+          return next();
+        },
+      });
+      const app = await sharer.base.publishApp({ name: 'Stop immediate', entry: 'index.html', files: { 'index.html': 'stop' } });
+      await sharer.base.announceProvider(app.uri);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      expect(sharer.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      // Intercept recordLocalProvider so an in-flight local renewal finishes AFTER unshare.
+      let releaseAdd!: () => void;
+      const addPaused = new Promise<void>((resolve) => {
+        const origRecord = sharer.base.node.dht.recordLocalProvider;
+        sharer.base.node.dht.recordLocalProvider = async (entry: any) => {
+          resolve();
+          await new Promise<void>((r) => { releaseAdd = r; });
+          return origRecord(entry);
+        };
+      });
+
+      sharer.base.start();
+      clock += 31 * 60_000;
+      const inflightGet = sharer.base.node.dht.handle(holder.identity.did, { t: 'GET_PROVIDERS', key });
+      await addPaused;
+
+      // Stop sharing while the local renewal is mid-flight.
+      await sharer.base.unshareApp({ publisher: sharer.identity.did, hash: app.hash });
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+      releaseAdd();
+      await inflightGet;
+
+      // Local claim must NOT be resurrected after the in-flight add settles.
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+
+      // Future ticks must never renew the stopped share.
+      const beforeRefresh = addProviderSent;
+      clock += 10 * 60_000;
+      await sharer.base.refreshProviders();
+      expect(addProviderSent).toBe(beforeRefresh);
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+    } finally {
+      for (const peer of [sharer, holder]) {
+        peer.base.close();
+        peer.mesh.close();
+      }
+    }
+  });
+
+  test.each([
+    ['share again', 60_000, 0, 0], ['share again', 59_999, 0, 0], ['share again', 60_000, 1, 0],
+    ['renew', 0, 0, 120], ['renew', 60_000, 0, 120],
+    ['renew', 60_000, 0, 15], ['renew', 59_999, 0, 15], ['renew', 60_000, 1, 15],
+  ] as const)('%s - reader finds the sharer through holder 2 with skew %i ms, gap %i ms, reads through minute %i', async (action, skew, gap, lastRead) => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = 1_700_000_000_000;
+    const now = () => clock + skew;
+    const sharer = await spawn('r39b-sharer', { now });
+    const holder1 = await spawn('r39b-holder-1', { now });
+    const holder2 = await spawn('r39b-holder-2', { now: () => clock });
+    const directReader = await spawn('r39b-direct-reader', { now });
+    const newPeer = await spawn('r39b-new-peer', { now: () => clock });
+    let addProvidersToHolder2 = 0;
+    try {
+      await link(sharer, holder1);
+      await link(sharer, holder2, {
+        onSendFromA: (msg, next) => {
+          if (msg?.ch === 1 && msg?.typ === 0 && msg?.body?.msg?.t === 'ADD_PROVIDER') addProvidersToHolder2++;
+          return next();
+        },
+      });
+      const opts = { name: 'Keep renewing', entry: 'index.html', files: { 'index.html': 'keep-renewing' } };
+      const app = await sharer.base.publishApp(opts);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      // why: wait for publication before advancing the clock. A second announcement can race the first.
+      await waitFor(() => !!holder1.base.dht.cachedProviders(key) && !!holder2.base.dht.cachedProviders(key));
+      expect(holder1.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+      expect(holder2.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      if (action === 'share again') {
+        await sharer.base.unshareApp({ publisher: sharer.identity.did, hash: app.hash });
+        await holder2.base.knownSeederCounts([app], { fresh: true });
+        expect(holder2.base.dht.cachedProviders(key)).toBeNull();
+        clock += gap;
+        await sharer.base.publishApp({ ...opts, created: app.created, expectedHash: app.hash });
+        await waitFor(() => !!holder2.base.dht.cachedProviders(key));
+        await link(newPeer, holder2);
+        expect(await newPeer.base.findProviders(app.uri)).toContain(sharer.identity.did);
+        expect(holder2.base.dht.cachedProviderClaims(key)?.get(sharer.identity.did)?.ts).toBe(now());
+        return;
+      }
+      await link(sharer, directReader);
+      sharer.base.start();
+      const initialAddProviders = addProvidersToHolder2;
+      for (let sec = 12; sec <= 120 * 60; sec += 12) {
+        clock += 12_000;
+
+        if (sec <= lastRead * 60 && sec % (5 * 60) === 0) {
+          expect(await directReader.base.knownSeederCounts([app], { fresh: true })).toEqual([1]);
+          clock += gap;
+        }
+
+        if (sec === 7 * 60) {
+          await link(newPeer, holder2);
+          expect(await newPeer.base.findProviders(app.uri)).toContain(sharer.identity.did);
+        }
+
+        await sharer.base.refreshProviders();
+        expect(holder2.base.dht.cachedProviders(key), `second ${sec}`).toEqual([sharer.identity.did]);
+        if (sec >= 7 * 60 && sec % (5 * 60) === 0) {
+          expect(await newPeer.base.findProviders(app.uri)).toContain(sharer.identity.did);
+        }
+      }
+
+      expect(addProvidersToHolder2 - initialAddProviders).toBe(24);
+    } finally {
+      for (const peer of [sharer, holder1, holder2, directReader, newPeer]) {
+        peer.base.close();
+        peer.mesh.close();
+      }
+    }
+  });
+
+  test.each(['direct lookup', 'holder keeps copy', 'holder clears copy'])('%s after a 10 second backward clock correction', async (action) => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = Date.now();
+    let offset = 10_000;
+    const a = await spawn('A', { now: () => clock + offset });
+    const b = await spawn('B', { now: () => clock });
+    const reader = await spawn('reader', { now: () => clock });
+    try {
+      await link(a, b);
+      a.base.start();
+      const opts = { name: 'First', entry: 'index.html', files: { 'index.html': 'first' } };
+      const first = await a.base.publishApp(opts);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(first.uri))));
+      const heldTime = () => b.base.dht.cachedProviderClaims(key)?.get(a.identity.did)?.ts;
+      await waitFor(() => heldTime() === clock + offset);
+      expect(heldTime()).toBe(clock + offset);
+      let second;
+      if (action === 'direct lookup') {
+        await b.base.seedApp(await b.base.fetchApp(first.uri));
+        second = await b.base.publishApp({ ...opts, name: 'Second', files: { 'index.html': 'second' } });
+        await waitFor(() => !!a.base.dht.cachedProviders(key)?.includes(b.identity.did));
+        expect(a.base.dht.cachedProviders(key)).toContain(b.identity.did);
+      }
+      await a.base.unshareApp({ hash: first.hash });
+      if (action === 'holder clears copy') {
+        await b.base.knownSeederCounts([first], { fresh: true });
+        expect(heldTime()).toBeUndefined();
+      }
+      // why: keep the clock fixed so it cannot catch up during the lookup.
+      offset = 0;
+      await a.base.publishApp({ ...opts, created: first.created, expectedHash: first.hash });
+      if (second) {
+        await tick(40);
+        await link(reader, a);
+        const routes = reader.base.dht.routingTable;
+        expect(routes.size()).toBe(1);
+        const start = Date.now();
+        const found = await reader.base.findProviders(first.uri);
+        expect(routes.has(a.identity.did)).toBe(true);
+        expect(found).toContain(b.identity.did);
+        expect(Date.now() - start).toBeLessThan(1_000);
+        expect(await reader.base.findProviders(second.uri)).toContain(b.identity.did);
+        return;
+      }
+      await waitFor(() => heldTime() !== undefined);
+      expect(heldTime()).toBe(action === 'holder keeps copy' ? clock + 10_000 : clock);
+      await link(reader, b);
+      expect(await reader.base.findProviders(first.uri)).toContain(a.identity.did);
+      clock += PROVIDER_RENEW_INTERVAL_MS;
+      await a.base.refreshProviders();
+      expect(heldTime()).toBe(clock);
+    } finally {
+      for (const peer of [a, b, reader]) { peer.base.close(); peer.mesh.close(); }
+    }
+  }, 12_000);
+
+  test('stopped sharer never restores or serves its own claim after a holder lookup or replayed ADD_PROVIDER', async () => {
+    const { toHex, utf8 } = await import('../../extension/shared/bundle/bytes.js');
+    let clock = 1_700_000_000_000;
+    const sharer = await spawn('r39b-self-sharer', { now: () => clock });
+    const holder = await spawn('r39b-self-holder', { now: () => clock });
+    const observer = await spawn('r39b-self-observer', { now: () => clock });
+    const otherSeeder = await spawn('r39b-self-other', { now: () => clock });
+    try {
+      await link(sharer, holder);
+      await link(sharer, observer);
+      await link(holder, observer);
+
+      const app = await sharer.base.publishApp({ name: 'No self restore', entry: 'index.html', files: { 'index.html': 'no-self-restore' } });
+      await sharer.base.announceProvider(app.uri);
+      const key = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(app.uri))));
+      expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+      const oldClaim = holder.base.node.dht.handle
+        ? (await holder.base.node.dht.handle(observer.identity.did, { t: 'GET_PROVIDERS', key })).claims[0].entry
+        : null;
+      expect(oldClaim?.provider).toBe(sharer.identity.did);
+
+      // Stop sharing on sharer while holder still retains sharer's old claim.
+      await sharer.base.unshareApp({ publisher: sharer.identity.did, hash: app.hash });
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+      expect(holder.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
+
+      // Advance 1 minute; sharer runs a lookup that receives its own old claim from holder.
+      clock += 60_000;
+      const foundAfterStop = await sharer.base.findProviders(app.uri);
+      expect(foundAfterStop).not.toContain(sharer.identity.did);
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+
+      // Sharer must not serve its own old claim on GET_PROVIDERS.
+      const servedAfterLookup = await sharer.base.node.dht.handle(observer.identity.did, { t: 'GET_PROVIDERS', key });
+      expect(servedAfterLookup.providers).not.toContain(sharer.identity.did);
+      expect(servedAfterLookup.claims.map((c: any) => c.entry.provider)).not.toContain(sharer.identity.did);
+
+      // Count on sharer must not include itself (0 when nobody else shares).
+      expect(await sharer.base.checkSeederCount(app)).toBe(0);
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+
+      // A remote peer replaying sharer's old claim via ADD_PROVIDER must also be rejected.
+      const replayResp = await sharer.base.node.dht.handle(holder.identity.did, { t: 'ADD_PROVIDER', entry: oldClaim });
+      expect(replayResp.ok).toBe(false);
+      expect(sharer.base.dht.cachedProviders(key)).toBeNull();
+
+      // When another peer shares the same release, count is 1 (otherSeeder only), never 2.
+      await link(otherSeeder, holder);
+      await link(otherSeeder, sharer);
+      const fetched = await (async () => {
+        // Re-seed from fresh publish bytes on otherSeeder without restarting sharer.
+        const { manifest, payload } = await (async () => {
+          const temp = await spawn('r39b-temp', { now: () => clock });
+          try {
+            const p = await temp.base.publishApp({ name: 'Other seeder', entry: 'index.html', files: { 'index.html': 'other-seeder' } });
+            await link(temp, otherSeeder);
+            const res = await otherSeeder.base.fetchApp(p.uri, { timeoutMs: 500 });
+            return { manifest: res.manifest, payload: res.payload, uri: p.uri, hash: p.hash };
+          } finally {
+            temp.base.close();
+            temp.mesh.close();
+          }
+        })();
+        return { manifest, payload };
+      })();
+      const otherHash = await otherSeeder.base.seedApp({ manifest: fetched.manifest, payload: fetched.payload });
+      const otherUri = `peerd://${fetched.manifest.publisher}/${otherHash}`;
+      const otherKey = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(otherUri))));
+      await otherSeeder.base.announceProvider(otherUri);
+      await sharer.base.seedApp({ manifest: fetched.manifest, payload: fetched.payload });
+      await sharer.base.announceProvider(otherUri);
+      expect(holder.base.dht.cachedProviders(otherKey)).toEqual(expect.arrayContaining([sharer.identity.did, otherSeeder.identity.did]));
+
+      // Now sharer stops seeding the shared release while holder holds both claims.
+      await sharer.base.unshareApp({ publisher: fetched.manifest.publisher, hash: otherHash });
+      expect(await sharer.base.checkSeederCount({ uri: otherUri, publisher: fetched.manifest.publisher })).toBe(1);
+      expect(sharer.base.dht.cachedProviders(otherKey)).toEqual([otherSeeder.identity.did]);
+      const servedOther = await sharer.base.node.dht.handle(observer.identity.did, { t: 'GET_PROVIDERS', key: otherKey });
+      expect(servedOther.providers).toEqual([otherSeeder.identity.did]);
+    } finally {
+      for (const peer of [sharer, holder, observer, otherSeeder]) {
+        peer.base.close();
+        peer.mesh.close();
+      }
+    }
+  });
 });

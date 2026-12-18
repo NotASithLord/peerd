@@ -92,18 +92,25 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
       case 'STORE':
         return { t: 'STORED', ...(await store.put(msg.item)) };
       case 'ADD_PROVIDER':
-        return { t: 'PROVIDED', ...(providers ? await providers.add(msg.entry) : { ok: false, reason: 'no-provider-store' }) };
-      case 'GET_PROVIDERS':
+        // why: never accept a remote peer replaying our own claim back to us;
+        // self-claims are recorded only locally while this peer is sharing.
+        if (msg.entry?.provider === identity.did) return { t: 'PROVIDED', ok: false, reason: 'self-provider' };
+        return { t: 'PROVIDED', ...(providers ? await providers.add(msg.entry, { relayed: from !== msg.entry?.provider }) : { ok: false, reason: 'no-provider-store' }) };
+      case 'GET_PROVIDERS': {
         // Like FIND_VALUE: hand back whatever providers we hold for the key AND
         // the closer contacts, so the caller's iterative walk converges.
         if (!isDhtKeyHex(msg.key)) return { t: 'ERR', reason: 'bad-key' };
         if (beforeGetProviders) await beforeGetProviders(msg.key);
+        // why: read live claims once so providers and claims share one clock
+        // snapshot and every re-served claim reports its true remaining age.
+        const claims = providers ? providers.entries(msg.key) : null;
         return {
           t: 'PROVIDERS',
-          providers: providers ? providers.list(msg.key) : [],
-          ...(providers ? { claims: providers.entries(msg.key) } : {}),
+          providers: claims ? claims.map((c) => c.entry.provider) : [],
+          ...(claims ? { claims } : {}),
           nodes: rt.closest(fromHex(msg.key), k).map(wire),
         };
+      }
       default:
         return { t: 'ERR', reason: 'unknown-rpc' };
     }
@@ -190,9 +197,14 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
             for (const item of resp.claims.slice(0, 64)) {
               if (signal?.aborted) break;
               const claim = item?.entry ?? item;
-              const ageMs = item?.ageMs === undefined ? 0 : item.ageMs;
+              // why: never import our own claim from a remote holder so a
+              // stopped sharer cannot restore and re-serve its dropped claim.
+              if (claim?.key !== key || claim?.provider === identity.did) continue;
+              const hasAge = item !== null && typeof item === 'object' && 'ageMs' in item && item.ageMs !== undefined;
               const elapsedMs = Math.max(0, now() - startedAt);
-              if (claim?.key === key) await providers.add(claim, { ageMs, elapsedMs });
+              // why: preserve omitted ageMs instead of defaulting it to 0 so
+              // the provider store bounds missing-age copies by signed ts.
+              await providers.add(claim, { ageMs: hasAge ? item.ageMs : undefined, elapsedMs, relayed: c.did !== claim.provider });
             }
           }
           // why: a provider identity alone is not a route. Retain the peer
