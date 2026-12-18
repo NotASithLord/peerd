@@ -447,7 +447,7 @@ async function openDiscover(peer, { layout = 'pictures', shell = 'browser' } = {
  * Trigger a real Discover refresh and verify that a NEW `dweb/base/heard` read
  * actually executes and succeeds (`ok: true`, array `apps`) before returning.
  * - When `.disc-refresh` is present, requires the click itself (not focus or
- *   the 4s poll) to start a `dweb/base/heard` read and fails immediately on a
+ *   the poll) to start a `dweb/base/heard` read and fails immediately on a
  *   dead handler even while polling is active.
  * - When reloading (browser shell), requires the read to belong to the NEW
  *   document ID, never the pre-reload document.
@@ -539,7 +539,7 @@ async function refreshDiscover(page) {
  * Wait for Discover's own live poll to complete a fresh successful
  * `dweb/base/heard` read without navigating away from the current view.
  */
-async function waitForFreshHeardOnPage(page, label, { timeoutMs = 15_000 } = {}) {
+async function waitForFreshHeardOnPage(page, label, { timeoutMs = 45_000 } = {}) {
   const docId = await evalIn(page, `globalThis.__peerdObsDocId ?? null`);
   const beforeIdx = page.observer.rpcEvents.length;
   await waitForObservedRpc(page, 'dweb/base/heard', beforeIdx, label, {
@@ -1429,7 +1429,7 @@ async function runT08(tree) {
   await waitForMutualLink(peerA, peerB, onStage, evidence);
 
   // Also verify the manual `.disc-refresh` button (plain Home Discover) starts
-  // a `dweb/base/heard` read from the click itself, not focus or the 4s poll.
+  // a `dweb/base/heard` read from the click itself, not focus or the poll.
   const discRefreshBtnPage = await openDiscover(peerB, { layout: 'list', shell: null });
   try {
     const refreshBtnVisible = await until('Plain Home Discover renders .disc-refresh button', () => evalIn(discRefreshBtnPage,

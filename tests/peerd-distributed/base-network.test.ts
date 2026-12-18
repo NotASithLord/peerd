@@ -49,10 +49,10 @@ const spawn = async (label: string, options: Record<string, any> = {}) => {
   return { identity, mesh, base, label };
 };
 
-const clique = async (n: number) => {
+const clique = async (n: number, options = {}, hooks?: Parameters<typeof link>[2]) => {
   const peers = [];
-  for (let i = 0; i < n; i++) peers.push(await spawn(`n${i}`));
-  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) await link(peers[i], peers[j]);
+  for (let i = 0; i < n; i++) peers.push(await spawn(`n${i}`, options));
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) await link(peers[i], peers[j], hooks);
   return peers;
 };
 
@@ -237,6 +237,122 @@ test('Discover counts known online seeders for the exact version', async () => {
     for (const peer of [publisher, seeder, reader]) peer.base.close();
   }
 });
+
+// why: drive the real maintenance callback without waiting half an hour.
+const startMaintenance = (peers: Awaited<ReturnType<typeof clique>>) => {
+  const timers: Array<() => Promise<unknown>> = [];
+  const original = globalThis.setInterval;
+  (globalThis as any).setInterval = (fn: () => Promise<unknown>, ms: number) => {
+    if (ms === 12_000) timers.push(fn);
+    return -1;
+  };
+  try {
+    for (const peer of peers) peer.base.start();
+    expect(timers).toHaveLength(peers.length);
+  } finally { globalThis.setInterval = original; }
+  return () => Promise.all(timers.map(run => run()));
+};
+
+test('a count read finishes while the scheduled provider lookup waits', async () => {
+  let clock = Date.now();
+  const held = Promise.withResolvers<void>();
+  let waiting = false;
+  let delay = false;
+  const peers = await clique(2, { now: () => clock }, {
+    onSendFromA: async (msg, next) => {
+      if (delay && msg.body?.resp?.t === 'PROVIDERS') {
+        waiting = true;
+        await held.promise;
+        waiting = false;
+      }
+      return next();
+    },
+  });
+  const [maker, reader] = peers;
+  try {
+    const maintain = startMaintenance([reader]);
+    const app = await maker.base.publishApp({ name: 'Timer', entry: 'index.html', files: { 'index.html': 'timer' } });
+    await maker.base.announceProvider(app.uri);
+    const poll = () => reader.base.knownSeederCounts([app], { allowZero: false });
+    expect(await poll()).toEqual([1]);
+    delay = true;
+    clock += PROVIDER_RENEW_INTERVAL_MS;
+    const pending = maintain();
+    await waitFor(() => waiting);
+    expect(waiting).toBe(true);
+    const start = performance.now();
+    expect(await poll()).toEqual([1]);
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(waiting).toBe(true);
+    held.resolve();
+    await pending;
+  } finally {
+    held.resolve();
+    for (const peer of peers) peer.base.close();
+  }
+});
+
+test('sharing counts reach all 16 readers and survive two claim lifetimes', async () => {
+  const { byDistanceTo, keyOf, nodeIdOf } = await import('../../extension/peerd-distributed/dht/distance.js');
+  let clock = Date.now();
+  const start = clock;
+  let lookups = 0;
+  const count = (msg: any, next: () => void) => {
+    if (msg.body?.msg?.t === 'GET_PROVIDERS') lookups++;
+    return next();
+  };
+  const peers = await clique(16, { now: () => clock }, { onSendFromA: count, onSendFromB: count });
+  const [maker, otherMaker, ...receivers] = peers;
+  try {
+    const maintain = startMaintenance(peers);
+    const apps = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const publisher = peers[i % 2].base;
+      const app = await publisher.publishApp({ name: 'Shared', entry: 'index.html', files: { 'index.html': `shared ${i}` } });
+      await publisher.announceProvider(app.uri);
+      return { ...app, content: await publisher.fetchApp(app.uri) };
+    }));
+    const poll = () => Promise.all(peers.map(({ base }) => base.knownSeederCounts(apps, { allowZero: false })));
+    expect((await poll()).flat()).toEqual(Array(128).fill(1));
+
+    // why: senders skip themselves. A reader past the ninth place gets no direct updates.
+    const [app] = apps;
+    const ranked = byDistanceTo(await keyOf(new TextEncoder().encode(app.uri)),
+      await Promise.all(peers.map(async peer => ({ peer, id: await nodeIdOf(peer.identity.did) }))));
+    const outside = ranked.slice(9).find(({ peer }) => peer !== maker && peer !== otherMaker)!.peer;
+    for (const release of apps) {
+      await Promise.all(receivers.map(async ({ base }) => {
+        await base.seedApp(release.content);
+        await base.announceProvider(release.uri);
+      }));
+    }
+    expect((await poll())[peers.indexOf(outside)][0]).toBe(2);
+    lookups = 0;
+    let activeTicks = 0;
+    // why: run the 30 second read and the 12 second tick together at each renewal.
+    for (let elapsed = 6_000; elapsed <= 2 * PROVIDER_TTL_MS; elapsed += 6_000) {
+      clock = start + elapsed;
+      const before = lookups;
+      const [counts] = await Promise.all([
+        elapsed % 30_000 === 0 ? poll() : null,
+        elapsed % 12_000 === 0 ? maintain() : null,
+      ]);
+      if (lookups > before) activeTicks++;
+      if (counts && elapsed >= PROVIDER_RENEW_INTERVAL_MS) expect(counts.flat()).toEqual(Array(128).fill(15));
+      if (elapsed === PROVIDER_RENEW_INTERVAL_MS) {
+        expect(activeTicks).toBeGreaterThan(1);
+        expect(lookups).toBeGreaterThanOrEqual(128 * 8);
+      }
+    }
+    await outside.base.unshareApp({ publisher: maker.identity.did, hash: app.hash });
+    expect((await poll()).map(row => row[0])).toEqual(Array(16).fill(14));
+    await outside.base.seedApp(app.content);
+    await outside.base.announceProvider(app.uri);
+    for (let i = 0; i < 25; i++) { clock += 12_000; await maintain(); }
+    expect((await poll()).flat()).toEqual(Array(128).fill(15));
+  } finally {
+    for (const peer of peers) peer.base.close();
+  }
+}, 120_000);
 
 test('B01: cache miss stays unknown, late joiner refreshes exact release, and idle links never infer a provider', async () => {
   let clock = 1000;
