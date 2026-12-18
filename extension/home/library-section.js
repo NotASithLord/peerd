@@ -14,6 +14,7 @@
 //
 import m from '/vendor/mithril/mithril.js';
 import browser from '/shared/browser-api.js';
+import { LibraryUpload, createUploadState } from './library-upload.js';
 import { openOptions } from '/shared/open-options.js';
 import { savedContactNames } from './discover-model.js';
 import { discoveryAddress } from './discovery-address.js';
@@ -42,6 +43,7 @@ import {
  *   manageRequest:{id:string, afterRead:number, refreshed:boolean, shown:boolean}|null,
  *   refreshing:boolean, renamingId:string|null, renameValue:string,
  *   splitTabId:number|null, updates:Record<string,{changelog?:string}>, repositoryOpenId:string|null,
+ *   upload:ReturnType<typeof createUploadState>|null,
  *   updateConflictId:string|null, gitImportOpen:boolean, gitImportUrl:string, gitImportName:string,
  *   gitImportRef:string, gitImportBusy:boolean, gitImportOutcomeUnknown:boolean, gitImportLocked:boolean,
  *   gitImportSawLocked:boolean, attrs?:LibraryAttrs, _lastDweb?:boolean, _dead?:boolean,
@@ -49,7 +51,7 @@ import {
  * }, attrs:LibraryAttrs}} LibraryNode
  */
 /**
- * @typedef {{send:Send, dweb?:boolean, vaultLocked?:boolean, refreshState?:()=>Promise<unknown>,
+ * @typedef {{send:Send, dweb?:boolean, upload?:boolean, vaultLocked?:boolean, refreshState?:()=>Promise<unknown>,
  *   onRequireUnlock?:(scope?:'agent'|'share'|'remove'|'contact'|'import', opts?:{refreshed?:boolean})=>void,
  *   onDiscover?:()=>void, onDetails?:(dwappId:string)=>void,
  *   manageId?:string|null, onManageShown?:(id?:string)=>void}} LibraryAttrs
@@ -262,6 +264,7 @@ export const LibrarySection = {
     vnode.state.repositoryFocusId = null;
     vnode.state.armedRestore = null;    // { appId, oid, expiresAt }: never arms another App
     vnode.state.updateConflictId = null;
+    vnode.state.upload = null;
     vnode.state.gitImportOpen = false;
     vnode.state.gitImportUrl = '';
     vnode.state.gitImportName = '';
@@ -322,7 +325,7 @@ export const LibrarySection = {
     vnode.state._listTimer = setInterval(() => {
       const s = vnode.state;
       if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
-          || s.busyId || s.gitImportOpen || s.gitImportBusy) return;
+          || s.busyId || s.upload || s.gitImportOpen || s.gitImportBusy) return;
       LibrarySection.quietRefresh(liveNode(vnode));
     }, 15000);
     // Returning to the tab should feel current at once, not after the next tick.
@@ -1228,9 +1231,19 @@ export const LibrarySection = {
         }, 'I checked. Allow another import'),
       ]) : null,
     ]) : null;
+    const upload = vnode.attrs.upload && ui.upload ? m(LibraryUpload, {
+      state: ui.upload,
+      send: vnode.attrs.send,
+      onCancel: () => { ui.upload = null; focusSoon('.library-more'); },
+      onAdded: (/** @type {string} */ notice) => {
+        ui.upload = null;
+        ui.notice = notice;
+        LibrarySection.refresh(liveNode(vnode));
+      },
+    }) : null;
     const onDiscover = vnode.attrs.onDiscover;
     if (!count) {
-      return m('.library-page', [header, ...banners, gitImport, m('.empty-state.library-empty', [
+      return m('.library-page', [header, ...banners, gitImport, upload, m('.empty-state.library-empty', [
         m('h2', 'Your Library is empty'),
         m('p', 'Apps you add stay here and open offline.'),
         m('div.library-empty-actions', [
@@ -1257,7 +1270,7 @@ export const LibrarySection = {
         }, 'Show all apps'),
       ]);
     return m('.library-page', [
-      header, ...banners, gitImport,
+      header, ...banners, gitImport, upload,
       m('div.sr-only', { role: 'status' }, resultStatus(shown.length, ui.query, ui.favOnly)),
       !shown.length ? noMatch : [
         searching || ui.favOnly ? null : LibrarySection.recent(vnode),
@@ -1291,7 +1304,7 @@ export const LibrarySection = {
     ]);
   },
 
-  /** @param {{ state: LibraryNode["state"] }} vnode */
+  /** @param {LibraryNode} vnode */
   headerMenu(vnode) {
     const ui = vnode.state;
     const open = ui.headerMenuOpen === true;
@@ -1333,6 +1346,15 @@ export const LibrarySection = {
           type: 'button', role: 'menuitem',
           onclick: choose(() => { ui.gitImportOpen = true; ui.error = null; }),
         }, [icon('download', 16), 'Import from Git']),
+        vnode.attrs.upload ? m('button.library-menu-item', {
+          type: 'button', role: 'menuitem', disabled: !!ui.upload,
+          onclick: choose(() => {
+            if (vnode.attrs.vaultLocked) return vnode.attrs.onRequireUnlock?.('import');
+            ui.upload = createUploadState();
+            ui.notice = ui.error = null;
+            focusSoon('.library-upload-pick button');
+          }),
+        }, [icon('plus', 16), 'Add a game']) : null,
         ui.apps?.length ? m('button.library-menu-item', {
           type: 'button', role: 'menuitemcheckbox', 'aria-checked': String(!!ui.favOnly),
           onclick: choose(() => { ui.favOnly = !ui.favOnly; focusSoon('.library-more'); }),
