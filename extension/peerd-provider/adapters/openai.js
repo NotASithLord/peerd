@@ -4,7 +4,7 @@
 import { callOpenAiCompatible, computeBackoffMs } from './openai-compat.js';
 
 export const DEFAULT_MODEL = 'gpt-5.1';
-export const DEFAULT_RUNNER_MODEL = 'gpt-5.1-mini';
+export const DEFAULT_RUNNER_MODEL = 'gpt-5.4-mini';
 
 /**
  * @typedef {import('../types.js').InternalMessage} InternalMessage
@@ -38,11 +38,8 @@ export const callOpenAi = (args) => callOpenAiCompatible({
 export const _computeBackoffMsForTests = computeBackoffMs;
 
 export const OPENAI_POPULAR = Object.freeze([
-  'gpt-5.1',
-  'gpt-5.1-mini',
-  'gpt-5',
-  'gpt-5-mini',
-  'o4-mini',
+  DEFAULT_MODEL,
+  DEFAULT_RUNNER_MODEL,
   'gpt-4.1',
   'gpt-4.1-mini',
   'gpt-4o',
