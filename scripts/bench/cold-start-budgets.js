@@ -295,7 +295,7 @@ export const COLD_GRAPH_RATCHETS = Object.freeze({
     // Saving pending app chat IDs before dispatch and settling timed-out writes add 4,877 packaged bytes. Exact.
     serviceWorker: Object.freeze({
       modules: 408, graphBytes: 2_175_786, entryBytes: 173,
-      inputSha256: '7dd92bca2afcc274b3c57cc1624ea5b06bb48c07dfbe08e87245da994e11e779',
+      inputSha256: 'fd9aaf51e832df58803887dacf8536ab53db2d560d74d7859165861ec8b41240',
     }),
     // One shared read-only authority schema/provenance validator rejects
     // corrupt or partial state before cold human controls become actionable.
@@ -349,7 +349,7 @@ export const PACKAGE_COLD_GRAPH_RATCHETS = Object.freeze({
       // Saving pending app chat IDs before dispatch and settling timed-out writes add 4,877 packaged bytes. Exact.
       serviceWorker: Object.freeze({
         modules: 416, graphBytes: 2_302_999, entryBytes: 207,
-        inputSha256: 'a5690cedba2a4871fece8e15a82ba78d04aac6a84e5a04a69e3d2bf21b62e06d',
+        inputSha256: '16ef6a410d91f6435bc4f6775b3bd81c3634a89c4c8ac417df4dfa60ace98a38',
       }),
       sidepanel: Object.freeze({ modules: 13, graphBytes: 130_500, entryBytes: 419 }),
       home: Object.freeze({ modules: 13, graphBytes: 130_900, entryBytes: 773 }),

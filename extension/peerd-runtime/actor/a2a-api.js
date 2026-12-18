@@ -1,26 +1,6 @@
 // @ts-check
-// a2a-api.js — the PURE translation core for the mesh (agent-to-agent) code
-// surface, the direct twin of page-api.js (PR #119).
-//
-// The bet (owner call 2026-07-04): models write "talk to a peer" code most
-// fluently in the DEEPEST idiom — promise request/response — not in Google A2A's
-// brand-new wire (too young to be in the training corpus). So the dweb actor
-// drives the mesh by WRITING JS against a `mesh` client (mesh.peers/card/call/
-// cast/publishCard/inbox), and THIS pure core maps each call to a gated mesh OP
-// and shapes the reply back. We RHYME with A2A's DATA MODEL (the Agent Card,
-// message shape — see the dweb agent-card module) so future interop with a
-// non-peerd A2A agent is a thin adapter; we REJECT A2A's HTTP+SSE transport (the
-// mesh is the transport, did:key is the address, the fenced inbound-wake is the
-// stream).
-//
-// Pure — values in, values out, no IO. The declarative manifest is its only
-// import. Keeping the translation pure
-// makes the semantics (validation, the call/cast split, the signing boundary)
-// unit-testable without a browser or a live mesh. The imperative shell — the
-// worker bridge, the SW route, the call CORRELATION (send a request-tagged DM,
-// await the matching inbound reply) — lives in separate files.
-
-import { codeClientMethod, codeClientMethods } from './capability-manifest.js';
+// Translate mesh calls and replies. The host checks consent and sends messages.
+import { MESH_OPERATIONS } from './mesh-methods.js';
 
 /** A failed mesh op REJECTS like a thrown call, so `await mesh.call(...)` throws. */
 export class MeshApiError extends Error {
@@ -42,10 +22,7 @@ const nonEmptyString = (v, what) => {
  * @typedef {{ op: string, toArgs: (a: any) => object, shape: (c: any) => any, signs?: boolean }} MeshMethodSpec
  */
 
-// The method table. `signs:true` marks an op that SIGNS AS THE USER + emits onto
-// the mesh (cast/call/publishCard); the SW route holds those behind the
-// first-contact consent gate (the notWired boundary: reads wire freely, writes
-// need a grant). Reads (peers/card/inbox) are side-effect-free.
+// The host requires consent for methods that sign messages.
 /** @type {Record<string, MeshMethodSpec>} */
 const MESH_METHODS = {
   // Who's on the mesh right now — the live roster. Read.
@@ -111,11 +88,7 @@ const MESH_METHODS = {
     toArgs: () => ({}),
     shape: (c) => Array.isArray(c?.messages) ? c.messages : [],
   },
-  // CONVERSE: open a STANDING conversation with a peer like call, but the SW
-  // mints a convId and remembers the thread, so a later peer message continues
-  // it (waking the dweb actor with the prior turns as context) and the actor's
-  // answers go back to the peer under per-conversation consent. Returns the
-  // convId to continue with. Signs.
+  // The host keeps the conversation ID so later replies can wake the actor.
   converse: {
     op: 'converse',
     toArgs: (a) => {
@@ -127,9 +100,7 @@ const MESH_METHODS = {
     shape: (c) => ({ convId: c?.convId ?? null, from: c?.from ?? null, reply: c?.reply ?? null, ...(c?.timedOut ? { timedOut: true } : {}) }),
     signs: true,
   },
-  // SAY — continue a standing conversation opened by converse (or adopted from
-  // an inbound thread): send the next turn on an existing convId and await the
-  // peer's reply. Signs.
+  // Send the next message with the same conversation ID.
   say: {
     op: 'say',
     toArgs: (a) => {
@@ -144,11 +115,11 @@ const MESH_METHODS = {
 };
 
 /** The method names — drives the worker stub + the lore. */
-export const MESH_API_METHODS = Object.freeze(codeClientMethods('mesh'));
+export const MESH_API_METHODS = Object.freeze(Object.keys(MESH_OPERATIONS));
 
 /** Names of the SIGNING methods; the SW gates these. */
 export const MESH_SIGNING_METHODS = Object.freeze(
-  codeClientMethods('mesh').filter((name) => MESH_METHODS[name]?.signs === true),
+  MESH_API_METHODS.filter((name) => MESH_METHODS[name]?.signs === true),
 );
 
 /** Does this method sign as the user (emit onto the mesh)? Pure. @param {string} method */
@@ -162,9 +133,8 @@ export const meshMethodSigns = (method) => MESH_METHODS[method]?.signs === true;
  */
 export const meshCallToOp = (call) => {
   const method = call?.method;
-  const spec = typeof method === 'string' ? MESH_METHODS[method] : undefined;
-  const declared = codeClientMethod('mesh', String(method));
-  if (!spec || !declared || declared.op !== spec.op) {
+  const spec = typeof method === 'string' && Object.hasOwn(MESH_METHODS, method) ? MESH_METHODS[method] : undefined;
+  if (!spec || MESH_OPERATIONS[String(method)] !== spec.op) {
     throw new MeshApiError(`unknown mesh method: ${String(method)}`);
   }
   return { op: spec.op, args: spec.toArgs(call?.args ?? {}), signs: spec.signs === true };
