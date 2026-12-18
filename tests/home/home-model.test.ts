@@ -130,7 +130,7 @@ test('locked Home hides chat title on first vault/state signal before full snaps
     homeSrc.indexOf('const resetAfterDisconnect ='),
   );
   const contentSrc = homeSrc.slice(
-    homeSrc.indexOf('const content = (showDweb, holdNudges) => {'),
+    homeSrc.indexOf('const content = ('),
     homeSrc.indexOf('const HomeApp = {'),
   );
   const dialogSrc = homeSrc.slice(
@@ -198,7 +198,7 @@ test('locked Home hides chat title on first vault/state signal before full snaps
      ${contentSrc}
      ({
        handlePortMessage,
-       renderChat: () => content(false, false),
+       renderChat: () => content(false, false, true),
        getState: () => currentState,
        getVaultSnapshot,
        getRemoveDialog: () => {
@@ -345,7 +345,7 @@ test('B03: home.js renders only PeerNetworkStep on Discover with declined networ
        let discoverHandoff = null;
        let homeUnlockPromptScope = null;
        let landingView = null;
-       let sidePanelOpen = false;
+       let sidePanelOpen = false, chatMounted = false;
        let chatListCollapsed = false;
        let evalLoadState = 'idle';
        let appsFailed = false;
