@@ -712,5 +712,16 @@ describe('controller exact-operation executable routing', () => {
     });
     expect(result.calls).toEqual([]);
   });
+
+  test('a Pod job requires the original command and consent for remote Git', async () => {
+    const operation = 'turn.pod.exec';
+    const spec = specs[operation];
+    const prelude = specs['turn.pod.read-remote'].prelude!;
+    for (const command of [spec.value.command, prelude[0].value.command]) {
+      const result = await executeActor(operation, { ...spec, prelude, value: { ...spec.value, command } });
+      expect(result.operationResult).toMatchObject({ ok: false, outcomeKnown: true });
+      expect(result.calls.map(call => call.method)).toEqual(['resolveId']);
+    }
+  });
 });
 }
