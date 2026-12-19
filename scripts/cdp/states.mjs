@@ -11367,34 +11367,63 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
             const id = send && (${baseHas('engine-tabs/app-tab/app-tab.js', 'operationId')} ? message.operationId : message.message);
             if (id) chat.id ??= id;
             const reply = await original(message, ...args);
-            if (id && id === chat.id) chat.reply = reply;
+            if (chat && message?.type === 'app/actor-chat') {
+              chat.replies.push({ checkOnly: !!message.checkOnly, ackPending: !!message.ackPending, reply });
+              if (id && id === chat.id) chat.reply = reply;
+            }
             if (message?.type === 'app/editor-write') globalThis.__writeReply = reply;
             return reply;
           };
         })()`, true);
         const chat = async (text) => {
-          const before = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length`);
           await evalIn(page, `(() => {
+            const chat = globalThis.__chatSend = { prompt: ${JSON.stringify(text)}, replies: [] };
+            document.getElementById('actor-chat-input').addEventListener('input', () => { chat.typed = true; }, { once: true });
             if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
           })()`);
-          await waitFor(() => evalIn(page, `!document.getElementById('actor-chat-input').disabled`), { budgetMs: 10_000, pollMs: 25 });
-          await evalIn(page, `(() => {
-            const input = document.getElementById('actor-chat-input');
-            input.focus(); input.select();
-          })()`);
-          await page.send('Input.insertText', { text });
-          await evalIn(page, `globalThis.__chatSend = { prompt: document.getElementById('actor-chat-input').value };
-            document.getElementById('actor-chat-send').click()`);
-          const settled = await waitFor(() => evalIn(page, `(() => {
+          // why: a second vault check can disable the input or Send between commands.
+          // Stop typing on the first input event. Check the restored text and click once in the same task.
+          const sent = await waitFor(async () => {
+            const action = await evalIn(page, `(() => {
+              const input = document.getElementById('actor-chat-input');
+              const send = document.getElementById('actor-chat-send');
+              const chat = globalThis.__chatSend;
+              if (input.disabled || send.disabled) return null;
+              if (!chat.typed) {
+                input.focus(); input.select();
+                return document.activeElement === input ? 'type' : null;
+              }
+              if (input.value !== chat.prompt) return null;
+              chat.before = document.querySelectorAll('.actor-chat-message').length;
+              send.click();
+              return true;
+            })()`);
+            if (action !== 'type') return action;
+            await page.send('Input.insertText', { text });
+            return null;
+          }, { budgetMs: 10_000, pollMs: 25 });
+          const settled = sent && await waitFor(() => evalIn(page, `(() => {
             const messages = [...document.querySelectorAll('.actor-chat-message')];
             const last = messages.at(-1);
             const input = document.getElementById('actor-chat-input');
-            if (messages.length < ${before + 2} || last?.dataset.role === 'user' || input.disabled) return null;
+            if (messages.length < globalThis.__chatSend.before + 2 || last?.dataset.role === 'user' || input.disabled
+                || messages.at(-2)?.dataset.role !== 'user' || messages.at(-2).textContent !== globalThis.__chatSend.prompt
+                || !globalThis.__chatSend.reply) return null;
             return { text: last.textContent, role: last.dataset.role, prompt: input.value,
               reply: globalThis.__chatSend.reply };
           })()`), { budgetMs: 60_000, pollMs: 100 });
-          if (!settled) throw new Error('The real App actor chat did not settle');
-          return settled;
+          if (settled) return settled;
+          const state = await evalIn(page, `(() => {
+            const el = name => document.getElementById('actor-chat-' + name);
+            const input = el('input');
+            return {
+              hidden: el('drawer').hidden, status: el('status')?.textContent, composeHidden: el('compose')?.hidden,
+              roles: [...document.querySelectorAll('.actor-chat-message')].map(m => m.dataset.role),
+              input: { value: input.value, disabled: input.disabled, focused: document.activeElement === input },
+              sendDisabled: el('send').disabled, chat: globalThis.__chatSend, writeReply: globalThis.__writeReply,
+            };
+          })()`);
+          throw new Error(`The real App actor chat did not settle (${sent ? 'reply' : 'send'}) ${JSON.stringify(state)}`);
         };
         ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-READY') }));
         const workingChat = await chat('Reply with APP-DRAWER-READY.');
