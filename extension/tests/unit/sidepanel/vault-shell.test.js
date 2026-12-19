@@ -126,6 +126,10 @@ describe('vault shell static paint gate', () => {
       expect(root.querySelector('[role="alert"]') !== null).toBe(true);
       expect(root.textContent).toContain('Application unavailable.');
       expect(root.textContent).toContain('Retry');
+      const mark = root.querySelector('.boot-shell__wordmark');
+      expect(mark?.getAttribute('aria-hidden')).toBe('true');
+      expect(mark?.querySelectorAll('svg path').length).toBe(5);
+      expect(mark?.textContent).toBe('');
     }, '');
   });
 

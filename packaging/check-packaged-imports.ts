@@ -112,6 +112,25 @@ const missingLazyAssets = (root: string, browser: 'chrome' | 'firefox'): string[
   packagedLazyAssetEntries(browser).filter((entry) => !existsSync(join(root, entry)));
 
 /**
+ * Shipped packages must never contain test fixtures or bundled .peerd app envelopes.
+ */
+const forbiddenPackagedFiles = (root: string): string[] => {
+  const hits: string[] = [];
+  for (const file of walk(root)) {
+    const rel = relative(root, file).replace(/\\/g, '/');
+    if (
+      rel.toLowerCase().endsWith('.peerd')
+      || rel === 'tests/fixtures'
+      || rel.startsWith('tests/fixtures/')
+      || rel.includes('/tests/fixtures/')
+    ) {
+      hits.push(rel);
+    }
+  }
+  return hits;
+};
+
+/**
  * Manifest-declared asset paths that must ship in the pruned tree: icons,
  * action.default_icon, and web_accessible_resources. A channel patch pointing any
  * of these at a pruned/missing file ships a broken icon or a 404'd resource that
@@ -185,6 +204,8 @@ for (const channel of ['preview', 'store'] as const) {
     for (const a of assetMiss) { failed = true; console.error(`✗ [${channel}/${browser}] manifest asset missing — ${a}`); }
     const lazyAssetMiss = missingLazyAssets(root, browser);
     for (const a of lazyAssetMiss) { failed = true; console.error(`✗ [${channel}/${browser}] lazy asset missing: ${a}`); }
+    const forbidden = forbiddenPackagedFiles(root);
+    for (const f of forbidden) { failed = true; console.error(`✗ [${channel}/${browser}] forbidden packaged file (.peerd or tests/fixtures): ${f}`); }
     const runtimeMiss = await uninventoriedRuntimeModuleEdges(
       root, runtimeEntries, packagedUnavailableRuntimeModuleEdges(channel, browser),
     );
@@ -194,7 +215,7 @@ for (const channel of ['preview', 'store'] as const) {
         `✗ [${channel}/${browser}] unseeded ${edge.kind}: ${edge.target} (from ${edge.from})`,
       );
     }
-    console.log(`[${channel}/${browser}] ${entries.length} entry points · ${chMiss} unresolved import(s) · ${runtimeMiss.length} unseeded runtime root(s) · ${assetMiss.length} missing manifest asset(s) · ${lazyAssetMiss.length} missing lazy asset(s)`);
+    console.log(`[${channel}/${browser}] ${entries.length} entry points · ${chMiss} unresolved import(s) · ${runtimeMiss.length} unseeded runtime root(s) · ${assetMiss.length} missing manifest asset(s) · ${lazyAssetMiss.length} missing lazy asset(s) · ${forbidden.length} forbidden file(s)`);
   }
 }
 

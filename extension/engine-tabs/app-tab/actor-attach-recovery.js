@@ -34,9 +34,9 @@ export const makeAppActorAttachRecovery = ({ request }) => {
           ok: false,
           error: outcomeKnown
             ? operation === 'app/tab-ready'
-              ? 'The App isolation check did not respond.'
-              : 'The actor retry did not respond.'
-            : 'Peerd could not confirm whether the App actor attached.',
+              ? 'This app could not connect to Peerd. Try again.'
+              : 'Could not reconnect this app. Try again.'
+            : 'Peerd could not confirm whether this app connected.',
           // A transport-unknown exact handshake is retryable because the
           // background operation is owner-scoped and idempotently reconciled.
           actorRequired: true,

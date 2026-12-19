@@ -1,14 +1,36 @@
 /* home.css: the full-tab SPA shell (DESIGN-12). A left rail switches between
    the agent Chat and the Library / Discover / Network sections; the content
-   area swaps per selection. Monochrome per the brand rule; color rides only
-   on the wordmark and peerd orbs (including live Actor Space nodes). Base
-   component styling (cards, inputs, the chat surface) comes from styles.css;
+   area swaps per selection. Neutral surfaces with one accent color, per the
+   brand rule. The base control rules come from shared/coop.css (home.html
+   sets data-ui="coop"); the cards and the chat surface come from styles.css;
    the locked-vault gate comes from options.css. */
 
 .home-shell {
   display: flex;
   height: 100vh;
   overflow: hidden;
+}
+
+.home-shell--browser > .home-content { width: 100%; }
+
+:root[data-shell="browser"] .home-shell--browser > :is(.home-content--library, .home-content--discover, .home-content--contacts, .home-content--network) {
+  padding: 28px var(--content-padding) 55px;
+}
+:root[data-shell="browser"] .home-shell--browser > .home-content--start { padding: 0; }
+/* why: the network choice page sets its own 5% padding, as in the design. */
+:root[data-shell="browser"] .home-shell--browser > .home-content--discover:has(.first-visit) { padding: 0; }
+/* why: after a view change in browser-shell mode, focus goes to the page
+   heading so a screen reader starts there. A heading is not a control, so it gets no ring. */
+:root[data-shell="browser"] .home-content :is(h1, h2)[tabindex="-1"]:focus-visible { outline: none; }
+@media (max-width: 1060px) {
+  :root[data-shell="browser"] .home-shell--browser > :is(.home-content--library, .home-content--discover, .home-content--contacts, .home-content--network) {
+    padding: 25px 24px 48px;
+  }
+}
+@media (max-width: 700px) {
+  :root[data-shell="browser"] .home-shell--browser > :is(.home-content--library, .home-content--discover, .home-content--contacts, .home-content--network) {
+    padding: 20px 17px 36px;
+  }
 }
 
 /* ---- left rail ---------------------------------------------------------- */
@@ -21,23 +43,33 @@
   border-right: 1px solid var(--border);
   background: var(--bg-elev);
 }
-.home-rail-mark { padding: 4px 8px 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-/* The home variant of the preview badge sits flush-left under the wordmark (the
-   shared .channel-badge centers itself + adds a left margin for the inline
-   side-panel layout — undo both here so it aligns with the wordmark). */
-.channel-badge--in { margin-left: 0; align-self: flex-start; }
+.home-rail-mark { padding: 4px 8px 8px; display: flex; }
+/* The wordmark drawing (shared/peerd-logo.js). It takes the text color. */
+.home-wordmark { display: block; flex: none; width: auto; height: 22px; color: var(--text); }
+.home-wordmark--start { height: 30px; }
+.home-wordmark--gate { height: 30px; margin: 0 auto; }
+/* A loading line of a view or a gate. */
+.home-status { margin: 0; color: var(--secondary); font-size: 14px; }
+/* why: the shared control rules give each button one height, one line and a
+   centered label. These rail controls hold two lines or have a size of their
+   own. */
+:is(.home-nav-item, .home-popout, .chat-list-new, .chat-list-item-main, .chat-item-del, .chat-list-toggle,
+  .notif-item, .notif-banner-x, .actor-space-node, .actor-space-open-chat, .actor-space-refresh,
+  .actor-space-inspector-close, .eval-btn, .eval-disclosure, .first-tab-hint-ok) {
+  height: auto;
+  white-space: normal;
+}
+:is(.chat-list-new, .chat-list-item-main, .actor-space-node) { justify-content: flex-start; }
+.notif-item { display: block; }
 
 .home-nav { display: flex; flex-direction: column; gap: 16px; margin-top: 12px; }
 .home-nav-group,
 .home-nav-group-items { display: flex; flex-direction: column; gap: 2px; }
 .home-nav-group-label {
   padding: 0 12px 4px;
-  color: var(--fg-muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: .11em;
-  text-transform: uppercase;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 600;
 }
 .home-nav-item {
   min-height: 44px;
@@ -136,14 +168,7 @@
 
 /* --- Actors: the instance-wide, full-screen runtime map ------------------ *
  * The compact chat fabric answers "what is this chat delegating?"; this room
- * view answers "what is peerd running anywhere?". Cards remain grayscale.
- * Live contexts carry the sanctioned five-color peerd orb, so the playful
- * color moment is still the brand mark rather than a second status language. */
-.home-content--actors {
-  background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
-  background-size: 24px 24px;
-  background-position: -4px -4px;
-}
+ * view answers "what is peerd running anywhere?". Cards are neutral. */
 .actor-space {
   width: 100%;
   max-width: 1500px;
@@ -160,7 +185,6 @@
   padding: 10px 2px 4px;
 }
 .actor-space-hero-copy { max-width: 690px; }
-.actor-space-eyebrow,
 .actor-space-room-kicker,
 .actor-space-inspector-kicker {
   display: block;
@@ -173,7 +197,7 @@
 }
 .actor-space-hero h1 {
   margin: 4px 0 2px;
-  font-family: var(--wm);
+  font-family: var(--font-title);
   font-size: clamp(32px, 4vw, 54px);
   line-height: 1;
   letter-spacing: -.05em;
@@ -183,36 +207,7 @@
   color: var(--fg-muted);
   font-size: 15px;
 }
-.actor-space-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  min-width: min(390px, 100%);
-  border: 1px solid var(--border);
-  border-radius: var(--r3);
-  background: var(--bg-elev);
-  box-shadow: var(--sh-menu);
-}
-.actor-space-stat {
-  min-width: 0;
-  padding: 13px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  border-left: 1px solid var(--border);
-}
-.actor-space-stat:first-child { border-left: 0; }
-.actor-space-stat strong {
-  font-family: var(--mono);
-  font-size: 22px;
-  line-height: 1.1;
-}
-.actor-space-stat span {
-  overflow: hidden;
-  color: var(--fg-muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.actor-space-summary { margin: 0; color: var(--secondary); font-size: 14px; }
 .actor-space-trust-line {
   min-height: 40px;
   display: flex;
@@ -246,11 +241,9 @@
   background: var(--bg-elev);
   color: var(--danger-ink);
 }
-.actor-space-loading,
-.actor-space-empty {
+.actor-space-loading {
   min-height: min(54vh, 560px);
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
@@ -258,12 +251,13 @@
   border: 1px solid var(--border);
   border-radius: var(--r4);
   background: var(--bg-elev);
+  color: var(--fg-muted);
   text-align: center;
 }
-.actor-space-loading { flex-direction: row; color: var(--fg-muted); }
-.actor-space-empty-orb { --size: 54px; animation-play-state: paused; opacity: .7; }
-.actor-space-empty h2 { margin: 8px 0 0; font-size: 20px; }
-.actor-space-empty p { max-width: 480px; margin: 0; color: var(--fg-muted); }
+/* why: the chat's own .empty-state rules (sidepanel/styles.css) load on this
+   page too. This restores the shared look (shared/coop.css) for this view. */
+.actor-space-empty.empty-state { width: auto; display: flex; padding: 12vh 10px; }
+.actor-space-empty.empty-state > p { margin: 0; color: var(--secondary); }
 .actor-space-rooms {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr));
@@ -529,7 +523,6 @@
 
 @media (max-width: 900px) {
   .actor-space-hero { align-items: stretch; flex-direction: column; gap: 16px; }
-  .actor-space-summary { width: 100%; }
   .actor-space-tree { grid-template-columns: 1fr; gap: 20px; }
   .actor-space-root-wrap::after {
     top: 100%; left: 32px; width: 0; height: 20px;
@@ -614,13 +607,6 @@
   }
   .home-content { min-height: 0; }
   .home-content--actors { padding: 18px 14px; }
-  .actor-space-summary { min-width: 0; }
-  .actor-space-stat { padding: 11px 8px; }
-  .actor-space-stat span {
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
-  }
   .actor-space-room-head { align-items: flex-start; flex-direction: column; }
   .actor-space-room-identity { width: 100%; }
   .actor-space-room-actions { width: 100%; margin-left: 0; justify-content: space-between; }
@@ -628,8 +614,7 @@
   .actor-space-tree { padding: 18px 14px; }
   .actor-space-trust-line { align-items: flex-start; flex-wrap: wrap; }
   .actor-space-refresh { margin-left: auto; }
-  .actor-space-loading,
-  .actor-space-empty { min-height: 360px; padding: 30px 18px; }
+  .actor-space-loading { min-height: 360px; padding: 30px 18px; }
   .actor-space-inspector { margin: 0 12px 12px; }
   .actor-space-inspector-facts > div { grid-template-columns: 58px minmax(0, 1fr); }
 }
@@ -653,8 +638,13 @@
 .contact-avatar {
   width: 30px; height: 30px; border-radius: 50%; flex: none;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 600; color: #0a0a0a;
+  font-size: 13px; font-weight: 600; background: var(--secondary); color: var(--bg);
 }
+/* Peer dots take the secondary text color. This computer takes the accent. */
+.pn-dot { fill: var(--secondary); }
+.pn-intro-edge { stroke: var(--secondary); }
+.pn-self, .pn-self-ring { stroke: var(--accent); }
+.peerd-net-swatch { background: var(--secondary); }
 .contact-name-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .contact-fav { color: var(--fg-muted); font-size: 11px; }
 .contact-status {
@@ -689,8 +679,8 @@
 .contact-app { color: var(--fg-muted); }
 .contact-counts { font-size: 11px; }
 .contact-detail-actions { display: flex; gap: 6px; }
-/* Blocked makers: the makers blocked in Discover, each with Unblock. Neutral
-   avatars: a blocked maker gets no brand tone. */
+/* Blocked makers: the makers blocked in Discover, each with Unblock. The
+   avatars are neutral, as everywhere. */
 .contacts-blocked { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 24px; }
 .contacts-blocked h2 { margin: 0; font-size: 13px; line-height: 1.45; font-weight: 600; color: var(--text); }
 .contacts-blocked p { margin: 0; }
@@ -734,8 +724,7 @@
    (sidepanel/styles.css). why wider here: in the 420px column, the security
    key label broke onto two lines at 300px. */
 .auth-actions:not(.auth-actions--row) { width: min(100%, 360px); }
-/* The boot shell ("Starting secure vault…", "Opening peerd…") shows before
-   and after the gate. why at the gate's height: in the center of the tab,
+/* The boot shell ("Starting Peerd…") shows before and after the gate. why at the gate's height: in the center of the tab,
    the wordmark jumped down and back up. 74px is the lock chip (42px) and its
    margins (8px + 24px) above the gate's wordmark. */
 #app > .boot-shell { align-content: start; padding-top: calc(var(--gate-top) + 74px); }
@@ -869,7 +858,7 @@
 .chat-item-del:hover { color: var(--danger); background: var(--bg-elev); }
 .chat-item-del:hover::before { content: '🗑'; }
 
-/* "Reverse-type" deletion — mirrors the wordmark's self-delete (wmUnType): the
+/* "Reverse-type" deletion: the
    title BACKSPACES away right→left in stepped, terminal fashion (NOT a fade),
    then the emptied row collapses its height. The meta + trash blink out at once
    (visibility, not opacity) so nothing lingers mid-backspace. Quick on purpose. */

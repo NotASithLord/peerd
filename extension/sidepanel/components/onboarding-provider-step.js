@@ -265,15 +265,15 @@ export const ProviderStep = {
     };
 
     return [
-      m('h3.onb-provider-heading', 'Choose a provider'),
+      m('h2.onb-provider-heading', 'Choose a provider'),
       m('p.muted.onb-provider-sub',
         'Your key is encrypted in the vault you just created and is sent ' +
-        'only to the provider you choose. There is no peerd account.'),
+        'only to the provider you choose. There is no Peerd account.'),
       rows === null
         ? ui.statusError
           ? m('.onb-provider-status-error', { role: 'alert' }, [
               m('p', 'Peerd could not load provider choices. No key or setting was changed.'),
-              m('button', {
+              m('button.secondary', {
                 type: 'button',
                 onclick: () => ProviderStep.loadStatus(vnode),
               }, 'Retry loading providers'),
@@ -308,11 +308,11 @@ export const ProviderStep = {
         }),
       ]) : null,
       (selectedRow?.keyless && selectedRow.liveModels) ? m('p.muted.onb-provider-note',
-        'No key to store - Ollama runs on your own machine. Default ' +
+        'No key to store. Ollama runs on your own machine. Default ' +
         'http://localhost:11434, changeable in Settings.') : null,
       ui.msg ? m(`p.key-msg${ui.msg.ok ? '.ok' : '.err'}`, { role: 'status' }, ui.msg.text) : null,
       m('.onboarding-actions', [
-        m('button', {
+        m('button.primary', {
           // Disabled until a row is actually selectable - an enabled button
           // that silently no-ops during the status round-trip is a lie.
           type: 'button', disabled: ui.busy || !selectedRow
@@ -321,7 +321,7 @@ export const ProviderStep = {
         }, ui.busy ? '…' : ui.uncertain === 'save' ? 'Finish the same save'
           : ui.uncertain === 'test' ? 'Verify again'
             : ui.uncertain === 'switch' ? 'Finish selection' : 'Save and continue'),
-        m('button.linklike.onboarding-skip', {
+        m('button.secondary.onboarding-skip', {
           type: 'button', disabled: ui.busy,
           // The skip contract: no writes - the user lands on the honest
           // empty state and can connect a provider from Settings later.

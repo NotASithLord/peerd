@@ -26,20 +26,20 @@ export const isRawProtocolClose = (reason) => ['raw-frame-type', 'raw-frame-size
  * @param {{ send: (msg: any, options?: import('./outgoing.js').SendOptions) => void | Promise<void>, close?: () => void, maxFrameBytes?: () => number, getSessionBinding?: () => Readonly<import('./channel-binding.js').SessionBinding> }} io
  */
 export const createBufferedChannel = ({ send, close, getSessionBinding, maxFrameBytes } = /** @type {{ send: (msg: any) => void }} */ ({})) => {
-  /** @type {((msg: any) => void) | null} */
+  /** @type {((msg: any, wireBytes?: number) => void) | null} */
   let handler = null;
   let closed = false;
   let transportReleased = false;
   /** @type {string | undefined} */
   let closeReason;
-  /** @type {any[]} */
+  /** @type {Array<{ msg: any, wireBytes?: number }>} */
   const backlog = [];
   /** @type {Set<(reason?: string) => void>} */
   const closeCbs = new Set();
 
-  /** @param {any} msg */
-  const invoke = (msg) => {
-    try { Promise.resolve(handler?.(msg)).catch(() => chan.close()); }
+  /** @param {any} msg @param {number} [wireBytes] */
+  const invoke = (msg, wireBytes) => {
+    try { Promise.resolve(handler?.(msg, wireBytes)).catch(() => chan.close()); }
     catch { chan.close(); }
   };
 
@@ -53,20 +53,23 @@ export const createBufferedChannel = ({ send, close, getSessionBinding, maxFrame
       await send(msg, options);
     },
     // Called by the transport when a message arrives.
-    /** @param {any} msg */
-    deliver(msg) {
+    /** @param {any} msg @param {number} [wireBytes] */
+    deliver(msg, wireBytes) {
       if (closed) return;
-      if (handler) invoke(msg);
-      else if (backlog.length < 16) backlog.push(msg);
+      if (handler) invoke(msg, wireBytes);
+      else if (backlog.length < 16) backlog.push({ msg, wireBytes });
       // why: a stalled handshake/consumer cannot retain an unbounded stream.
       else chan.close();
     },
     // Install (or clear, with null) the handler. Flushes the backlog.
-    /** @param {((msg: any) => void) | null} fn */
+    /** @param {((msg: any, wireBytes?: number) => void) | null} fn */
     setHandler(fn) {
       if (closed) return;
       handler = fn;
-      if (fn) while (backlog.length && handler) invoke(backlog.shift());
+      if (fn) while (backlog.length && handler) {
+        const next = backlog.shift();
+        if (next) invoke(next.msg, next.wireBytes);
+      }
     },
     isClosed: () => closed,
     // Fires once, immediately if already closed. Returns unsubscribe.

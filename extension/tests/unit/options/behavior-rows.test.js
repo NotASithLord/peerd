@@ -69,15 +69,22 @@ describe('options.behavior — settings rows', () => {
     } finally { unmount(); }
   });
 
-  it('states where you stand without reading prose: a pill and a switch per toggle row', async () => {
+  it('states where you stand without reading prose: a switch with accessible state per toggle row and no repeated ON/OFF pill', async () => {
     const { root, unmount } = mount();
     try {
       const pills = [...root.querySelectorAll('.set-pill')].map((e) => e.textContent);
-      expect(pills.includes('ON')).toBe(true);
-      expect(pills.includes('OFF')).toBe(true);
+      expect(pills.includes('ON')).toBe(false);
+      expect(pills.includes('OFF')).toBe(false);
       const sw = /** @type {HTMLElement} */ (root.querySelector('.set-toggle'));
       expect(sw.getAttribute('role')).toBe('switch');
       expect(sw.getAttribute('aria-checked')).toBe('false');   // confirmActions: false
+      // Every switch is the shared control, and its name starts with the row text.
+      const switches = [...root.querySelectorAll('button[role="switch"]')];
+      expect(switches.length).toBeGreaterThan(1);
+      expect(switches.every((el) => el.matches('button.pd-switch') && el.childElementCount === 0)).toBe(true);
+      const label = sw.closest('.set-row')?.querySelector('.set-row-label')?.textContent ?? '';
+      expect(label.length).toBeGreaterThan(0);
+      expect(sw.getAttribute('aria-label')).toBe(`${label} - off`);
     } finally { unmount(); }
   });
 
@@ -115,13 +122,13 @@ describe('options.behavior — settings rows', () => {
     } finally { unmount(); }
   });
 
-  it('"Keep peerd as the first tab" sits under the toolbar button and turns on with one switch', async () => {
+  it('"Keep Peerd as the first tab" sits under the toolbar button and turns on with one switch', async () => {
     const { root, sent, unmount } = mount();
     try {
       const labels = [...root.querySelectorAll('.set-row-label')].map((e) => e.textContent);
-      expect(labels.indexOf('Keep peerd as the first tab')).toBe(labels.indexOf('Toolbar button') + 1);
-      const sw = /** @type {HTMLButtonElement} */ (root.querySelector('button[aria-label="Keep peerd as the first tab - off"]'));
-      expect(root.textContent).toContain('peerd adds no tab to your windows.');
+      expect(labels.indexOf('Keep Peerd as the first tab')).toBe(labels.indexOf('Toolbar button') + 1);
+      const sw = /** @type {HTMLButtonElement} */ (root.querySelector('button[aria-label="Keep Peerd as the first tab - off"]'));
+      expect(root.textContent).toContain('Peerd adds no tab to your windows.');
       sw.click();
       await settle();
       expect(sent[0]).toEqual({ type: 'settings/update', patch: { firstTabEnabled: true } });

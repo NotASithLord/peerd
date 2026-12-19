@@ -134,6 +134,13 @@ export const defaults = {
 
   frontDoorView: { store: 'panel', preview: 'panel' },
 
+  // Standalone browser-shell mode for hosts that embed Peerd pages inside their
+  // own navigation chrome. false in standard extension packages; enabled by
+  // host-packaged builds when needed. It gates behavior only (tab groups, tab
+  // titles, the Home URL). The look is the same in every package. NOT a user
+  // setting: no stored value reads it.
+  browserShell: { store: false, preview: false },
+
   // "Keep peerd as the first tab" (background/kernel-first-tab.js): one pinned
   // Home tab at the start of each window, so peerd is one click away. OFF on
   // BOTH channels: it adds a tab to every new window, so it is the user's

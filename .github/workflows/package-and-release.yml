@@ -239,16 +239,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # why setup-chrome: it installs the system libraries for headless Chrome.
       - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
-        id: chrome
-        with:
-          chrome-version: stable
+      - name: Provision Chrome for Testing
+        id: cft
+        run: |
+          chrome_path=$(set -o pipefail; bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)
+          [[ -f "$chrome_path" && -x "$chrome_path" ]] || exit 1
+          echo "chrome-path=$chrome_path" >> "$GITHUB_OUTPUT"
       - name: Run in-browser suite over CDP and generate its passing-count badge
         # why bun, not node: the CDP harness imports only node:* builtins and
         # uses global WebSocket/fetch — all provided by bun — so the whole
         # toolchain stays Bun (no Node install). Verified 586/0 under bun.
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
         run: bun run gen:badge:inbrowser
       - name: In-browser Chrome badge in sync
         run: |
@@ -342,32 +346,36 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # why setup-chrome: it installs the system libraries for headless Chrome.
       - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
-        id: chrome
-        with:
-          chrome-version: stable
       - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Provision Chrome for Testing
+        id: cft
+        run: |
+          chrome_path=$(set -o pipefail; bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)
+          [[ -f "$chrome_path" && -x "$chrome_path" ]] || exit 1
+          echo "chrome-path=$chrome_path" >> "$GITHUB_OUTPUT"
       - name: Run the two-peer harness over CDP
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
         # A release gate must expose every flake. A retry that later passes is
         # still a broken lifecycle and cannot be promoted as green evidence.
         run: bun run test:twopeer
       - name: Run the two-peer a2a ask/reply round-trip over CDP
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
         # Same live mesh, plus the production a2a ask/reply correlation between the
         # two peers (envelope + did-bound resolve over real WebRTC).
         run: bun run test:twopeer:a2a
       - name: Run the two-peer STANDING conversation over CDP
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
         # converse opens a thread, say continues it, the convId survives real
         # WebRTC end to end. Any failed attempt fails the gate.
         run: bun run test:twopeer:conv
       - name: Install a signed peer App through actual Home
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
         # Real Preview custody/storage and native WebRTC. Only rendezvous is local.
         run: bun scripts/cdp/manual-address-twopeer.mjs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -378,7 +386,7 @@ jobs:
           if-no-files-found: warn
       - name: Cancel a real peer install before commit and retry
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_INSTALL_CANCELLATION: '1'
         run: bun scripts/cdp/manual-address-twopeer.mjs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -389,7 +397,7 @@ jobs:
           if-no-files-found: warn
       - name: Cancel a real WASM install before commit and retry
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_INSTALL_CANCELLATION: '1'
           P2P_WASM_EXECUTION: '1'
         run: bun scripts/cdp/manual-address-twopeer.mjs
@@ -399,9 +407,9 @@ jobs:
           name: wasm-install-cancellation-twopeer
           path: artifacts/wasm-install-cancellation-twopeer/
           if-no-files-found: warn
-      - name: Cancel and retry a WASM app selected by Surprise me
+      - name: Cancel and retry a WASM app selected directly from catalog
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_INSTALL_CANCELLATION: '1'
           P2P_WASM_EXECUTION: '1'
           P2P_RANDOM_DISCOVERY: '1'
@@ -414,7 +422,7 @@ jobs:
           if-no-files-found: warn
       - name: Discover, install and execute a peer WASM binary
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_WASM_EXECUTION: '1'
           P2P_ACTIVATION_RACE: '1'
         run: bun scripts/cdp/manual-address-twopeer.mjs
@@ -424,9 +432,9 @@ jobs:
           name: discovered-wasm-twopeer
           path: artifacts/discovered-wasm-twopeer/
           if-no-files-found: warn
-      - name: Fresh catalog Surprise me installs and runs a peer WASM app
+      - name: Direct catalog selection installs and runs a peer WASM app
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_WASM_EXECUTION: '1'
           P2P_RANDOM_DISCOVERY: '1'
           P2P_ACTIVATION_RACE: '1'
@@ -437,9 +445,9 @@ jobs:
           name: random-wasm-twopeer
           path: artifacts/random-wasm-twopeer/
           if-no-files-found: warn
-      - name: Fresh catalog Surprise me installs and runs a peer JavaScript app
+      - name: Direct catalog selection installs and runs a peer JavaScript app
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
           P2P_RANDOM_DISCOVERY: '1'
           P2P_ACTIVATION_RACE: '1'
         run: bun scripts/cdp/manual-address-twopeer.mjs
@@ -448,6 +456,36 @@ jobs:
         with:
           name: random-js-twopeer
           path: artifacts/random-js-twopeer/
+          if-no-files-found: warn
+      - name: Two-peer version sharing and origin checks (T07 / J17)
+        env:
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
+        run: bun scripts/cdp/twopeer-journeys.mjs --scenario=t07
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: twopeer-journeys-t07
+          path: artifacts/twopeer-journeys-t07/
+          if-no-files-found: warn
+      - name: Two-peer sharing count, withdrawal and lock during work (T08 / J18, J19)
+        env:
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
+        run: bun scripts/cdp/twopeer-journeys.mjs --scenario=t08
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: twopeer-journeys-t08
+          path: artifacts/twopeer-journeys-t08/
+          if-no-files-found: warn
+      - name: Two-peer baseline fixture installs and interrupted retry (T09 / J12, J14)
+        env:
+          CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
+        run: bun scripts/cdp/twopeer-journeys.mjs --scenario=t09 --mode=baseline-ci
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: twopeer-journeys-t09-baseline-ci
+          path: artifacts/twopeer-journeys-t09-baseline-ci/
           if-no-files-found: warn
 
   # Additive job — the multi-PROCESS dweb node test (PHASE1-TESTING §A.2),
@@ -595,9 +633,10 @@ jobs:
     # PINNED, not ubuntu-latest: `latest` migrates between images, and a
     # freetype/fontconfig bump would re-rasterize every glyph in every baseline.
     runs-on: ubuntu-24.04
-    # Both themes and the merge-base comparison now cover the combined area suites.
-    # This bounds total work; individual state deadlines and performance gates stay unchanged.
-    timeout-minutes: 30
+    # Both themes and the merge-base comparison now cover the combined area suites
+    # plus browser-shell and locked-vault states. This bounds total work; individual
+    # state deadlines and performance gates stay unchanged.
+    timeout-minutes: 45
     permissions:
       contents: write        # push before/after montages to the visual-diffs branch
       pull-requests: write   # inline-image diff comment; same-repo PRs only

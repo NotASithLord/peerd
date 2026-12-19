@@ -1,12 +1,11 @@
 // @ts-check
-// Bounded page-to-kernel RPC. Extension pages must never remain busy forever
-// because an MV3 worker, event page, or demand host disappeared mid-request.
-// A page never replays an ambiguous effect; route-classified reads stay safe.
+// Bounded page-to-kernel RPC: pages never hang if a host restarts,
+// never replay ambiguous effects, and keep classified reads safe.
 
 const READ_SEGMENT = /(?:^|\/)(?:get|list|read|status|info|heard|updates|overview|count|history|diff|options|total)$/;
 const READ_TYPES = new Set([
-  'app/get-meta', 'bootstrap/ready', 'commands/list', 'composer/files', 'composer/tabs',
-  'dweb/app-local-changes', 'dweb/blocked-peers', 'export/artifact',
+  'app/get-meta', 'apps/art', 'bootstrap/ready', 'commands/list', 'composer/files', 'composer/tabs',
+  'dweb/app-local-changes', 'dweb/base/check-sharing', 'dweb/blocked-peers', 'export/artifact',
   'import/inspect', 'local-model/catalog', 'local-model/probe', 'memory/export',
   'memory/suggestions', 'openrouter/models', 'pod/get-meta', 'session/contextSnapshots',
   'session/debugBundle', 'session/get', 'state/get', 'surfaces/get',

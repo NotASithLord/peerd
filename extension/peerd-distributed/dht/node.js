@@ -39,10 +39,11 @@ const isDhtKeyHex = (h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h);
  *   store: ReturnType<typeof import('./store.js').createDhtStore>,
  *   providers?: ReturnType<typeof import('./provider-store.js').createProviderStore> | null,
  *   rpc: (contact: any, msg: any, opts?: {signal?: AbortSignal,traversal?:any}) => Promise<any>,
+ *   beforeGetProviders?: ((key: string) => Promise<void> | void) | null,
  *   k?: number, alpha?: number, now?: () => number, retainContact?: (did:string)=>boolean,
  * }} opts
  */
-export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, k = 8, alpha = 3, now = Date.now, retainContact = () => true }) => {
+export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, beforeGetProviders = null, k = 8, alpha = 3, now = Date.now, retainContact = () => true }) => {
   /** @typedef {{ did: string, id: Uint8Array, hints?: any, brokers?: string[] }} Contact */
   const rt = createRoutingTable({ selfId, k, now });
 
@@ -91,12 +92,25 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
       case 'STORE':
         return { t: 'STORED', ...(await store.put(msg.item)) };
       case 'ADD_PROVIDER':
-        return { t: 'PROVIDED', ...(providers ? await providers.add(msg.entry) : { ok: false, reason: 'no-provider-store' }) };
-      case 'GET_PROVIDERS':
+        // why: never accept a remote peer replaying our own claim back to us;
+        // self-claims are recorded only locally while this peer is sharing.
+        if (msg.entry?.provider === identity.did) return { t: 'PROVIDED', ok: false, reason: 'self-provider' };
+        return { t: 'PROVIDED', ...(providers ? await providers.add(msg.entry, { relayed: from !== msg.entry?.provider }) : { ok: false, reason: 'no-provider-store' }) };
+      case 'GET_PROVIDERS': {
         // Like FIND_VALUE: hand back whatever providers we hold for the key AND
         // the closer contacts, so the caller's iterative walk converges.
         if (!isDhtKeyHex(msg.key)) return { t: 'ERR', reason: 'bad-key' };
-        return { t: 'PROVIDERS', providers: providers ? providers.list(msg.key) : [], nodes: rt.closest(fromHex(msg.key), k).map(wire) };
+        if (beforeGetProviders) await beforeGetProviders(msg.key);
+        // why: read live claims once so providers and claims share one clock
+        // snapshot and every re-served claim reports its true remaining age.
+        const claims = providers ? providers.entries(msg.key) : null;
+        return {
+          t: 'PROVIDERS',
+          providers: claims ? claims.map((c) => c.entry.provider) : [],
+          ...(claims ? { claims } : {}),
+          nodes: rt.closest(fromHex(msg.key), k).map(wire),
+        };
+      }
       default:
         return { t: 'ERR', reason: 'unknown-rpc' };
     }
@@ -147,8 +161,8 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
     return { value, closest: shortlist() };
   };
 
-  /** @param {string} key @param {{signal?: AbortSignal,onQueryFailure?:()=>void,traversal?:any}} [opts] */
-  const findProviderContacts = async (key, { signal, onQueryFailure, traversal } = {}) => {
+  /** @param {string} key @param {{signal?: AbortSignal,onAnswered?:()=>void,onQueryFailure?:()=>void,onUnresolvedReferral?:()=>void,traversal?:any}} [opts] */
+  const findProviderContacts = async (key, { signal, onAnswered, onQueryFailure, onUnresolvedReferral, traversal } = {}) => {
       const keyBytes = fromHex(key);
       /** @type {Map<string, Contact>} */
       const found = new Map();
@@ -160,20 +174,39 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
       for (const c of rt.closest(keyBytes, k)) known.set(c.did, c);
       /** @type {Set<string>} */
       const queried = new Set();
+      let queryFailed = false;
+      let answered = 0;
       const shortlist = () => byDistanceTo(keyBytes, [...known.values()]).slice(0, k);
       while (!signal?.aborted) {
         const batch = shortlist().filter((c) => !queried.has(c.did)).slice(0, alpha);
         if (!batch.length || queried.size >= 64) break;
         await Promise.all(batch.map(async (c) => {
           queried.add(c.did);
+          const startedAt = now();
           let resp;
           try { resp = await rpc(c, { t: 'GET_PROVIDERS', key }, { signal, traversal }); }
-          catch { onQueryFailure?.(); if (!signal?.aborted) rt.remove(c.did); return; }
+          catch { queryFailed = true; onQueryFailure?.(); if (!signal?.aborted) rt.remove(c.did); return; }
           if (signal?.aborted) return;
           // why: an error or malformed reply is not a successful empty lookup.
           // Keep partial usable referrals, but don't label absence as evidence.
-          if (resp?.t !== 'PROVIDERS' || !Array.isArray(resp.providers) || !Array.isArray(resp.nodes)) onQueryFailure?.();
+          const validReply = resp?.t === 'PROVIDERS' && Array.isArray(resp.providers) && Array.isArray(resp.nodes);
+          if (!validReply) { queryFailed = true; onQueryFailure?.(); }
+          else { answered += 1; onAnswered?.(); }
           if (retainContact(c.did)) await learn(c.did, c.hints);
+          if (providers && Array.isArray(resp?.claims)) {
+            for (const item of resp.claims.slice(0, 64)) {
+              if (signal?.aborted) break;
+              const claim = item?.entry ?? item;
+              // why: never import our own claim from a remote holder so a
+              // stopped sharer cannot restore and re-serve its dropped claim.
+              if (claim?.key !== key || claim?.provider === identity.did) continue;
+              const hasAge = item !== null && typeof item === 'object' && 'ageMs' in item && item.ageMs !== undefined;
+              const elapsedMs = Math.max(0, now() - startedAt);
+              // why: preserve omitted ageMs instead of defaulting it to 0 so
+              // the provider store bounds missing-age copies by signed ts.
+              await providers.add(claim, { ageMs: hasAge ? item.ageMs : undefined, elapsedMs, relayed: c.did !== claim.provider });
+            }
+          }
           // why: a provider identity alone is not a route. Retain the peer
           // that supplied it as a local signaling broker, without trusting it
           // enough to insert the provider into the reachable routing table.
@@ -208,6 +241,14 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
           }
         }));
       }
+      const verified = new Set(providers ? providers.list(key) : []);
+      // why: a provider ID without a verified signed claim (for example from
+      // an older maker) is an unresolved referral, never proof of absence.
+      // An empty DHT reply alone is also not proof of zero because a linked
+      // peer may still serve bytes after its claim expires; callers mark
+      // absence only after confirming service withdrawal.
+      const hasUnresolved = [...found.keys()].some((did) => did !== identity.did && !verified.has(did));
+      if (hasUnresolved) onUnresolvedReferral?.();
       return [...found.values()];
   };
 
@@ -255,6 +296,18 @@ export const createDhtNode = ({ identity, selfId, store, providers = null, rpc, 
       return { key, stored: results.filter((r) => r.status === 'fulfilled' && r.value?.ok).length };
     },
 
+    /**
+     * Current verified signed provider DIDs held locally for `key`, or null
+     * when none are cached (never an empty zero; callers run a fresh check).
+     * @param {string} key
+     */
+    cachedProviders: (key) => providers ? providers.lookup(key) : null,
+    /** @param {string} key */
+    cachedProviderClaims: (key) => providers ? providers.claims(key) : null,
+    /** @param {import('./records.js').ProviderEntry} entry */
+    recordLocalProvider: (entry) => providers ? providers.add(entry) : Promise.resolve({ ok: false, reason: 'no-provider-store' }),
+    /** @param {string} key @param {string} did @param {{ maxTs?: number, maxSeq?: number }} [opts] */
+    forgetProvider: (key, did, opts) => providers ? providers.remove(key, did, opts) : false,
     // Preserve the public DID list while content fetchers retain dial hints.
     /** @param {string} key */
     findProviders: async (key) => (await findProviderContacts(key)).map((contact) => contact.did),

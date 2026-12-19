@@ -323,8 +323,6 @@ export const ActorsSection = {
         .localeCompare(String(b.root.session?.title ?? b.root.session?.sessionId)));
     const fabrics = rooms.map((room) => room.fabric);
     const actorCount = fabrics.reduce((/** @type {number} */ sum, fabric) => sum + fabric.activeActors, 0);
-    const boundCount = fabrics.reduce((/** @type {number} */ sum, fabric) => sum
-      + fabric.nodes.filter((node) => node.variant === 'bound').length, 0);
     const select = (/** @type {FabricNode} */ node) => {
       const opening = ui.selectedId !== node.id;
       ui.selectedId = opening ? node.id : '';
@@ -340,20 +338,15 @@ export const ActorsSection = {
     return m('section.actor-space', { 'aria-labelledby': 'actor-space-title' }, [
       m('header.actor-space-hero', [
         m('.actor-space-hero-copy', [
-          m('span.actor-space-eyebrow', 'Live instance map'),
           m('h1#actor-space-title', 'Actors'),
-          m('p', 'Every active orchestrator and isolated worker in this peerd instance, across every chat.'),
+          m('p', 'Every active orchestrator and isolated worker in this Peerd instance, across every chat.'),
         ]),
-        m('.actor-space-summary', { 'aria-label': 'Actor totals' }, [
-          m('.actor-space-stat', [m('strong', String(roots.length)),
-            m('span', roots.length === 1 ? 'orchestrator' : 'orchestrators')]),
-          m('.actor-space-stat', [m('strong', String(actorCount)), m('span', 'isolated actors')]),
-          m('.actor-space-stat', [m('strong', String(boundCount)), m('span', 'resource-bound')]),
-        ]),
+        m('p.actor-space-summary', `${roots.length} ${roots.length === 1 ? 'orchestrator' : 'orchestrators'}`
+          + ` · ${actorCount} ${actorCount === 1 ? 'isolated actor' : 'isolated actors'}`),
       ]),
       m('.actor-space-trust-line', [
         m('span.peerd-spinner.peerd-spinner--sm', { 'aria-hidden': 'true' }),
-        m('span', 'Live from peerd runtime · worker boundaries are physical, access is server-resolved'),
+        m('span', 'Live from Peerd runtime · worker boundaries are physical, access is server-resolved'),
         m('button.actor-space-refresh', {
           type: 'button', disabled: ui.loading, onclick: () => void ui.load(true),
         }, ui.loading ? 'Refreshing…' : 'Refresh'),
@@ -364,11 +357,7 @@ export const ActorsSection = {
       ui.loading && !ui.overview
         ? m('.actor-space-loading', [m('span.peerd-spinner', { 'aria-hidden': 'true' }), 'Mapping actors…'])
         : roots.length === 0
-          ? m('.actor-space-empty', [
-              m('span.peerd-spinner.actor-space-empty-orb', { 'aria-hidden': 'true' }),
-              m('h2', 'The instance is quiet'),
-              m('p', 'When any chat starts reasoning or delegates work, its orchestrator and actors will appear here.'),
-            ])
+          ? m('.empty-state.actor-space-empty', m('p', 'Nothing is running.'))
           : m('.actor-space-rooms', rooms.map(({ root }) => orchestratorRoom(
               root, ui.selectedId, select, attrs.onOpenSession,
               attrs.currentSessionId, attrs.chatOwnedBySidePanel === true,

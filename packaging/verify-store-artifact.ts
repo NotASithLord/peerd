@@ -57,8 +57,10 @@ const DWEB_ABSENT_TARGETS = Object.freeze([
   'peerd-runtime/controller-contributor.js',
   'peerd-runtime/observability/contributor-metrics.js',
   'peerd-runtime/observability/contributor-store.js',
+  'shared/dweb-signing-key.js',
   'offscreen/dweb-base.js', 'offscreen/dweb-custody-host.js',
   'offscreen/dweb-self.js', 'offscreen/dweb-transfer-host.js',
+  'offscreen/dweb-vault-seq-fence.js',
 ]);
 const STORE_CONTRIBUTOR_FREE_TARGETS = Object.freeze([
   'offscreen/actor-worker-runtime.js',

@@ -4,6 +4,13 @@ import {
   makeVaultRoutes,
   createVaultLockLifecycle,
 } from '../../extension/background/routes/vault.js';
+import {
+  createVaultLockEpoch,
+  makeIndexedVaultRoutes,
+  makeVaultKernelMessageHandler,
+} from '../../extension/background/vault-kernel-core.js';
+import { makeKernelGenerationLifecycle } from '../../extension/background/kernel-cold-receipts.js';
+import { createKernelIdentity } from '../../extension/shared/kernel-identity.js';
 import { createDwebPublicationFence } from '../../extension/background/dweb-publication-fence.js';
 
 // The vault routes moved out of the service worker verbatim. These pin the
@@ -140,8 +147,15 @@ describe('vault routes — success paths', () => {
     expect(projected).toEqual(['pending', 'unconfirmed']);
     expect(await routes['vault/unlock']({ passphrase: 'pw' }))
       .toEqual({ ok: false, error: 'vault-cleanup-unconfirmed' });
+    expect(await routes['vault/initialize']({ passphrase: 'pw-long-enough' }))
+      .toEqual({ ok: false, error: 'vault-cleanup-unconfirmed' });
+    expect(await routes['vault/initializeWithPasskey']({
+      credentialId: 'AAAA', prfSalt: 'BBBB', prfOutput: 'CCCC',
+    })).toEqual({ ok: false, error: 'vault-cleanup-unconfirmed' });
     expect(await routes['vault/lock']()).toEqual({ ok: true });
     expect(projected).toEqual(['pending', 'unconfirmed', 'pending', null]);
+    expect(await routes['vault/initialize']({ passphrase: 'pw-long-enough' }))
+      .toEqual({ ok: true });
   });
 
   test.each(['reject', 'failure'])('Firefox voice %s requires browser restart even after an inactive retry', async failure => {
@@ -278,9 +292,303 @@ describe('vault routes — success paths', () => {
     expect(calls.maybeStart).toEqual(['unlock-prf']);
   });
 
-  test('prfStatus: spreads vault status into the reply', async () => {
+  test('prfStatus: spreads vault status into the reply and includes lockEpoch and lockCleanup when requested', async () => {
     const { r } = routes({ prfStatus: async () => ({ enrolled: true, credentialId: 'c' }) });
     expect(await r['vault/prfStatus']()).toEqual({ ok: true, enrolled: true, credentialId: 'c' });
+
+    const { deps } = makeDeps({
+      prfStatus: async () => ({ enrolled: false }),
+      status: async () => ({ initialized: true, locked: false, prfEnrolled: false, hasRecovery: true }),
+    });
+    (deps as any).lockCleanup = () => null;
+    (deps as any).vaultStateMeta = async () => ({ lockEpoch: 5 });
+    const withVault = await makeVaultRoutes(deps)['vault/prfStatus']({ includeVault: true });
+    expect(withVault).toEqual({
+      ok: true,
+      enrolled: false,
+      vault: {
+        initialized: true,
+        locked: false,
+        prfEnrolled: false,
+        hasRecovery: true,
+        lockCleanup: null,
+        lockEpoch: 5,
+      },
+    });
+  });
+
+  test('createVaultLockEpoch persists across routine worker restarts, increments on real locks, and reports unknown on storage failure', async () => {
+    const store = new Map<string, any>();
+    let failRead = false;
+    let failWrite = false;
+    const session = {
+      sessionGet: async (k: string) => {
+        if (failRead) throw new Error('session-read-failed');
+        return store.get(k);
+      },
+      sessionSet: async (k: string, v: any) => {
+        if (failWrite) throw new Error('session-write-failed');
+        store.set(k, v);
+      },
+    };
+
+    // Worker 1 starts locked (or expired): bumps 0 -> 1.
+    const w1 = createVaultLockEpoch({ session });
+    expect(await w1.bump()).toBe(1);
+    expect(await w1.current()).toBe(1);
+
+    // Routine worker restart while unlocked (no lock): loads 1 unchanged.
+    const w2 = createVaultLockEpoch({ session });
+    expect(await w2.load()).toBe(1);
+    expect(await w2.current()).toBe(1);
+
+    // Real lock increments 1 -> 2.
+    expect(await w2.bump()).toBe(2);
+    expect(await w2.current()).toBe(2);
+
+    // Expired session at next start increments 2 -> 3.
+    const w3 = createVaultLockEpoch({ session });
+    expect(await w3.bump()).toBe(3);
+    expect(await w3.current()).toBe(3);
+
+    // Write failure reports unknown (null) and never returns the stale epoch.
+    failWrite = true;
+    expect(await w3.bump()).toBeNull();
+    expect(await w3.current()).toBeNull();
+
+    // Once storage recovers in the SAME worker, current() retries the failed write so Retry recovers without a restart.
+    failWrite = false;
+    expect(await w3.current()).toBe(4);
+    expect(store.get('vaultLockEpoch.v1')).toBe(4);
+    // A subsequent worker restarting without a lock reads the newly saved epoch 4 (not stale 3).
+    const w3Next = createVaultLockEpoch({ session });
+    expect(await w3Next.load()).toBe(4);
+    expect(await w3Next.current()).toBe(4);
+
+    // Read failure on a fresh worker reports unknown (null).
+    failRead = true;
+    const w4 = createVaultLockEpoch({ session });
+    expect(await w4.load()).toBeNull();
+    expect(await w4.current()).toBeNull();
+  });
+
+  test('makeIndexedVaultRoutes + makeVaultKernelMessageHandler rebuilds vault/prfStatus after posture.write and enforces live lock on both normal and not-initialized paths', async () => {
+    const sendThrough = (indexedRoutes: Record<string, any>, isVaultLocked: () => boolean) =>
+      new Promise<any>((resolve) => {
+        const handler = makeVaultKernelMessageHandler({
+          routes: indexedRoutes,
+          trusted: () => true,
+          humanUi: () => true,
+          humanRoutes: new Set(),
+          isVaultLocked,
+        });
+        expect(handler({ type: 'vault/prfStatus', includeVault: true }, {}, resolve)).toBe(true);
+      });
+
+    // 1. Normal path: lock happens during posture.write AFTER vault/prfStatus handler already built unlocked reply.
+    let liveLocked = false;
+    let epoch = 5;
+    let lockCleanup: string | null = null;
+    const { deps } = makeDeps({
+      prfStatus: async () => ({ enrolled: false }),
+      status: async () => ({ initialized: true, locked: liveLocked, prfEnrolled: false, hasRecovery: true }),
+      snapshot: () => ({ initialized: true, locked: liveLocked, prfEnrolled: false, hasRecovery: true }),
+      isInitialized: () => true,
+      isLocked: () => liveLocked,
+    });
+    (deps as any).vaultStateMeta = async () => ({ lockEpoch: epoch });
+    (deps as any).lockCleanup = () => lockCleanup;
+    const inner = makeVaultRoutes(deps);
+    const indexed = makeIndexedVaultRoutes({
+      routes: inner,
+      posture: {
+        snapshot: () => ({ initialized: true }),
+        read: async () => ({ initialized: true }),
+        write: async () => {
+          // Lock lands while posture.write is awaiting!
+          liveLocked = true;
+          epoch = 6;
+          lockCleanup = 'pending';
+        },
+      },
+      vault: deps.vault,
+      pushState: () => {},
+      vaultStateMeta: async () => ({ lockEpoch: epoch }),
+      lockCleanup: () => lockCleanup,
+    });
+    const normalReply = await sendThrough(indexed, () => liveLocked);
+    expect(normalReply).toEqual({
+      ok: true,
+      enrolled: false,
+      vault: {
+        initialized: true,
+        locked: true,
+        prfEnrolled: false,
+        hasRecovery: true,
+        lockCleanup: 'pending',
+        lockEpoch: 6,
+      },
+    });
+
+    // 2. Normal path: lock lands AFTER vaultStateMeta resolves -> single synchronous message-handler check catches it!
+    liveLocked = false;
+    epoch = 7;
+    lockCleanup = null;
+    const indexedLateLock = makeIndexedVaultRoutes({
+      routes: inner,
+      posture: {
+        snapshot: () => ({ initialized: true }),
+        read: async () => ({ initialized: true }),
+        write: async () => {},
+      },
+      vault: {
+        ...deps.vault,
+        snapshot: () => ({ initialized: true, locked: false, prfEnrolled: false, hasRecovery: true }),
+        isLocked: () => liveLocked,
+      },
+      pushState: () => {},
+      vaultStateMeta: async () => {
+        const res = { lockEpoch: epoch };
+        liveLocked = true;
+        return res;
+      },
+      lockCleanup: () => lockCleanup,
+    });
+    const lateLockReply = await sendThrough(indexedLateLock, () => liveLocked);
+    expect(lateLockReply.vault.locked).toBe(true);
+    expect(lateLockReply.vault.lockEpoch).toBe(7);
+
+    // 3. Not-initialized fast path: vault changes while vaultStateMeta is pending -> message handler enforces live locked: true!
+    let initLocked = true;
+    let initDone = false;
+    let initEpoch = 1;
+    const indexedUninit = makeIndexedVaultRoutes({
+      routes: inner,
+      posture: {
+        snapshot: () => ({ initialized: false }),
+        read: async () => ({ initialized: false }),
+        write: async () => {},
+      },
+      vault: {
+        isInitialized: () => initDone,
+        snapshot: () => ({ initialized: initDone, locked: false, prfEnrolled: false, hasRecovery: initDone }),
+        isLocked: () => initLocked,
+      },
+      pushState: () => {},
+      vaultStateMeta: async () => {
+        // Vault initializes and then locks while vaultStateMeta is awaiting; snapshot claims stale locked:false, isLocked() is true.
+        initDone = true;
+        initLocked = true;
+        initEpoch = 2;
+        return { lockEpoch: initEpoch };
+      },
+      lockCleanup: () => null,
+    });
+    const uninitReply = await sendThrough(indexedUninit, () => initLocked);
+    expect(uninitReply).toEqual({
+      ok: true,
+      enrolled: false,
+      vault: {
+        initialized: true,
+        locked: true,
+        prfEnrolled: false,
+        hasRecovery: true,
+        lockCleanup: null,
+        lockEpoch: 2,
+      },
+    });
+  });
+
+  test('makeVaultKernelMessageHandler checks live lock synchronously after generation.bindCurrent session read', async () => {
+    const store = new Map<string, unknown>();
+    let liveLocked = false;
+    let lockOnNextSessionRead = false;
+    const session = {
+      sessionGet: async (key: string) => {
+        const value = store.get(key);
+        if (lockOnNextSessionRead) {
+          lockOnNextSessionRead = false;
+          liveLocked = true;
+        }
+        return value;
+      },
+      sessionSet: async (key: string, value: unknown) => { store.set(key, value); },
+    };
+    const ids = ['boot-identity-1', 'kernel-epoch-1'];
+    const generation = makeKernelGenerationLifecycle({
+      session,
+      identity: createKernelIdentity({
+        buildId: `0.7.0:${'b'.repeat(64)}`,
+        newId: () => ids.shift()!,
+      }),
+    });
+    await generation.ready();
+
+    const { deps } = makeDeps({
+      prfStatus: async () => ({ enrolled: false }),
+      status: async () => ({ initialized: true, locked: liveLocked, prfEnrolled: false, hasRecovery: true }),
+      snapshot: () => ({ initialized: true, locked: liveLocked, prfEnrolled: false, hasRecovery: true }),
+      isInitialized: () => true,
+      isLocked: () => liveLocked,
+    });
+    const indexed = makeIndexedVaultRoutes({
+      routes: makeVaultRoutes(deps),
+      posture: {
+        snapshot: () => ({ initialized: true }),
+        read: async () => ({ initialized: true }),
+        write: async () => {},
+      },
+      vault: deps.vault,
+      pushState: () => {},
+      vaultStateMeta: async () => ({ lockEpoch: 5 }),
+      lockCleanup: () => null,
+    });
+    const handler = makeVaultKernelMessageHandler({
+      routes: indexed,
+      trusted: () => true,
+      humanUi: () => true,
+      humanRoutes: new Set(),
+      bindReply: generation.bindCurrent,
+      isVaultLocked: () => liveLocked,
+    });
+    const dispatch = (msg: any) => new Promise<any>((resolve) => {
+      expect(handler(msg, {}, resolve)).toBe(true);
+    });
+
+    // Lock lands during generation.bindCurrent's final sessionGet read in the SAME worker
+    // (identity stays valid, route already built locked: false) -> handler must reply locked: true!
+    lockOnNextSessionRead = true;
+    const reply = await dispatch({ type: 'vault/prfStatus', includeVault: true });
+    expect(reply.ok).toBe(true);
+    expect(reply.bootId).toBe('boot-identity-1');
+    expect(reply.kernelEpoch).toBe('kernel-epoch-1');
+    expect(reply.vault.locked).toBe(true);
+    expect(reply.vault.lockEpoch).toBe(5);
+
+    // Without includeVault, no vault object is injected.
+    const prfOnly = await dispatch({ type: 'vault/prfStatus' });
+    expect(prfOnly.ok).toBe(true);
+    expect(prfOnly.vault).toBeUndefined();
+
+    // When unlocked at send time, an already-locked route reply is never flipped to false.
+    liveLocked = false;
+    const stayLockedHandler = makeVaultKernelMessageHandler({
+      routes: { 'vault/prfStatus': async () => ({ ok: true, enrolled: false, vault: { initialized: true, locked: true, lockEpoch: 6 } }) },
+      trusted: () => true,
+      humanUi: () => true,
+      humanRoutes: new Set(),
+      bindReply: generation.bindCurrent,
+      isVaultLocked: () => liveLocked,
+    });
+    const stayLockedReply = await new Promise<any>((resolve) => {
+      stayLockedHandler({ type: 'vault/prfStatus', includeVault: true }, {}, resolve);
+    });
+    expect(stayLockedReply.vault.locked).toBe(true);
+
+    const kernelSource = await Bun.file('./extension/background/vault-kernel.js').text();
+    const handlerCall = kernelSource.match(/makeVaultKernelMessageHandler\(\{([\s\S]*?)\}\)/);
+    expect(handlerCall).not.toBeNull();
+    expect(handlerCall![1]).toContain('isVaultLocked: () => vault.isLocked()');
   });
 
   test('confirm/answer: relays to the coordinator', async () => {

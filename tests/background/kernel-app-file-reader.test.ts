@@ -208,18 +208,24 @@ describe('native kernel App file picker', () => {
     expect(calls).toEqual([]);
   });
 
-  test('editor routes fail locked before OPFS, catalog mutation, or repository startup', async () => {
-    let calls = 0;
+  test('editor routes remain usable when locked so running apps can save data and edits', async () => {
+    let written: any = null;
     const routes = makeKernelAppEditorRoutes({
       vault: { isLocked: () => true },
-      catalog: { get: async () => { calls += 1; }, setFileKinds: async () => null },
-      files: {} as any,
-      repositories: { coordinate: async () => { calls += 1; } },
+      catalog: {
+        get: async () => ({ id: 'app-1', entryFile: 'index.html', fileKinds: {} }),
+        setFileKinds: async () => ({ id: 'app-1', entryFile: 'index.html', fileKinds: { 'data/state.json': 'text' } }),
+      },
+      files: {
+        readBytes: async () => { throw Object.assign(new Error('missing'), { name: 'NotFoundError' }); },
+        writeText: async (appId: string, path: string, content: string) => { written = { appId, path, content }; },
+      } as any,
+      repositories: { coordinate: async (_ref: any, op: () => Promise<any>) => op() },
       isAppSender: () => true,
     });
-    await expect(routes['app/editor/write']({ appId: 'app-1', path: 'a', content: 'b' }))
-      .resolves.toEqual({ ok: false, error: 'vault-locked' });
-    expect(calls).toBe(0);
+    await expect(routes['app/editor/write']({ appId: 'app-1', path: 'data/state.json', content: '{"ok":true}' }))
+      .resolves.toEqual({ ok: true });
+    expect(written).toEqual({ appId: 'app-1', path: 'data/state.json', content: '{"ok":true}' });
   });
 
   test('editor routes preserve unknown mutation custody and never attempt catalog rollback', async () => {

@@ -13,6 +13,7 @@
 
 import { canonicalize } from '/shared/bundle/canonical.js';
 import { utf8, concat, toBase64, fromBase64 } from '/shared/bundle/bytes.js';
+import { sha256hex } from '/shared/bundle/chunk.js';
 import { verifySignature } from '../identity/keypair.js';
 
 /**
@@ -76,6 +77,21 @@ export const envelopeBytes = (env) => {
     return utf8(canonicalize(env)).length;
   } catch {
     return Infinity;
+  }
+};
+
+/**
+ * SHA-256 hex digest of the exact canonical envelope bytes (including `sig`).
+ * Returns null if the frame cannot be canonicalized.
+ *
+ * @param {unknown} env
+ * @returns {Promise<string | null>}
+ */
+export const envelopeHash = async (env) => {
+  try {
+    return await sha256hex(utf8(canonicalize(env)));
+  } catch {
+    return null;
   }
 };
 

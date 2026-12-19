@@ -51,7 +51,7 @@ export const CHAT_ONBOARDING_STATES = [
     },
   },
   {
-    name: 'chat-cold-worker-resume', kind: 'visual', phase: 'post-unlock',
+    name: 'chat-cold-worker-resume', kind: 'functional', visual: true, phase: 'post-unlock',
     async run(ctx, rec) {
       const prior = (await rpc(ctx.page, { type: 'state/get' }))?.state?.settings;
       if (!prior) throw new Error('The cold-resume fixture has no settings baseline');

@@ -45,5 +45,5 @@ export const decodeAppSeedHandoff = async (seedBundle, dweb) => {
     maxDecodedBytes: 50_000_000, maxFileBytes: 50_000_000, maxFiles: 256, maxPathChars: 512,
   } });
   if (!entry || !Object.hasOwn(files, entry)) throw new Error('dweb-seed-entry-missing');
-  return { entryFile: entry, files, fileKinds };
+  return { entryFile: entry, files, fileKinds, size: payload.byteLength };
 };

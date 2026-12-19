@@ -30,8 +30,8 @@
 /** The reserved id of the implicit default profile. */
 export const DEFAULT_PROFILE_ID = 'default';
 
-/** Fallback peer display name — the brand, lowercase always. */
-export const DEFAULT_PEER_NAME = 'peerd';
+/** Fallback peer display name: the brand. */
+export const DEFAULT_PEER_NAME = 'Peerd';
 
 // why 32: the peer name renders in the chat transcript's narrow role
 // gutter; longer strings deform every assistant row. Capped at the

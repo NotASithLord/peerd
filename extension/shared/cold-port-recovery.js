@@ -117,6 +117,7 @@ export const recoverColdPortState = async ({
  * @param {(message:any) => boolean|void} deps.onMessage
  * @param {() => void} deps.onDisconnect
  * @param {() => void} deps.onStatusChange
+ * @param {() => void} [deps.onOpen]
  * @param {typeof recoverColdPortState} [deps.recover]
  * @param {typeof setTimeout} [deps.setTimeoutFn]
  * @param {number} [deps.reconnectMs]
@@ -128,6 +129,7 @@ export const makeUiStatePort = ({
   onMessage,
   onDisconnect,
   onStatusChange,
+  onOpen = () => {},
   recover = recoverColdPortState,
   setTimeoutFn = setTimeout,
   reconnectMs = 200,
@@ -171,6 +173,7 @@ export const makeUiStatePort = ({
     const source = custody.capture();
     port = connected;
     failed = false;
+    try { onOpen(); } catch {}
     connected.onMessage.addListener((/** @type {any} */ message) => {
       if (port === connected) receive(message, source);
     });
@@ -203,10 +206,17 @@ export const makeUiStatePort = ({
     return reply;
   };
 
+  const post = (/** @type {unknown} */ message) => {
+    if (!port) return false;
+    try { port.postMessage(message); return true; }
+    catch { return false; }
+  };
+
   return Object.freeze({
     start,
     retry,
     reconcile,
+    post,
     get failed() { return failed; },
   });
 };

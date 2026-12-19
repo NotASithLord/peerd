@@ -15,6 +15,7 @@ import {
   setupPending,
   viewBesidePanel,
 } from '../../extension/home/first-tab.js';
+import { LOGO_TILE } from '../../extension/shared/peerd-logo.js';
 
 type Presence = typeof INITIAL_PRESENCE;
 const at = (presence: Presence, now: { streaming: boolean, sessionId?: string|null, hidden: boolean, panelOpen?: boolean }) =>
@@ -41,6 +42,9 @@ describe('first tab: the one-time offer', () => {
     expect(firstTabOfferVisible({ sawSetup: true, answered: true, settings })).toBe(false);
     expect(firstTabOfferVisible({ sawSetup: true, answered: false, settings: { ...settings, firstTabOffered: true } })).toBe(false);
     expect(firstTabOfferVisible({ sawSetup: true, answered: false, settings: { ...settings, firstTabEnabled: true } })).toBe(false);
+    // The browser shell has no pinned first tab, so it never offers one.
+    expect(firstTabOfferVisible({ sawSetup: true, answered: false, settings, inBrowser: true })).toBe(false);
+    expect(firstTabOfferVisible({ sawSetup: true, answered: false, settings, inBrowser: false })).toBe(true);
   });
 
   test('"Keep it" turns the setting on; "Not now" only records the answer', () => {
@@ -66,6 +70,8 @@ describe('first tab: the one-time offer', () => {
     expect(firstTabHintVisible({ pinned: true, seen: true })).toBe(false);
     expect(firstTabHintVisible({ pinned: false, seen: false })).toBe(false);
     expect(firstTabHintVisible({ pinned: undefined, seen: false })).toBe(false);
+    expect(firstTabHintVisible({ pinned: true, seen: false, inBrowser: true })).toBe(false);
+    expect(firstTabHintVisible({ pinned: true, seen: false, inBrowser: false })).toBe(true);
   });
 });
 
@@ -126,16 +132,17 @@ describe('first tab: what the tab shows', () => {
     const ring = svg(presenceIcon('working'));
     const dot = svg(presenceIcon('reply'));
     for (const icon of [ring, dot]) {
-      // The icon's five stripes and its white p.
-      for (const stripe of ['#00bce5', '#ef4444', '#f59e0b', '#22c55e', '#db2777']) {
-        expect(icon).toContain(`fill="${stripe}"`);
+      // The five horizontal module stripes and white lowercase p, on the logo's own 96-unit grid.
+      expect(icon).toContain(`<clipPath id="r"><rect width="${LOGO_TILE.size}" height="${LOGO_TILE.size}" rx="${LOGO_TILE.radius}" ry="${LOGO_TILE.radius}"/></clipPath>`);
+      for (const stripe of LOGO_TILE.stripes) {
+        expect(icon).toContain(`<rect y="${stripe.y}" width="${LOGO_TILE.size}" height="${stripe.height}" fill="${stripe.fill}"/>`);
       }
-      expect(icon).toContain('<path fill="#fff"');
+      expect(icon).toContain(`<path transform="${LOGO_TILE.glyph.transform}" d="${LOGO_TILE.glyph.d}" fill="${LOGO_TILE.glyph.fill}"/>`);
     }
-    expect(ring.match(/<circle /g)).toHaveLength(5);
-    for (const stroke of ['#00b7eb', '#d946ef', '#f59e0b', '#22c55e', '#ef4444']) {
-      expect(ring).toContain(`stroke="${stroke}"`);
-    }
+    // The working ring is one arc in the accent color of the pair.
+    expect(ring.match(/<circle /g)).toHaveLength(1);
+    expect(ring).toContain('stroke="#91A5FF"');
+    expect(ring).toMatch(/stroke-dasharray="[\d.]+ [\d.]+"/);
     expect(dot).toContain('<mask id="m">');
     expect(dot).toContain('<circle class="d" cx="27" cy="5" r="5"/>');
     expect(dot).toContain('@media (prefers-color-scheme:dark){.d{fill:#f3f3ef}}');
@@ -143,8 +150,8 @@ describe('first tab: what the tab shows', () => {
   });
 
   test('titles say the state in plain words and restore the page title at rest', () => {
-    expect(presenceTitle('working', 'home', false)).toBe('peerd is working…');
-    expect(presenceTitle('reply', 'home', false)).toBe('peerd has a reply');
+    expect(presenceTitle('working', 'home', false)).toBe('Peerd is working…');
+    expect(presenceTitle('reply', 'home', false)).toBe('Peerd has a reply');
     expect(presenceTitle('idle', 'home', false)).toBe('home');
   });
 

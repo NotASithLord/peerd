@@ -3,8 +3,34 @@
 // call this shell so publisher-derived metadata and custody serialization cannot
 // drift apart again.
 
+import { parseAppManifest } from '../peerd-engine/app-manifest.js';
+import { APP_DATA_PATH_RE, appReleaseEntries, MAX_APP_CHANGES } from '../shared/app-dweb-identity.js';
 import { toBase64 } from '../shared/bundle/bytes.js';
 import { sha256Hex } from '../shared/util.js';
+
+/** @param {unknown} changes */
+export const shareNote = (changes) => {
+  if (changes === undefined) return '';
+  if (typeof changes !== 'string') return null;
+  const note = changes.trim();
+  return note.length <= MAX_APP_CHANGES ? note : null;
+};
+
+/** @typedef {{publisher?:string|null, dwapp_id?:string|null, version_id?:string|null}} AppOrigin */
+/** @param {AppOrigin & {based_on?:AppOrigin, forked_from?:AppOrigin, local?:boolean}} dweb
+ * @param {string} did */
+const shareOrigin = (dweb, did) => {
+  const fork = dweb.forked_from;
+  const source = dweb.based_on ?? (fork?.publisher && fork.dwapp_id ? fork
+    : dweb.local !== true && dweb.publisher !== did ? dweb : null);
+  if (!source?.publisher || !source.dwapp_id
+      || (source.publisher === did && source.dwapp_id === dweb.dwapp_id)) return undefined;
+  // why: The local record can also contain private storage and cleanup data.
+  return {
+    publisher: source.publisher, dwapp_id: source.dwapp_id,
+    ...(source.version_id != null ? { version_id: source.version_id } : {}),
+  };
+};
 
 /**
  * @typedef {Readonly<{ok:true,appId:string,name:string,entryFile:string,
@@ -24,11 +50,14 @@ import { sha256Hex } from '../shared/util.js';
  * @param {{ statusApp: (id: string) => Promise<any>, commitApp: (id: string, opts: {message: string}) => Promise<any>, historyApp: (id: string, opts: {depth: number}) => Promise<any[]>, snapshot: (ref: {kind: string, id: string}, opts: {at: string}) => Promise<Record<string, Uint8Array>>, workingSnapshot?: (ref:{kind:string,id:string})=>Promise<Record<string,Uint8Array>> }} [deps.repositories]
  * @param {() => Promise<any>} deps.prepareRuntime
  * @param {(message: any) => Promise<any>} deps.sendMessage
+ * @param {(appId: string) => Promise<unknown>} [deps.deriveAppArt]
+ * @param {() => boolean} [deps.isLocked]
  */
 export const makeDwebShare = ({
   enabled, active, withDwebPublication, withIdentityMutation, withAppLifecycle, appRegistry,
   withAppWriteLock = (_appId, operation) => operation(), repositories,
-  prepareRuntime, sendMessage,
+  prepareRuntime, sendMessage, deriveAppArt,
+  isLocked = () => false,
 }) => {
   /** @returns {Promise<PublishDescriptor>} */
   const descriptorFor = async (/** @type {string} */ appId, /** @type {any} */ record,
@@ -37,16 +66,16 @@ export const makeDwebShare = ({
     /** @type {Record<string,{base64:string}>} */
     const files = Object.create(null);
     let totalBytes = 0;
-    for (const [path, bytes] of Object.entries(snapshot ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [path, bytes] of appReleaseEntries(snapshot ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
       totalBytes += bytes.byteLength;
       files[path] = { base64: toBase64(bytes) };
     }
-    if (snapshot && !Object.hasOwn(snapshot, record.entryFile)) {
+    if (snapshot && !Object.hasOwn(files, record.entryFile)) {
       return { ok: false, error: 'release-entry-missing' };
     }
     const identity = {
       appId, name: String(record.name ?? ''), entryFile: String(record.entryFile ?? ''),
-      fileKinds: { ...(record.fileKinds ?? {}) }, files,
+      fileKinds: Object.fromEntries(appReleaseEntries(record.fileKinds ?? {})), files,
     };
     const digest = await sha256Hex(JSON.stringify(identity));
     return Object.freeze({
@@ -70,8 +99,15 @@ export const makeDwebShare = ({
     /** @type {string} */ appId,
     /** @type {string | undefined} */ slug,
     /** @type {any} */ preparedInput = null,
+    /** @type {string | undefined} */ changes = undefined,
+    /** @type {{ admittedUnlocked?: boolean } | undefined} */ options = undefined,
   ) => {
   if (!enabled || !active()) return { ok: false, error: 'dweb-disabled' };
+  const admitted = typeof options?.admittedUnlocked === 'boolean'
+    ? options.admittedUnlocked : !isLocked();
+  if (!admitted) return { ok: false, error: 'vault-locked' };
+  const note = shareNote(changes);
+  if (note === null) return { ok: false, error: 'changes-too-long' };
   const prepared = preparedInput ?? await prepare(appId);
   if (prepared?.ok !== true || prepared.appId !== appId
       || typeof prepared.digest !== 'string') {
@@ -99,16 +135,16 @@ export const makeDwebShare = ({
     };
     let release = null;
     let releaseSnapshot = null;
+    let description = '';
     if (repositories) {
       const beforeRelease = await repositories.statusApp(appId);
-      const changes = Array.isArray(beforeRelease.changed) ? beforeRelease.changed : [];
-      const changedPaths = changes.slice(0, 3)
+      const changedPaths = (Array.isArray(beforeRelease.changed) ? beforeRelease.changed : [])
         .map((/** @type {{path?: unknown}} */ change) => change?.path)
-        .filter((/** @type {unknown} */ path) => typeof path === 'string');
+        .filter((/** @type {unknown} */ path) => typeof path === 'string' && !APP_DATA_PATH_RE.test(path));
       commitDispatched = true;
       const committed = await repositories.commitApp(appId, {
         message: changedPaths.length
-          ? `release: update ${changedPaths.join(', ')}${changes.length > changedPaths.length ? ', …' : ''}`
+          ? `release: update ${changedPaths.slice(0, 3).join(', ')}${changedPaths.length > 3 ? ', …' : ''}`
           : 'publish dweb release',
       });
       if (typeof committed?.oid !== 'string' || !/^[a-f0-9]{40}$/.test(committed.oid)) {
@@ -139,6 +175,9 @@ export const makeDwebShare = ({
           outcomeKind: 'effect-completed', retryable: false,
         };
       }
+      if (snapshot['peerd.json']) {
+        description = parseAppManifest(new TextDecoder().decode(snapshot['peerd.json'])).description ?? '';
+      }
       release = {
         previousVersionId: record.dweb?.version_id ?? null,
         gitCommitOid: committed.oid,
@@ -151,11 +190,15 @@ export const makeDwebShare = ({
         record: {
           name: record.name,
           entryFile: record.entryFile,
-          fileKinds: { ...(record.fileKinds ?? {}) },
+          fileKinds: committedDescriptor.fileKinds,
         },
         files: committedDescriptor.files,
       };
     }
+    const basedOn = shareOrigin(record.dweb ?? {}, started.did);
+    // why: An update with no new note keeps the note of the version it updates.
+    const versionNote = changes === undefined && typeof record.dweb?.changes === 'string'
+      ? record.dweb.changes : note;
     const useSlug = record.dweb?.slug || slug || undefined;
     const previousHash = record.dweb?.hash ?? null;
     const previousShareHash = record.dweb?.local === true ? previousHash : null;
@@ -172,6 +215,9 @@ export const makeDwebShare = ({
           ...(Number.isInteger(failedSeq) ? { failedSeq } : {}),
         }).catch(() => null);
       }
+      if (rollback?.ok && rollback.restored === true && Number.isInteger(rollback.seq) && record.dweb) {
+        await appRegistry.update(appId, { dweb: { ...record.dweb, seq: rollback.seq } }).catch(() => null);
+      }
       return rollback;
     };
     let reply;
@@ -181,8 +227,11 @@ export const makeDwebShare = ({
         appId,
         name: record.name,
         entry: record.entryFile,
-        fileKinds: record.fileKinds ?? {},
+        fileKinds: current.fileKinds,
+        ...(description ? { description } : {}),
         slug: useSlug,
+        ...(basedOn ? { basedOn } : {}),
+        ...(versionNote ? { changes: versionNote } : {}),
         previousHash: previousShareHash,
         ...(release ? { release, releaseSnapshot } : {}),
       });
@@ -250,19 +299,26 @@ export const makeDwebShare = ({
         : []),
       ...(previousSeedHash ? [previousSeedHash] : []),
     ].filter((hash) => typeof hash === 'string'))];
+    // why: Only the host knows the final app id for a new slug.
+    const origin = basedOn && basedOn.publisher === reply.publisher && basedOn.dwapp_id === reply.dwapp_id
+      ? undefined : basedOn;
     const committedDweb = {
       ...(record.dweb ?? {}),
       uri: reply.uri, publisher: reply.publisher ?? null, hash: reply.hash,
       ...(Number.isInteger(reply.size) ? { size: reply.size } : {}),
       version_id: reply.hash, slug: reply.slug, dwapp_id: reply.dwapp_id,
       seq: reply.seq, manifest_created: reply.created, local: true,
+      release_name: record.name,
+      ...(description || record.dweb?.description ? { description } : {}),
+      ...(origin || record.dweb?.based_on ? { based_on: origin } : {}),
+      ...(versionNote || record.dweb?.changes ? { changes: versionNote } : {}),
       ...(release ? {
         git_oid: release.gitCommitOid,
         source_git_oid: release.gitCommitOid,
         previous_version_id: release.previousVersionId ?? undefined,
         changelog: release.changelog,
         release_entry_file: record.entryFile,
-        release_file_kinds: { ...(record.fileKinds ?? {}) },
+        release_file_kinds: current.fileKinds,
         ...(Number.isInteger(reply.created) ? { release_created: reply.created } : {}),
         published_hashes: [...new Set([
           ...(Array.isArray(record.dweb?.published_hashes) ? record.dweb.published_hashes : []),
@@ -278,6 +334,9 @@ export const makeDwebShare = ({
         dweb: committedDweb,
       });
       if (!updated) throw new Error('app was deleted before share metadata was stored');
+      // why: The local pictures come from the same files as the shared card art.
+      // A failure here never fails the share.
+      await Promise.resolve(deriveAppArt?.(appId)).catch(() => null);
     } catch (cause) {
       // Retry with the same host transaction. Its state remains pending until
       // metadata restoration and byte revocation both finish.

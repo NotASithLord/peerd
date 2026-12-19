@@ -20,7 +20,7 @@ export const makeSessionRoutes = (deps) => {
 
   const recoveryReadyForUserTurn = async () => {
     if (await actorRecoveryReady()) return true;
-    postChatNote('Actor recovery is still being recorded. Wait a moment, then send again.');
+    postChatNote('Peerd is still finishing startup. Wait a moment, then send again.');
     return false;
   };
   const awaitWithSignal = (/** @type {Promise<any>} */ operation,
@@ -67,7 +67,7 @@ export const makeSessionRoutes = (deps) => {
       if (sessionId && haltGoalRun) {
         try { await haltGoalRun(/** @type {any} */ (sessionId)); }
         catch {
-          postChatNote('Goal Stop was not saved. Retry before you close peerd.');
+          postChatNote('Goal Stop was not saved. Retry before you close Peerd.');
           return { ok: false, error: 'goal-stop-persistence-failed' };
         }
       }
@@ -370,25 +370,33 @@ export const makeSessionRoutes = (deps) => {
     // cost, secret-free settings, live context snapshots, provenance.
     // Read-only over the user's own data; the export itself is audited.
     'session/debugBundle': async ({ sessionId } = {}) => {
-      if (vault.isLocked()) return { ok: false, error: 'locked' };
+      const unlockCurrent = typeof deps.captureUnlockAuthority === 'function'
+        ? deps.captureUnlockAuthority() : () => !vault.isLocked();
+      const isCurrent = () => !vault.isLocked() && unlockCurrent();
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       if (typeof sessionId !== 'string' || !sessionId) {
         return { ok: false, error: 'sessionId-required' };
       }
       const session = await sessions.get(sessionId);
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       if (!session) return { ok: false, error: 'session-not-found' };
       // why the STORE list (not the session/list route): the route hides
       // actor/actor rows from the chat list; the bundle wants exactly those.
       const rows = await sessions.list();
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       const childIds = childSessionIdsOf(rows, sessionId);
       const childSessions = (await Promise.all(childIds.map((/** @type {string} */ id) => sessions.get(id))))
         .filter(Boolean);
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       const idSet = new Set([sessionId, ...childIds]);
       const auditEntries = (await auditLog.list())
         .filter((/** @type {any} */ e) => e.sessionId && idSet.has(e.sessionId));
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       const settings = settingsStore.get();
       // R4: the bundle's audit slice is a checkable artifact — run the hash
       // chain verification and stamp the result into provenance.
       const auditChain = await (auditLog.verify?.().catch(() => null)) ?? null;
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       const bundle = assembleDebugBundle({
         session, childSessions, auditEntries, settings, auditChain,
         contextSnapshots: contextSnapshots.snapshotsForMany([sessionId, ...childIds]),
@@ -397,6 +405,7 @@ export const makeSessionRoutes = (deps) => {
         now: Date.now(),
         limits: { auditMaxEntries: settings.auditLogMaxEntries, ...contextSnapshots.limits() },
       });
+      if (!isCurrent()) return { ok: false, error: 'locked' };
       return { ok: true, bundle };
     },
 

@@ -104,6 +104,17 @@ test.each(['chrome-extension', 'moz-extension'])('%s Home local reads remain par
   }
 });
 
+test.each(['chrome-extension', 'moz-extension'])('%s the Lock button of Settings, Home and the side panel reaches vault/lock', async (scheme) => {
+  const h = fixture(scheme);
+  const invoke = h.bind();
+  for (const sender of [h.options, h.home, h.panel]) {
+    expect(await invoke({ type: 'vault/lock' }, sender)).toEqual({ ok: true });
+  }
+  expect(h.calls).toEqual([{ type: 'vault/lock' }, { type: 'vault/lock' }, { type: 'vault/lock' }]);
+  expect(await invoke({ type: 'vault/lock' }, h.tab(`${h.target.appTabUrl}#app`))).toMatchObject({ ok: false });
+  expect(h.calls).toHaveLength(3);
+});
+
 test.each(['chrome-extension', 'moz-extension'])('%s UI compatibility does not widen other authority', async (scheme) => {
   const h = fixture(scheme);
   const invoke = h.bind();

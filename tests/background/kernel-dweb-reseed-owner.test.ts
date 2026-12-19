@@ -4,7 +4,8 @@ import { createKernelDwebReseedOwner } from '../../extension/background/kernel-d
 
 const app = {
   id: 'app-1', name: 'App', entryFile: 'index.html', shared: true,
-  dweb: { local: true, slug: 'app', manifest_created: 1, hash: 'hash', seq: 2 },
+  dweb: { local: true, slug: 'app', manifest_created: 1, hash: 'hash', seq: 2,
+    based_on: { publisher: 'did:key:source', dwapp_id: 'b'.repeat(64) }, changes: 'New layout' },
 };
 
 const owner = (over: Record<string, any> = {}) => {
@@ -99,6 +100,7 @@ describe('kernel dweb reseed owner', () => {
     expect(h.messages).toHaveLength(1);
     expect(h.messages[0]).toMatchObject({
       type: 'dweb/base-host/share-app', appId: 'app-1', expectedHash: 'hash', reseed: true,
+      basedOn: app.dweb.based_on, changes: app.dweb.changes,
       reseedAttemptId: 'reseed-attempt-0001',
       expectedHostEpoch: 'host-epoch-0001', expectedMeshGeneration: 1,
     });
@@ -337,6 +339,99 @@ describe('kernel dweb reseed owner', () => {
       hostEpoch: 'host-epoch-retired', meshGeneration: 4,
     })).toMatchObject({ ok: false, cancelled: true, error: 'dweb-generation-retired' });
     expect(lists).toBe(0);
+    expect(h.messages).toEqual([]);
+  });
+
+  test('re-checks generation and network after a slow high-water read and never dispatches a cancelled share-app', async () => {
+    const trackedApp = {
+      ...app,
+      dweb: { ...app.dweb, dwapp_id: 'a'.repeat(64), publisher: 'did:key:owner' },
+    };
+    const publicationFence = createDwebPublicationFence({
+      retireReseedHost: async () => {},
+      ensureReseedHostRetired: async () => {},
+    });
+    let networkOn = true;
+    let releaseRead!: (value: any) => void;
+    let enteredRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => { enteredRead = resolve; });
+    const h = owner({
+      active: () => networkOn,
+      appRegistry: { list: async () => [trackedApp], get: async () => trackedApp },
+      withDwebReseedPublication: publicationFence.runReseed,
+      readHighWater: () => {
+        enteredRead();
+        return new Promise((resolve) => { releaseRead = resolve; });
+      },
+      messageTimeoutMs: 500,
+    });
+
+    const pending = h.value.onHostGeneration({
+      hostEpoch: 'host-epoch-0006', meshGeneration: 1,
+    });
+    await readStarted;
+
+    // Disable network and invalidate publication while high-water read is pending.
+    networkOn = false;
+    publicationFence.invalidate();
+    releaseRead({ publisher: 'did:key:owner', versionId: 'hash', seq: 9 });
+
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, cancelled: true, error: 'dweb-generation-retired' });
+    expect(h.messages).toEqual([]);
+  });
+
+  test('bounds a stalled high-water read with the read deadline so Remove is not blocked and late completion sends nothing', async () => {
+    const trackedApp = {
+      ...app,
+      dweb: { ...app.dweb, dwapp_id: 'a'.repeat(64), publisher: 'did:key:owner' },
+    };
+    const publicationFence = createDwebPublicationFence({
+      retireReseedHost: async () => {},
+      ensureReseedHostRetired: async () => {},
+    });
+    const appTails = new Map<string, Promise<any>>();
+    const withAppLifecycle = async (appId: string, op: () => Promise<any>) => {
+      const prior = appTails.get(appId) ?? Promise.resolve();
+      const current = prior.catch(() => {}).then(op);
+      appTails.set(appId, current);
+      try { return await current; }
+      finally { if (appTails.get(appId) === current) appTails.delete(appId); }
+    };
+    let releaseRead!: (value: any) => void;
+    let enteredRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => { enteredRead = resolve; });
+    const h = owner({
+      appRegistry: { list: async () => [trackedApp], get: async () => trackedApp },
+      withAppLifecycle,
+      withDwebReseedPublication: publicationFence.runReseed,
+      readHighWater: () => {
+        enteredRead();
+        return new Promise((resolve) => { releaseRead = resolve; });
+      },
+      messageTimeoutMs: 25,
+    });
+
+    const reseedPromise = h.value.onHostGeneration({
+      hostEpoch: 'host-epoch-0006', meshGeneration: 1,
+    });
+    await readStarted;
+
+    // Remove queued behind the same app's lifecycle must finish once readHighWater times out.
+    const removePromise = withAppLifecycle(trackedApp.id, async () => 'removed');
+    const removed = await Promise.race([
+      removePromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('remove-blocked-by-slow-highwater-read')), 250)),
+    ]);
+    expect(removed).toBe('removed');
+
+    const result = await reseedPromise;
+    expect(result.ok).toBe(false);
+    expect(h.messages).toEqual([]);
+
+    // Even if the stalled read resolves later, nothing is sent.
+    releaseRead({ publisher: 'did:key:owner', versionId: 'hash', seq: 9 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.messages).toEqual([]);
   });
 });

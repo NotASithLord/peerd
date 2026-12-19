@@ -1,0 +1,601 @@
+@import url('/shared/fonts.css');
+
+/* Peerd Co-op 06: the one token sheet, the shared states and the shared parts.
+ *
+ * why: Every Peerd page reads the same colors, radii and fonts. The side panel
+ * sheet and shared/brand.css @import this file, so a page that links one of
+ * them gets the tokens with no link of its own.
+ *
+ * Three layers, in this order:
+ *  1. Tokens and state rules. They apply to every page.
+ *  2. Base control rules. They apply only under :root[data-ui="coop"], inside
+ *     :where(), so a page changes its controls when its owner opts in.
+ *  3. Component classes (.pd-dialog, .pd-menu-row, .pd-switch, #pd-toast,
+ *     .app-mark, .app-picture, .empty-state). They apply wherever they are used. */
+
+:root {
+  --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-title: 'Space Grotesk', 'Inter', system-ui, sans-serif;
+  --sans: var(--font-ui);
+  /* why: mono is for code, terminal output, hashes, DIDs and paths only. */
+  --mono: var(--font-mono);
+
+  --bg: #FFFFFF;
+  --deepest: #FFFFFF;
+  --elev: #F3F4F8;
+  --elev2: #F1F2F6;
+  --text: #171824;
+  --secondary: #606374;
+  --muted: #606374;
+  --border: #E2E4EB;
+  --border-strong: color-mix(in srgb, #606374 79%, #E2E4EB);
+  --code: #1718240f;
+  --selbg: var(--tint);
+
+  --accent: #465CAF;
+  --accent-ink: #465CAF;
+  --on-accent: #FFFFFF;
+  --on-accent-aa: var(--on-accent);
+  --youtint: #E9EDFF;
+
+  --action: #171824;
+  --on-action: #FFFFFF;
+  --active: #FFFFFF;
+  --tint: #E9EDFF;
+  --focus: #465CAF;
+  --hover: #81869c1e;
+
+  /* why: each status color is also text, so each one has AA contrast on --bg
+   * and on --elev in both themes. The -ink names stay for the rules that
+   * read them. */
+  --danger: #b43627;
+  --danger-ink: #b43627;
+  --warn: #8A5A00;
+  --warn-ink: #8A5A00;
+  --ok: #1B7A45;
+  --ok-ink: #1B7A45;
+
+  /* why: the two colors of the pair mark. Coral appears nowhere else. */
+  --peer-1: #465CAF;
+  --peer-2: #BE4331;
+
+  --r1: 8px;
+  --r2: 9px;
+  --r3: 10px;
+  --r4: 12px;
+  --radius: 10px;
+  --radius-control: 10px;
+  --radius-preview: 12px;
+  --radius-hero: 18px;
+  --control-height: 38px;
+  --content-padding: 32px;
+  --gap: 12px;
+
+  --sh-menu: 0 6px 22px #1213211f, 0 1px 3px #12132114;
+  --sh-modal: 0 24px 100px #09092142;
+  --backdrop: #10111a66;
+
+  /* why: older rules still read these names. Each one maps to a token above,
+   * so no page loses a color while its rules move to the new names. */
+  --w: #FAFAFA;
+  --white: var(--w);
+  --fg: var(--text);
+  --fg-muted: var(--secondary);
+  --bg-elev: var(--elev);
+  --accent-fg: var(--on-accent);
+
+  color-scheme: light;
+  scrollbar-color: var(--border) transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191A23;
+    --deepest: #191A23;
+    --elev: #292B39;
+    --elev2: #10111A;
+    --text: #F7F8FC;
+    --secondary: #B6B9C9;
+    --muted: #B6B9C9;
+    --border: #373947;
+    --border-strong: color-mix(in srgb, #B6B9C9 79%, #373947);
+    --code: var(--elev2);
+
+    --accent: #91A5FF;
+    --accent-ink: #91A5FF;
+    --on-accent: #171824;
+    --youtint: #262F54;
+
+    --action: #F7F8FC;
+    --on-action: #171824;
+    --active: #303242;
+    --tint: #262F54;
+    --focus: #91A5FF;
+
+    --danger: #ffa899;
+    --danger-ink: #ffa899;
+    --warn: #F2BE5C;
+    --warn-ink: #F2BE5C;
+    --ok: #6FD39A;
+    --ok-ink: #6FD39A;
+
+    --peer-1: #91A5FF;
+    --peer-2: #FF8C76;
+
+    --sh-menu: 0 6px 24px #0000008c, 0 1px 3px #00000066;
+
+    color-scheme: dark;
+  }
+}
+
+/* ---- state rules: every page ---- */
+
+::selection {
+  background: var(--tint);
+  color: var(--text);
+}
+
+/* why: the selector names controls only, so an editor surface that draws its
+ * own caret gets no ring. */
+:where(a, button, input, select, textarea, summary, [tabindex], [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.47;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(a, button, input, select, textarea, summary, [tabindex], [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"]):focus-visible {
+    outline-color: Highlight;
+  }
+  :where(a, button)[aria-current]:where(:not([aria-current="false"])),
+  :where(button)[aria-pressed="true"],
+  [role="switch"] {
+    border: 2px solid Highlight;
+  }
+  .pd-switch::before {
+    background: ButtonText;
+  }
+}
+
+/* ---- base controls: only where the page sets data-ui="coop" ----
+ *
+ * why: :where() gives the scope no weight, so the owner of a page can replace
+ * any value with one plain rule. The same control values apply inside a
+ * .pd-dialog on every page, because the dialog is a shared part. */
+
+:where(:root[data-ui="coop"]) body {
+  background: var(--bg);
+  color: var(--text);
+  font: 400 14px/1.45 var(--font-ui);
+  letter-spacing: -0.015em;
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+}
+
+:where(:root[data-ui="coop"]) h1 {
+  font: 700 32px/38px var(--font-title);
+  letter-spacing: -0.045em;
+}
+
+:where(:root[data-ui="coop"]) h2 {
+  font: 700 20px/1.2 var(--font-title);
+  letter-spacing: -0.04em;
+}
+
+:where(:root[data-ui="coop"]) :where(code, pre, kbd, samp) {
+  font-family: var(--mono);
+}
+
+:where(:root[data-ui="coop"]) label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: inherit;
+  text-transform: none;
+}
+
+:where(:root[data-ui="coop"]) button,
+dialog.pd-dialog button:where(:not(.pd-switch, .pd-menu-row)) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: var(--control-height);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--elev);
+  color: var(--text);
+  font: 600 14px/1.2 var(--font-ui);
+  letter-spacing: -0.016em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.13s, border-color 0.13s, box-shadow 0.13s;
+}
+
+:where(:root[data-ui="coop"]) button:where(:enabled:hover),
+dialog.pd-dialog button:where(:not(.pd-switch, .pd-menu-row)):where(:enabled:hover) {
+  box-shadow: inset 0 0 0 80px var(--hover);
+}
+
+:where(:root[data-ui="coop"]) button.primary,
+dialog.pd-dialog button.primary {
+  background: var(--action);
+  color: var(--on-action);
+}
+
+:where(:root[data-ui="coop"]) button.secondary,
+dialog.pd-dialog button.secondary {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  box-shadow: 0 1px 3px #12163305;
+}
+
+:where(:root[data-ui="coop"]) button.linklike,
+dialog.pd-dialog button.linklike {
+  height: auto;
+  min-height: 26px;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+:where(:root[data-ui="coop"]) button.linklike:where(:enabled:hover),
+dialog.pd-dialog button.linklike:where(:enabled:hover) {
+  box-shadow: none;
+  text-decoration: underline;
+}
+
+:where(:root[data-ui="coop"]) button.icon,
+dialog.pd-dialog button.icon {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  background: none;
+}
+
+:where(:root[data-ui="coop"]) button.icon:focus-visible,
+dialog.pd-dialog button.icon:focus-visible {
+  outline-offset: -2px;
+}
+
+:where(:root[data-ui="coop"]) input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])),
+:where(:root[data-ui="coop"]) select,
+:where(:root[data-ui="coop"]) textarea,
+dialog.pd-dialog input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])) {
+  height: var(--control-height);
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: 400 14px/1.2 var(--font-ui);
+  letter-spacing: -0.015em;
+}
+
+:where(:root[data-ui="coop"]) textarea {
+  height: auto;
+  min-height: var(--control-height);
+  padding: 9px 11px;
+  line-height: 1.45;
+}
+
+:where(:root[data-ui="coop"]) :where(input, textarea)::placeholder,
+dialog.pd-dialog input::placeholder {
+  color: var(--secondary);
+  opacity: 1;
+}
+
+/* ---- dialog ---- */
+
+/* why: not every page has a border-box reset, and the width and the 100%
+ * input both count their padding. */
+dialog.pd-dialog,
+dialog.pd-dialog :where(*),
+#pd-toast,
+#pd-toast :where(*) {
+  box-sizing: border-box;
+}
+
+dialog.pd-dialog {
+  width: min(464px, 92vw);
+  max-height: 90dvh;
+  margin: auto;
+  padding: 26px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--sh-modal);
+  font: 400 14px/1.45 var(--font-ui);
+  letter-spacing: -0.015em;
+  text-align: left;
+}
+
+/* why: an older browser does not pass custom properties to ::backdrop, so the
+ * value is repeated as the fallback. */
+dialog.pd-dialog::backdrop {
+  background: var(--backdrop, #10111a66);
+}
+
+.pd-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 17px;
+}
+
+h2.pd-dialog-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: 700 23px/1.2 var(--font-title);
+  letter-spacing: -0.04em;
+}
+
+dialog.pd-dialog button.pd-dialog-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  background: none;
+}
+
+dialog.pd-dialog button.pd-dialog-close:focus-visible {
+  outline-offset: -2px;
+}
+
+.pd-dialog-body {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.pd-dialog-body :where(p) {
+  margin: 0;
+  color: var(--secondary);
+}
+
+.pd-dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 23px;
+}
+
+dialog.pd-dialog input:where([type="text"], [type="url"], [type="search"], [type="email"], [type="password"], :not([type])) {
+  width: 100%;
+  height: 43px;
+  margin-bottom: 16px;
+  font-size: 15px;
+}
+
+@media (max-width: 480px) {
+  dialog.pd-dialog {
+    padding: 18px;
+    border-radius: 16px;
+  }
+  .pd-dialog-foot {
+    gap: 8px;
+  }
+  dialog.pd-dialog .pd-dialog-foot button {
+    padding: 0 11px;
+    font-size: 13px;
+  }
+  dialog.pd-dialog input:where([type="text"], [type="url"], [type="search"], [type="email"], [type="password"], :not([type])) {
+    font-size: 16px;
+  }
+}
+
+/* ---- menu row ---- */
+
+.pd-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  min-height: 49px;
+  padding: 14px 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font: 400 14px/1.2 var(--font-ui);
+  letter-spacing: -0.015em;
+  text-align: left;
+  cursor: pointer;
+  transition: box-shadow 0.13s;
+}
+
+.pd-menu-row:enabled:hover {
+  box-shadow: inset 0 0 0 80px var(--hover);
+}
+
+.pd-menu-row > svg:last-child {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--secondary);
+}
+
+.pd-menu-row--danger {
+  color: var(--danger-ink);
+}
+
+/* ---- switch ---- */
+
+button.pd-switch[role="switch"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  width: 40px;
+  height: 24px;
+  min-height: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 24px;
+  background: #797c89;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+button.pd-switch[role="switch"]::before {
+  content: '';
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px #17182320;
+  transition: transform 0.18s ease;
+}
+
+button.pd-switch[role="switch"][aria-checked="true"] {
+  background: var(--accent);
+}
+
+button.pd-switch[role="switch"][aria-checked="true"]::before {
+  background: var(--on-action);
+  transform: translateX(16px);
+}
+
+button.pd-switch[role="switch"]:focus-visible {
+  outline-offset: 3px;
+}
+
+/* ---- toast ---- */
+
+#pd-toast {
+  position: fixed;
+  bottom: 26px;
+  left: 50%;
+  /* why: above every layer a page draws (the highest is 1000). */
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: 92%;
+  padding: 12px 18px;
+  border-radius: 13px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 8px 26px #12132133;
+  font: 400 14px/1.45 var(--font-ui);
+  letter-spacing: -0.015em;
+  transform: translateX(-50%);
+}
+
+#pd-toast[hidden] {
+  display: none;
+}
+
+#pd-toast .pd-toast-action {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: 600 13px/1.2 var(--font-ui);
+  letter-spacing: -0.016em;
+  cursor: pointer;
+}
+
+#pd-toast .pd-toast-action:focus-visible {
+  outline-color: var(--bg);
+}
+
+/* ---- app mark and app picture ----
+ *
+ * why: --app-mark-size sets the square and the letter together, so one value
+ * sizes a mark anywhere. */
+
+.app-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--app-mark-size, 40px);
+  height: var(--app-mark-size, 40px);
+  overflow: hidden;
+  border-radius: 23%;
+}
+
+.app-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.app-mark--letter {
+  background: var(--elev);
+  color: var(--text);
+  font: 700 calc(var(--app-mark-size, 40px) * 0.45)/1 var(--font-ui);
+}
+
+.app-picture {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  background: var(--elev);
+}
+
+.app-picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ---- empty state ---- */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12vh 10px;
+  text-align: center;
+}
+
+.empty-state :where(h2) {
+  margin: 0;
+  font: 700 20px/1.2 var(--font-title);
+  letter-spacing: -0.04em;
+}
+
+.empty-state :where(p) {
+  margin: 0 0 10px;
+  color: var(--secondary);
+}

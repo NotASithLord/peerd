@@ -12,6 +12,31 @@ import { DiscoverSection } from '/home/discover-section.js';
 
 const params = new URLSearchParams(location.search);
 const frame = params.get('empty') === '1' ? 'looking' : params.get('state') ?? 'grid';
+const browser = params.get('shell') === 'browser' || ['tiles', 'versions', 'list-states', 'nobody', 'page-checking', 'page-failed', 'installed', 'installing'].includes(frame);
+// pictures: the Library copies of Orbit lab and Field notes have a picture, so
+// their sections show pictures and the featured app shows, with Show me
+// another. pictured: the page of Orbit lab, in the Library with its picture.
+const PICTURED = ['pictures', 'pictured'];
+// why drawn here: no picture file is in the repository, and the product shows
+// a picture only for an app on this computer.
+/** @param {string} ground */
+const fixturePicture = (ground) => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
+  const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
+  context.fillStyle = ground;
+  context.fillRect(0, 0, 320, 180);
+  context.strokeStyle = '#9fb4ff';
+  context.lineWidth = 6;
+  for (const radius of [28, 52, 76]) { context.beginPath(); context.ellipse(160, 90, radius * 1.6, radius * 0.6, -0.3, 0, Math.PI * 2); context.stroke(); }
+  context.fillStyle = '#f2f4ff';
+  context.beginPath(); context.arc(160, 90, 14, 0, Math.PI * 2); context.fill();
+  return canvas.toDataURL('image/png');
+};
+if (browser) {
+  document.documentElement.dataset.shell = 'browser';
+  document.body.classList.add('home-shell--browser');
+  document.getElementById('app')?.classList.add('home-content', 'home-content--discover');
+}
 const apps = [
   {name:'Orbit lab',description:'Explore a small physics simulation with a bundled WebAssembly module.',includes_wasm:true},
   {name:'Field notes',description:'A browser notebook for observations and sketches.',includes_wasm:false},
@@ -21,6 +46,22 @@ const apps = [
   return {...app,dwapp_id:`fixture-${i}`,publisher,version_id,seq:2,size:1024 * (i+1),uri:`peerd://${publisher}/${version_id}`};
 });
 const [orbit, notes, garden] = apps;
+if (frame === 'versions' || frame === 'nobody') {
+  Object.assign(orbit, { peopleSharing: 2 });
+  Object.assign(notes, {
+    peopleSharing: frame === 'nobody' ? null : 5, changes: 'Adds a notebook.',
+    basedOn: { publisher: orbit.publisher, dwappId: orbit.dwapp_id, versionId: orbit.version_id },
+  });
+}
+if (frame === 'list-states') {
+  Object.assign(orbit, { peopleSharing: 2 });
+}
+if (frame === 'page') {
+  Object.assign(notes, { peopleSharing: 2 });
+}
+if (frame === 'pictured') {
+  Object.assign(orbit, { peopleSharing: 3 });
+}
 if (frame === 'recent-misses') {
   const observedAt = Date.now();
   for (const app of apps) Object.assign(app, { retrieval: { outcome: 'no-provider-found', observedAt, expiresAt: observedAt + 30_000 } });
@@ -61,29 +102,33 @@ if (['share-copied', 'share-copy-failed'].includes(frame)) {
 const record = (id, app, dweb = {}) => ({ id, name: app.name, dweb: {
   uri: app.uri, dwapp_id: app.dwapp_id, version_id: app.version_id, seq: app.seq, publisher: app.publisher, ...dweb,
 } });
+const orbitPicture = PICTURED.includes(frame) ? fixturePicture('#1f2a44') : null;
 let notesInstalled = false;
+// pill-updates: only the first Library read holds the older Field notes.
+let updateReads = 0;
 // More Library apps than the Your apps row shows, each added a day apart.
 const MORE = ['Budget board', 'Reading list', 'Trip planner', 'Chess clock', 'Recipe box', 'Habit tracker', 'Photo frame']
   .map((name, i) => ({ id: `local-more-${i}`, name, createdAt: Date.UTC(2026, 9, 20 - i) }));
 // What the host records when it installs a version: here, a version that asks for nothing.
 const asksNothing = { hash: orbit.version_id, dweb: false, instructions: false, observeAct: false };
 const library = () => frame === 'offline-empty' ? [] : [
-  record('local-orbit', orbit, ['says-nothing', 'says-changed'].includes(frame) ? { hash: orbit.version_id, declared: asksNothing } : {}),
+  { ...record('local-orbit', orbit, ['says-nothing', 'says-changed'].includes(frame) ? { hash: orbit.version_id, declared: asksNothing } : {}),
+    ...(orbitPicture ? { thumbnail: orbitPicture } : {}) },
   ...['conflict', 'tiles', 'update', 'update-cant-run', 'update-failed', 'update-unknown', 'update-cleanup', 'updating', 'update-done']
     .includes(frame)
     && !notesInstalled
     ? [record('local-notes', notes, { version_id: 'local-notes-v1', seq: 1 })] : [],
   ...notesInstalled ? [record('local-notes', notes)] : [],
+  ...frame === 'pictures' ? [{ ...record('local-notes', notes), thumbnail: fixturePicture('#2f4a3a') }] : [],
+  ...frame === 'pill-updates' ? [record('local-notes', notes, updateReads++ === 0 ? { version_id: 'local-notes-v1', seq: 1 } : {})] : [],
   ...['yours', 'yours-open-failed', 'yours-open-unknown'].includes(frame) ? MORE : [],
   ...MINE.includes(frame) ? [record('local-own', own, { local: true })] : [],
   ...frame === 'link-changed' ? [{ id: 'local-trail', name: 'Trail map', dweb: { uri: changedLink.uri, hash: changedLink.hash,
     version_id: changedLink.hash, publisher: changedLink.publisher, declared: { ...asksNothing, hash: changedLink.hash } } }] : [],
-  // An earlier add of Chat rooms, under the name it had then.
-  ...frame === 'commons-renamed' ? [{ id: 'local-commons', name: 'Peerd-to-Peerd Commons', dweb: { seed: 'commons' } }] : [],
 ];
 // mine-tile and mine-not-installed: peers share an app the user made, and the user's Library no longer holds it.
 const heard = ['looking', 'empty', 'offline-fresh'].includes(frame) ? []
-  : MINE.includes(frame) || ['mine-tile', 'mine-not-installed'].includes(frame) ? [...apps, own] : apps;
+  : MINE.includes(frame) || ['mine-tile', 'mine-not-installed', 'list-states'].includes(frame) ? [...apps, own] : apps;
 // Makers the user blocked: the blocked frame adds one.
 /** @type {string[]} */ const blocked = [];
 
@@ -104,6 +149,17 @@ const transferFrame = ['install-progress', 'install-cancelled', 'install-committ
 const send = async message => {
   calls.push(message.type);
   if (message.type === 'dweb/base/heard') return {ok:true,apps:heard};
+  if (message.type === 'dweb/base/check-sharing') {
+    if (frame === 'list-states') {
+      if (message.uri === notes.uri) return new Promise(() => {});
+      if (message.uri === garden.uri) return { ok: true, count: 0 };
+      return { ok: true, count: null };
+    }
+    if (frame === 'nobody') return { ok: true, count: message.uri === notes.uri ? 0 : null };
+    if (frame === 'page-checking') return message.uri === notes.uri ? new Promise(() => {}) : { ok: true, count: null };
+    if (frame === 'page-failed') return { ok: true, count: null };
+    return { ok: true, count: null };
+  }
   if (message.type === 'apps/list') {
     if (frame === 'offline-reading') return new Promise(() => {});
     if (['offline-failed', 'library-failed'].includes(frame) || (REFRESH_FAILS.includes(frame) && libraryReads++ > 0)) return {ok:false};
@@ -150,7 +206,6 @@ const send = async message => {
     notesInstalled = true;
     return {ok:true,app:{id:'local-notes'},warning:'previous-version-cleanup-pending',warnings:['previous-version-cleanup-pending']};
   }
-  if (message.type === 'dweb/open-commons' && frame === 'commons-unknown') return EFFECTS.unknown();
   if (message.type === 'dweb/base/inspect-address' && ['maker-empty', 'says-checked', 'link-changed'].includes(frame)) {
     const target = immutableAppRoot(loneLink);
     return {ok:true,summary:{...target,name:'Trail map',decodedBytes:2048,fileCount:1,entryFile:'index.html',containsWasm:false,
@@ -166,17 +221,21 @@ const send = async message => {
   throw new Error('Visual fixture has no mutation authority');
 };
 
+const byContact = browser ? 'Original by Ana' : 'By Ana';
+const shareLabel = browser ? 'Share link' : 'Share';
 // A step clicks the first match, or types `value` into it.
 /** @type {Record<string, [string, string|null, string?][]>} */
 const STEPS = {
-  'install-progress': [['.disc-primary', 'Install and share']],
-  'install-committing': [['.disc-primary', 'Install and share']],
-  'install-cancelled': [['.disc-primary', 'Install and share'], ['.disc-transfer button', 'Cancel']],
-  installing: [['.disc-primary', 'Install and share']],
-  installed: [['.disc-primary', 'Install and share']],
-  'open-unknown': [['.disc-primary', 'Install and share'], ['.disc-primary', 'Open']],
-  failed: [['.disc-primary', 'Install and share']],
-  unknown: [['.disc-primary', 'Install and share']],
+  versions: [['button[aria-label="List view"]', null], ['.disc-expand', '1 other version']],
+  'list-states': [['button[aria-label="List view"]', null]],
+  'install-progress': [['.disc-primary', 'Add to Library']],
+  'install-committing': [['.disc-primary', 'Add to Library']],
+  'install-cancelled': [['.disc-primary', 'Add to Library'], ['.disc-transfer button', 'Cancel']],
+  installing: [['.disc-primary', 'Add to Library']],
+  installed: [['.disc-primary', 'Add to Library']],
+  'open-unknown': [['.disc-primary', 'Add to Library'], ['.disc-primary', 'Open']],
+  failed: [['.disc-primary', 'Add to Library']],
+  unknown: [['.disc-primary', 'Add to Library']],
   conflict: [['.disc-tile-action', 'Update']],
   'update-failed': [['.disc-primary', 'Update']],
   'update-unknown': [['.disc-primary', 'Update']],
@@ -185,46 +244,47 @@ const STEPS = {
   updating: [['.disc-primary', 'Update']],
   'refresh-failed': [['.disc-refresh', null]],
   'offline-refresh-failed': [['.disc-refresh', null]],
-  'pill-updates': [['.disc-pill', 'Updates']],
-  'surprise-filtered': [['.disc-pill', 'Updates'], ['button', 'Surprise me']],
+  // The pill shows while an update waits. The Refresh reads a Library that
+  // holds the new version, so the pill stays and its list is empty.
+  'pill-updates': [['.disc-pill', 'Updates'], ['.disc-refresh', null]],
   'pill-contacts': [['.disc-pill', 'From people you know']],
-  'mine-maker': [['.disc-app-maker', 'Made by you']],
-  'mine-link': [['button', 'Paste link'], ['.disc-start-form input', null, ownLink], ['.disc-start-form button', 'Check link']],
-  'mine-share': [['[data-share-open]', 'Share']],
-  'link-changed': [['button', 'Paste link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
-  'commons-renamed': [['.disc-pill', 'Comes with peerd']],
-  // A search on All that only an app that comes with peerd matches.
-  'search-included': [['input.disc-search', null, 'chat']],
-  maker: [['.disc-app-maker', 'Made by Ana, someone you know']],
-  'maker-menu': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null]],
-  'block-confirm': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'mine-maker': [['.disc-app-maker', browser ? 'Original by you' : 'By you']],
+  'mine-link': [['button', 'Open a shared link'], ['.disc-start-form input', null, ownLink], ['.disc-start-form button', 'Check link']],
+  'mine-share': [['[data-share-open]', shareLabel]],
+  'link-changed': [['button', 'Open a shared link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
+  // A search that no app matches, and the dialog for a shared link.
+  'no-match': [['input.disc-search', null, 'no such app']],
+  'link-dialog': [['button', 'Open a shared link']],
+  maker: [['.disc-app-maker', byContact]],
+  'maker-menu': [['.disc-app-maker', byContact], ['[data-maker-menu]', null]],
+  'block-confirm': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Block Ana']],
-  blocked: [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  blocked: [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Block Ana'], ['[data-block-confirm]', 'Block Ana']],
-  'block-unknown': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'block-unknown': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Block Ana'], ['[data-block-confirm]', 'Block Ana']],
-  'maker-rename': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'maker-rename': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Rename']],
-  'rename-failed': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'rename-failed': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Rename'], ['.disc-rename input', null, 'Ana Lopez'], ['.disc-rename button[type="submit"]', 'Save']],
-  'rename-unknown': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'rename-unknown': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Rename'], ['.disc-rename input', null, 'Ana Lopez'], ['.disc-rename button[type="submit"]', 'Save']],
-  'block-failed': [['.disc-app-maker', 'Made by Ana, someone you know'], ['[data-maker-menu]', null],
+  'block-failed': [['.disc-app-maker', byContact], ['[data-maker-menu]', null],
     ['.disc-menu [role="menuitem"]', 'Block Ana'], ['[data-block-confirm]', 'Block Ana']],
   'yours-open-failed': [['.disc-yours-open', 'Open']],
   'yours-open-unknown': [['.disc-yours-open', 'Open']],
-  'install-blocked': [['.disc-primary', 'Install and share']],
-  'link-blocked': [['button', 'Paste link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
-  'maker-empty': [['button', 'Paste link'], ['.disc-start-form input', null, loneLink],
+  'install-blocked': [['.disc-primary', 'Add to Library']],
+  'link-blocked': [['button', 'Open a shared link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
+  'maker-empty': [['button', 'Open a shared link'], ['.disc-start-form input', null, loneLink],
     ['.disc-start-form button', 'Check link'], ['.disc-app-maker', null]],
-  'says-checked': [['button', 'Paste link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
-  'commons-unknown': [['.disc-pill', 'Comes with peerd'], ['.disc-tile-action', 'Add and open Chat rooms']],
-  share: [['[data-share-open]', 'Share']],
-  'share-copied': [['[data-share-open]', 'Share'], ['[data-share-copy]', 'Copy link']],
-  'share-copy-failed': [['[data-share-open]', 'Share'], ['[data-share-copy]', 'Copy link']],
-  'share-off': [['button', 'Paste link'], ['.disc-start-form input', null, formatDwappUri({ did: notes.publisher, hash: notes.version_id })]],
+  'says-checked': [['button', 'Open a shared link'], ['.disc-start-form input', null, loneLink], ['.disc-start-form button', 'Check link']],
+  share: [['[data-share-open]', shareLabel]],
+  'share-copied': [['[data-share-open]', shareLabel], ['[data-share-copy]', 'Copy link']],
+  'share-copy-failed': [['[data-share-open]', shareLabel], ['[data-share-copy]', 'Copy link']],
+  'share-off': [['button', 'Open a shared link'], ['.disc-start-form input', null, formatDwappUri({ did: notes.publisher, hash: notes.version_id })]],
 };
 const OPEN_KEYS = /** @type {Record<string, string>} */ ({
+  nobody: notes.dwapp_id,
   'install-progress': notes.dwapp_id, 'install-committing': notes.dwapp_id, 'install-cancelled': notes.dwapp_id,
   installing: notes.dwapp_id, installed: notes.dwapp_id, failed: notes.dwapp_id,
   'open-unknown': notes.dwapp_id,
@@ -236,11 +296,14 @@ const OPEN_KEYS = /** @type {Record<string, string>} */ ({
   'maker-menu': notes.dwapp_id, 'block-confirm': notes.dwapp_id, blocked: notes.dwapp_id,
   'block-unknown': notes.dwapp_id, 'maker-rename': notes.dwapp_id, 'rename-failed': notes.dwapp_id, 'rename-unknown': notes.dwapp_id,
   'block-failed': notes.dwapp_id, 'share-copied': notes.dwapp_id, 'share-copy-failed': notes.dwapp_id, 'install-blocked': notes.dwapp_id,
+  pictured: orbit.dwapp_id, page: notes.dwapp_id, 'page-checking': notes.dwapp_id, 'page-failed': notes.dwapp_id,
 });
 /** @type {string|null} */ let openKey = OPEN_KEYS[frame] ?? null;
 
 m.mount(/** @type {Element} */ (document.getElementById('app')), {view:()=>m(DiscoverSection,{
   send, enabled: frame !== 'share-off', initialSeed: 42, openKey, onOpenKey: () => { openKey = null; },
+  // why only here: Home gives Manage to the page of an app in the Library.
+  ...(frame === 'pictured' ? { onManage: () => {} } : {}),
 })});
 
 // why enabled only: Install waits for the first Library read.
@@ -255,14 +318,19 @@ const reach = async (selector, label) => {
   throw new Error(`Explore fixture could not reach ${selector} "${label}"`);
 };
 (async () => {
+  const prior = localStorage.getItem('peerd.discover.layout');
   for (const [selector, label, value] of STEPS[frame] ?? []) {
-    // why a draw before each step: a control that stays on screen, as Surprise
-    // me does, keeps the handler of the last draw.
+    // why a draw before each step: a control that stays on screen, as a pill
+    // does, keeps the handler of the last draw.
     m.redraw.sync();
     const target = await reach(selector, label);
     // A real click focuses the control first.
     if (value === undefined) { target.focus(); target.click(); continue; }
     /** @type {HTMLInputElement} */ (target).value = value;
     target.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  if (frame === 'versions' || frame === 'list-states') {
+    if (prior === null) localStorage.removeItem('peerd.discover.layout');
+    else localStorage.setItem('peerd.discover.layout', prior);
   }
 })();

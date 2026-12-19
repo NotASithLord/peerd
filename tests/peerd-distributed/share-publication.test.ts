@@ -23,9 +23,30 @@ describe('share publication rollback', () => {
       failedSeq: 5,
       release: (...args: any[]) => { released.push(args); },
     });
-    expect(result).toEqual({ restored: true });
+    expect(result).toEqual({ restored: true, seq: expect.any(Number) });
+    expect((result as { seq: number }).seq).toBeGreaterThan(5);
     expect(published[0]).toMatchObject({ slug: 'app', head: previous.head });
     expect(released).toEqual([]);
+  });
+
+  test('rollback restores the art hashes of the prior card', async () => {
+    const art = { preview: { sha256: 'd'.repeat(64), size: 900, type: 'image/webp' } };
+    const published: any[] = [];
+    const restore = async (prior: Record<string, unknown>) => {
+      await rollbackSharePublication({
+        base: {
+          did: 'did:key:zLocal',
+          publishMeta: async (value: any) => { published.push(value); },
+          unpublishMeta: async () => { throw new Error('must not tombstone'); },
+        },
+        state: { slug: 'app', ownerId: 'app:a:share', newHash: 'old', ownershipAdded: false, previous: prior },
+        release: () => {},
+      });
+    };
+    await restore({ ...previous, art });
+    await restore(previous);
+    expect(published[0].art).toEqual(art);
+    expect(Object.hasOwn(published[1], 'art')).toBe(false);
   });
 
   test('first-share rollback tombstones only its card and releases its ownership', async () => {
@@ -65,7 +86,7 @@ describe('share publication rollback', () => {
     };
     await expect(rollbackSharePublication(options)).rejects.toThrow('restore failed');
     expect(releases).toBe(0);
-    expect(await rollbackSharePublication(options)).toEqual({ restored: true });
+    expect(await rollbackSharePublication(options)).toEqual({ restored: true, seq: expect.any(Number) });
     expect(releases).toBe(1);
   });
 

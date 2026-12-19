@@ -1,15 +1,13 @@
-// peerd-runtime/dom — the "pull peerd in" reminder injected into a REGULAR WEB
+// peerd-runtime/dom: the "pull Peerd in" reminder injected into a REGULAR WEB
 // PAGE peerd opens (open_tab). The engine tabs (Notebook/VM/App) carry the real
 // pull-in button + their own hint; a third-party page can't, so this is the
-// substitute: a small peerd-branded chip that types itself in (like the wordmark)
-// telling you to use the keyboard shortcut / toolbar icon.
+// substitute: a small chip that types itself in, telling you to use the
+// keyboard shortcut / toolbar icon.
 //
-// DESIGN: peerd is "one rainbow accent on monochrome" (CLAUDE.md) — the ONLY
-// color carrier is the five-color wordmark (p·cyan e·red e·amber r·green
-// d·magenta), here as LETTERFORMS (this is a terminal-ish monospace surface). So
-// the chip is grayscale glass, the word "peerd" is the wordmark, and the caret is
-// white — matching the wordmark's own manifest intro. The toolbar-icon line shows
-// the real favicon set in a subtle button chip.
+// DESIGN: the chip is a dark surface with light text, and the name is the text
+// "Peerd" (an ES5 body with no imports cannot draw the wordmark). The
+// toolbar-icon line shows the real icon in a light chip, so the dark icon tile
+// has an edge.
 //
 // SECURITY: INFORMATIONAL ONLY — it never messages the service worker (just
 // points at the shortcut/icon), so it needs NO content-script-reachable SW route
@@ -27,8 +25,8 @@
 // (after a hover) dismisses it immediately — 15s elapsed or not.
 
 /**
- * @param {string} shortcut  the bound "pull in peerd" chord (e.g. "⇧⌘P"), or ''.
- * @param {string} iconUrl   a data: URL for the peerd toolbar icon, or ''.
+ * @param {string} shortcut  the bound "pull in Peerd" chord (e.g. "⇧⌘P"), or ''.
+ * @param {string} iconUrl   a data: URL for the Peerd toolbar icon, or ''.
  */
 export function pullInHintInjected(shortcut, iconUrl) {
   'use strict';
@@ -37,9 +35,7 @@ export function pullInHintInjected(shortcut, iconUrl) {
     var doc = document;
     if (doc.getElementById('peerd-pull-hint')) return;      // idempotent
 
-    var FG = '#F3F3EF', SUB = '#ABABA6';
-    // The five wordmark colors (letterform variant), p e e r d.
-    var BRAND = [['p', '#22C6F5'], ['e', '#F2555A'], ['e', '#F7A823'], ['r', '#2BD46E'], ['d', '#D957EF']];
+    var FG = '#F7F8FC', SUB = '#B6B9C9';
     var MONO = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace';
     var reduce = false;
     try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { /* no matchMedia */ }
@@ -59,8 +55,8 @@ export function pullInHintInjected(shortcut, iconUrl) {
         position: 'fixed', top: '14px', right: '14px', zIndex: '2147483000',
         margin: '0', padding: '10px 13px',
         font: '12px/1.5 ' + MONO, color: FG, textAlign: 'right', whiteSpace: 'nowrap',
-        background: '#151617',
-        border: '1px solid #25272A',
+        background: '#191A23',
+        border: '1px solid #373947',
         borderRadius: '11px',
         boxShadow: '0 12px 36px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05)',
         pointerEvents: 'auto', cursor: 'default', opacity: '0',
@@ -69,48 +65,35 @@ export function pullInHintInjected(shortcut, iconUrl) {
         backdropFilter: 'blur(10px) saturate(1.2)', webkitBackdropFilter: 'blur(10px) saturate(1.2)'
       });
 
-      // ---- Line 1: the typewriter line, with "peerd" as the colored wordmark ----
-      var text1 = shortcut ? ('Press ' + shortcut + ' to pull peerd in') : 'Pull peerd into this page';
+      // ---- Line 1: the typewriter line ----
+      var text1 = shortcut ? ('Press ' + shortcut + ' to pull Peerd in') : 'Pull Peerd into this page';
       var len = text1.length;
       var line1 = doc.createElement('div');
       var typeEl = doc.createElement('span');
       setStyle(typeEl, { display: 'inline-block', overflow: 'hidden', whiteSpace: 'nowrap', verticalAlign: 'bottom', width: '0', fontWeight: '600' });
-      // Split on "peerd" and render it as the five-color wordmark (letterforms).
-      var segs = text1.split('peerd');
-      for (var s = 0; s < segs.length; s++) {
-        if (segs[s]) { typeEl.appendChild(doc.createTextNode(segs[s])); }
-        if (s < segs.length - 1) {
-          for (var b = 0; b < BRAND.length; b++) {
-            var ch = doc.createElement('span');
-            ch.textContent = BRAND[b][0];
-            ch.style.color = BRAND[b][1];
-            ch.style.fontWeight = '700';
-            typeEl.appendChild(ch);
-          }
-        }
-      }
+      typeEl.textContent = text1;
       var cursor = doc.createElement('span');
       setStyle(cursor, { display: 'inline-block', width: '2px', height: '1.05em', marginLeft: '2px', verticalAlign: '-0.15em', background: FG, borderRadius: '1px' });
       line1.appendChild(typeEl);
       line1.appendChild(cursor);
       box.appendChild(line1);
 
-      // ---- Line 2: the favicon (in a subtle button chip) + the click option ----
+      // ---- Line 2: the icon (in a light chip) + the click option ----
       var line2 = doc.createElement('div');
       setStyle(line2, { marginTop: '5px', fontSize: '10.5px', color: SUB, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px' });
       var lead = doc.createElement('span'); lead.textContent = shortcut ? 'or click' : 'click';
       line2.appendChild(lead);
       var chip = doc.createElement('span');
-      setStyle(chip, { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '21px', height: '21px', borderRadius: '6px', background: '#1A1C1E', border: '1px solid #25272A' });
+      setStyle(chip, { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '21px', height: '21px', borderRadius: '6px', background: '#F7F8FC', border: '1px solid #B6B9C9' });
       if (iconUrl) {
         var img = doc.createElement('img');
-        img.src = iconUrl; img.alt = 'peerd';
+        img.src = iconUrl; img.alt = 'Peerd';
         setStyle(img, { width: '15px', height: '15px', display: 'block', borderRadius: '3px' });
         // If the page's img-src CSP blocks data: URIs, degrade to words.
-        img.onerror = function () { chip.textContent = 'peerd'; chip.style.width = 'auto'; chip.style.padding = '1px 5px'; chip.style.color = FG; };
+        img.onerror = function () { chip.textContent = 'Peerd'; chip.style.width = 'auto'; chip.style.padding = '1px 5px'; chip.style.color = '#171824'; };
         chip.appendChild(img);
       } else {
-        chip.textContent = 'peerd'; chip.style.width = 'auto'; chip.style.padding = '1px 5px'; chip.style.color = FG;
+        chip.textContent = 'Peerd'; chip.style.width = 'auto'; chip.style.padding = '1px 5px'; chip.style.color = '#171824';
       }
       line2.appendChild(chip);
       var tail = doc.createElement('span'); tail.textContent = shortcut ? 'in your toolbar' : 'in your toolbar ↗';
@@ -153,9 +136,9 @@ export function pullInHintInjected(shortcut, iconUrl) {
         shrink();
       };
       var glowOn = function () {
-        box.style.background = '#1A1C1E';
-        box.style.borderColor = '#32353A';
-        box.style.color = '#F3F3EF';
+        box.style.background = '#292B39';
+        box.style.borderColor = '#9FA2B1';
+        box.style.color = '#F7F8FC';
         box.style.boxShadow = '0 16px 44px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.08)';
         box.style.transform = reduce ? 'none' : 'translateY(-1px)';
       };

@@ -200,7 +200,7 @@ export const createVoiceManager = (deps) => {
     const cap = detectCapability(engine, { moonshineHostAvailable: moonshineHostAvailable() });
     if (!cap.engine) {
       const err = new VoiceUnsupportedError(
-        'No transcription engine available. Vendor Moonshine or run peerd in a browser '
+        'No transcription engine available. Vendor Moonshine or run Peerd in a browser '
         + 'with the Web Speech API.',
       );
       patch({ status: 'error', error: errorMessageFor(err) });

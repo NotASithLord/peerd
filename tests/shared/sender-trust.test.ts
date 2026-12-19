@@ -250,6 +250,17 @@ describe('isHomeSender', () => {
     )).toBe(true);
   });
 
+  it('accepts only the exact browser-shell mode query', () => {
+    expect(isHomeSender(
+      { id: ID, url: `${homeUrl}?shell=browser#start`, tab: { id: 12 } }, homeTrust,
+    )).toBe(true);
+    for (const query of ['?shell=other', '?shell=browser&x=1', '?x=1&shell=browser', '?shell=browser?']) {
+      expect(isHomeSender(
+        { id: ID, url: `${homeUrl}${query}`, tab: { id: 12 } }, homeTrust,
+      )).toBe(false);
+    }
+  });
+
   it('rejects no-tab, engine, query, sibling-path, and wrong-origin senders', () => {
     expect(isHomeSender({ id: ID, url: homeUrl }, homeTrust)).toBe(false);
     expect(isHomeSender(

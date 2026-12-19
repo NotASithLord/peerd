@@ -16,14 +16,14 @@ import browser from '/shared/browser-api.js';
 import { makeUiStatePort } from '/shared/cold-port-recovery.js';
 import { makeUiRuntimeClient } from '/shared/ui-runtime-client.js';
 import {
-  makeReconciledUiSender, putUiEffectFailureNotice, redrawForRuntimeMessage,
+  createPageVaultTracker, makeReconciledUiSender, putUiEffectFailureNotice, redrawForRuntimeMessage,
 } from '/shared/ui-effects.js';
 import { App } from './components/app.js';
 import { makeConfirmationAnswer } from './confirmation-answer.js';
 import { classifyBrowserAutomationTarget, createVoiceManager } from '/peerd-runtime/ui.js';
 import { findDenylistMatch } from '/peerd-egress/ui.js';
 import {
-  INITIAL_STATE, putSpawnedSession, reduceChat, resetChatAfterRuntimeLoss,
+  INITIAL_STATE, clearPrivateStateOnLock, putSpawnedSession, reduceChat, resetChatAfterRuntimeLoss,
 } from './chat-reducer.js';
 import { eventBelongsToSidepanelWindow, focusBrowserTab } from './tab-context.js';
 
@@ -32,6 +32,8 @@ import { eventBelongsToSidepanelWindow, focusBrowserTab } from './tab-context.js
 
 /** @type {ChatState} */
 let currentState = INITIAL_STATE;
+const pageVault = createPageVaultTracker();
+const getVaultSnapshot = () => pageVault.snapshot(currentState);
 
 // "Keep peerd as the first tab": the panel that showed the first vault setup
 // offers it once (home/first-tab-prompts.js). The vault shell shows that setup
@@ -75,6 +77,19 @@ const handlePortMessage = (raw) => {
     }
     return true;
   }
+  if (msg.type === 'vault/state') {
+    const locked = /** @type {{ locked?: unknown }} */ (msg).locked;
+    if (locked === true) {
+      pageVault.onVaultSignal(true);
+      if (currentState.vault) {
+        currentState = clearPrivateStateOnLock(currentState, msg);
+        m.redraw();
+      }
+    } else if (locked === false) {
+      pageVault.onVaultSignal(false);
+    }
+    return true;
+  }
   // Everything else folds through the shared pure reducer (DESIGN-12) so home
   // and the side panel stay byte-identical projections of the SW session.
   // §4e: a confirm settle carries WHICH surface answered; the reducer needs to
@@ -84,6 +99,7 @@ const handlePortMessage = (raw) => {
   const next = reduceChat(currentState, folded);
   if (next === currentState) return msg.type === 'state'; // guarded bail / live complement
   currentState = next;
+  pageVault.sync(currentState);
   noteFirstRun();
   // Side-panel-only: the voice manager doesn't survive the panel, so re-enable
   // it on a full snapshot when the persisted setting says it was on.
@@ -94,6 +110,7 @@ const handlePortMessage = (raw) => {
 
 const resetAfterDisconnect = () => {
   console.warn('[sidepanel] SW port disconnected; reconnecting');
+  pageVault.onPortLoss();
   currentState = resetChatAfterRuntimeLoss(currentState);
   m.redraw();
   actorFetchInFlight.clear();
@@ -107,6 +124,7 @@ const statePort = makeUiStatePort({
   onMessage: handlePortMessage,
   onDisconnect: resetAfterDisconnect,
   onStatusChange: () => m.redraw(),
+  onOpen: () => { void reportSidepanelSurface(); },
 });
 const reconcileState = () => statePort.reconcile(() => uiRuntime.send({ type: 'state/get' }));
 /** @param {any} _message @param {unknown} cause */
@@ -320,21 +338,25 @@ let activeTabRefreshGeneration = 0;
 /** @type {number|null} */
 let sidepanelWindowId = null;
 const resolveSidepanelWindowId = async () => {
-  if (Number.isInteger(sidepanelWindowId)) return sidepanelWindowId;
+  if (typeof sidepanelWindowId === 'number' && Number.isInteger(sidepanelWindowId) && sidepanelWindowId >= 0) return sidepanelWindowId;
   try {
     const current = await browser.windows?.getCurrent?.();
-    if (typeof current?.id === 'number' && Number.isInteger(current.id)) {
+    if (typeof current?.id === 'number' && Number.isInteger(current.id) && current.id >= 0) {
       sidepanelWindowId = current.id;
       return sidepanelWindowId;
     }
   } catch { /* fall through to the tab-scoped lookup */ }
   try {
     const current = (await browser.tabs.query({ active: true, currentWindow: true }))[0];
-    if (typeof current?.windowId === 'number' && Number.isInteger(current.windowId)) {
+    if (typeof current?.windowId === 'number' && Number.isInteger(current.windowId) && current.windowId >= 0) {
       sidepanelWindowId = current.windowId;
     }
   } catch { /* the caller keeps the fail-safe unknown state */ }
   return sidepanelWindowId;
+};
+const reportSidepanelSurface = async (visible = true) => {
+  const windowId = visible ? await resolveSidepanelWindowId() : sidepanelWindowId;
+  statePort.post({ type: 'sidepanel/surface', windowId, visible });
 };
 /**
  * @param {number|null} [preferredTabId]
@@ -407,11 +429,22 @@ const onTabUpdated = (tabId, info, tab) => {
 /** @param {number} windowId */
 const onWindowFocusChanged = (windowId) => refreshOptionsActive(null, windowId);
 
+const onClosePanel = async () => {
+  const windowId = await resolveSidepanelWindowId();
+  if (typeof windowId !== 'number' || !Number.isInteger(windowId) || windowId < 0) {
+    return { ok: true, closed: false };
+  }
+  return send({ type: 'sidepanel/close', windowId });
+};
+
 /** @param {string} view */
 const routeArgs = (view) => ({
   state: currentState, send, voiceManager, uiActions, view, optionsActive,
   activeTabStatus, stateFailed: statePort.failed, retryState: statePort.retry,
   firstTabPrompt: firstTab?.view(currentState) ?? null,
+  panelWindowId: sidepanelWindowId,
+  onClosePanel,
+  getVaultSnapshot,
 });
 
 // First-run onboarding is NOT gated here — it lives on the HOME page as a
@@ -444,6 +477,8 @@ export const startSidepanel = () => {
   if (document.documentElement.dataset.peerdBootStage === 'failed') return;
   started = true;
   statePort.start();
+  window.addEventListener('pageshow', () => { void reportSidepanelSurface(true); });
+  window.addEventListener('pagehide', () => { void reportSidepanelSurface(false); });
   document.addEventListener('keydown', onGlobalKeydown);
   if (browser.tabs?.onActivated) {
     browser.tabs.onActivated.addListener(onTabActivated);

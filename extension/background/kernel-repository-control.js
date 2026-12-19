@@ -55,9 +55,6 @@ export const createKernelRepositoryControl = (deps) => {
     if (typeof appId !== 'string') throw Object.assign(new Error('appId-required'), {
       code: 'appId-required', outcomeKnown: true,
     });
-    if (deps.vault.isLocked()) throw Object.assign(new Error('vault-locked'), {
-      code: 'vault-locked', outcomeKnown: true,
-    });
     if (!await deps.catalog.get(appId)) throw Object.assign(new Error('app-not-found'), {
       code: 'app-not-found', outcomeKnown: true,
     });
@@ -134,7 +131,8 @@ export const createKernelRepositoryControl = (deps) => {
     if (context?.signal?.aborted) return failure('repository-call-aborted', true);
     const signal = context?.signal;
     if (operation === 'repository.import') {
-      if (!projection || deps.vault.isLocked()) return failure('vault-locked', true);
+      if (deps.vault.isLocked()) return success({ ok: false, error: 'vault-locked' });
+      if (!projection) return failure('kernel-operation-denied', true);
       const sessionId = await deps.sessionCache?.sessionGet?.('currentSessionId') ?? null;
       let record = await deps.catalog.createImported({
         name: payload.name, ownerSessionId: sessionId,
@@ -258,6 +256,7 @@ export const createKernelRepositoryControl = (deps) => {
       return success({ ok: true, remote });
     }
     if (operation === 'repository.fetch') {
+      if (deps.vault.isLocked()) return success({ ok: false, error: 'vault-locked' });
       const result = await coordinate(appId, async () => {
         const expectedRemote = (await deps.repositories.getRemote(ref))?.url;
         return deps.repositories.fetch(ref, { signal, expectedRemote });
@@ -268,6 +267,7 @@ export const createKernelRepositoryControl = (deps) => {
       return success({ ok: true, result });
     }
     if (operation === 'repository.push') {
+      if (deps.vault.isLocked()) return success({ ok: false, error: 'vault-locked' });
       const result = await quiesce(appId, async () => {
         const expectedRemote = (await deps.repositories.getRemote(ref))?.url;
         await deps.repositories.commitApp(appId, { message: 'checkpoint before push', signal });

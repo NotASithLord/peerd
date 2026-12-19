@@ -1,103 +1,108 @@
-/* peerd options page — full-tab settings surface.
+/* Peerd Settings page: the full-tab settings surface.
  *
- * styles.css (linked first) was written for the ~400px side panel and
- * carries all the component styling this page reuses (provider cards,
- * inputs, memory editors, log rows, modals). This sheet adds ONLY what
- * a full browser tab needs: the two-column shell (nav rail + content
- * column), a readable content max-width, and the locked-vault gate.
+ * Tokens and the base controls come from /shared/coop.css (styles.css imports
+ * it, and the page sets data-ui="coop"). styles.css carries the component
+ * rules this page shares with the side panel. This sheet adds what a full tab
+ * needs: the two-column shell (nav + content column), a readable content
+ * max-width, the row layout, and the locked-vault gate.
  *
- * Brand rule holds here exactly as in the panel: monochrome surfaces,
- * the wordmark is the ONLY color carrier, and failure/error red is the
- * lone semantic exception. No new accent colors.
+ * Home links this sheet too, for the gate and for the Home rules below.
  */
 
+/* why the fixed height: the page is one window in a shell, as in the browser
+ * page. The window scrolls; the nav stays in place. */
 .options-shell {
   flex: 1;
   display: flex;
   align-items: stretch;
-  min-height: 100vh;
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 7px 7px 7px 0;
+  background: var(--elev2);
 }
 
-/* --- nav rail ----------------------------------------------------------- */
+/* --- nav ----------------------------------------------------------------- */
 
 .options-nav {
-  flex: 0 0 220px;
-  border-right: 1px solid var(--border);
-  background: var(--bg-elev);
-  padding: 18px 14px;
+  flex: 0 0 232px;
+  box-sizing: border-box;
+  padding: 12px 11px 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* why sticky: the content column scrolls long (Activity, pricing
-   * table); the nav should stay reachable without scrolling back up. */
-  position: sticky;
-  top: 0;
-  align-self: flex-start;
-  max-height: 100vh;
+  min-height: 0;
   overflow-y: auto;
 }
 
-/* align-self:flex-start keeps the wordmark CONTENT width in the nav column —
- * otherwise the flex column stretches it to the full rail and the intro's
- * terminal rail (::before, inset:0) becomes a long bar right of the blocks. */
-.options-nav .wordmark { margin: 0 0 6px 4px; align-self: flex-start; }
-/* Preview badge sits left-aligned directly under the wordmark (the nav is a
- * column, so styles.css's align-self:center would float it to the middle of
- * the rail). There's room at 220px without widening — just left-align it and
- * match the wordmark's 4px inset. */
-.options-nav .channel-badge { align-self: flex-start; margin: 0 0 14px 4px; }
-/* Preview badge fades in alongside the wordmark's render-in (first open + each
- * time you switch back to the tab — the Wordmark component restarts this by
- * toggling the class). */
-.channel-badge--in { animation: channelBadgeIn 300ms 220ms both; }
-@keyframes channelBadgeIn {
-  from { opacity: 0; transform: translateX(-8px); }
-  to   { opacity: 1; transform: none; }
+/* why align-self: the link is as wide as the drawing, not as wide as the nav. */
+.options-wordmark {
+  align-self: flex-start;
+  display: flex;
+  margin: 0 0 12px 6px;
+  padding: 4px;
+  border-radius: var(--r1);
+  color: var(--text);
+  cursor: pointer;
 }
-@media (prefers-reduced-motion: reduce) {
-  .channel-badge--in { animation: none; }
-}
+.options-wordmark svg { display: block; width: auto; height: 22px; }
 
 .options-nav-group {
-  margin: 14px 4px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--fg-muted);
+  margin: 16px 10px 4px;
+  font: 600 13px/1.3 var(--font-ui);
+  color: var(--secondary);
 }
 .options-nav-group:first-of-type { margin-top: 2px; }
 
 .options-nav-item {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  color: var(--fg-muted);
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
+  font: 600 14px/1.2 var(--font-ui);
+  letter-spacing: -0.016em;
+  color: var(--secondary);
   text-decoration: none;
 }
-.options-nav-item:hover { background: var(--bg); color: var(--fg); }
-/* Active state stays monochrome — weight + surface, never a color. */
+.options-nav-item:hover { background: var(--hover); color: var(--text); }
 .options-nav-item.is-active {
-  background: var(--bg);
-  color: var(--fg);
-  font-weight: 600;
+  background: var(--active);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: 0 1px 4px #14192a0a;
 }
+.options-nav-item:focus-visible { outline-offset: -2px; }
 .options-nav-item .mem-badge { margin-left: auto; }
+
+/* why margin-top auto: the line sits at the end of the nav. */
+.options-nav-channel {
+  margin: auto 10px 0;
+  padding-top: 16px;
+  font-size: 12px;
+  color: var(--secondary);
+}
 
 /* --- content column ------------------------------------------------------ */
 
 .options-content {
   flex: 1;
   min-width: 0;
-  padding: 24px 28px 56px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 28px var(--content-padding) 55px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--bg);
+  box-shadow: 0 2px 8px #18192f05;
 }
 
 .options-page > .actor-isolation-banner {
   border: 1px solid var(--border);
-  border-radius: var(--r2);
+  border-radius: var(--r3);
   margin-bottom: 18px;
 }
 
@@ -105,21 +110,89 @@
  * could never run long; a full tab needs an explicit readable column. */
 .options-page { max-width: 760px; }
 
+/* why the min-height: the title and the Lock button share one line. */
 .options-page > h2 {
-  margin: 0 0 14px;
-  font-size: 18px;
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  margin: 0 0 18px;
+  font: 700 32px/38px var(--font-title);
+  letter-spacing: -0.045em;
 }
+.options-page > button.options-lock { float: right; margin-inline-start: 12px; }
 
-/* Typography parity with the panel's .settings-section-body — the
- * disclosure Section wrapper is gone, so re-scope its body rules here. */
-.options-page h3 { font-size: 13px; font-weight: 600; margin: 16px 0 4px; }
+.options-page h3 {
+  margin: 24px 0 8px;
+  font: 700 20px/26px var(--font-title);
+  letter-spacing: -0.035em;
+  color: var(--text);
+}
 .options-page h3:first-of-type { margin-top: 10px; }
-.options-page p { margin: 0 0 10px; color: var(--fg-muted); font-size: 13px; }
+.options-page p { margin: 0 0 10px; color: var(--secondary); font-size: 13px; }
 .options-page p.error { color: var(--danger-ink); }
 .options-page .hint { font-size: 12px; margin-top: 4px; }
-/* why: the two buttons of the page Discover's Try opens must not touch. */
-.starter-review > button + button { margin-inline-start: 8px; }
+
+/* why here: styles.css removes the outline of a text field, and its field
+ * rule outranks the shared focus rule. */
+.options-page :where(input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* A text-like button keeps its own size on the 38px control scale. */
+.options-page button.linkish {
+  height: auto;
+  min-height: 26px;
+  padding: 2px 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.options-page button.linkish:hover { box-shadow: none; }
+
+/* Rows in place of cards: one 1px line between the items of a list. */
+.options-page .provider-cards { gap: 0; border-bottom: 1px solid var(--border); }
+.options-page .provider-card,
+.options-page .memory-card {
+  padding: 14px 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+}
+.options-page .memory-pane > .memory-card:last-of-type { border-bottom: 1px solid var(--border); }
+.options-page .provider-card-name { font-size: 14px; }
+.options-page .provider-card-form .input-row button { padding: 0 14px; }
+.options-page .dweb-banner,
+.options-page .import-summary {
+  border: 0;
+  border-radius: var(--r3);
+  background: var(--elev);
+  padding: 12px 14px;
+}
+
+.dweb-home-links { display: flex; flex-wrap: wrap; gap: 18px; padding: 10px 2px 4px; }
+
+.options-public-list {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.options-public-list li { border-bottom: 1px solid var(--border); }
+.options-public-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 4px;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 6px;
+}
+.options-public-link:hover { background: var(--hover); }
+.options-public-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.options-public-link strong { font-size: 14px; font-weight: 600; }
+.options-public-link span { font-size: 13px; color: var(--secondary); }
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -132,18 +205,17 @@
   border: 0;
 }
 
-/* Identity replacement is the one destructive action on this page. The
- * semantic error red is the brand rule's sanctioned exception. */
+/* Identity replacement is the one destructive action on this page. */
 .options-page button.danger {
+  border: 1px solid var(--danger);
   background: transparent;
   color: var(--danger-ink);
-  border-color: var(--danger);
 }
 .options-page button.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .identity-replace-confirmation {
   border: 1px solid var(--danger);
-  border-radius: 6px;
-  padding: 10px 12px;
+  border-radius: var(--r3);
+  padding: 12px 14px;
   margin-top: 10px;
 }
 .import-summary h4 {
@@ -159,7 +231,7 @@
   overflow-wrap: anywhere;
   user-select: all;
 }
-.transfer-progress { color: var(--fg); }
+.transfer-progress { color: var(--text); }
 .transfer-progress-row {
   display: flex;
   align-items: center;
@@ -167,46 +239,29 @@
   margin-top: 6px;
 }
 .transfer-progress-row .transfer-progress { margin: 0; }
-.options-page .transfer-status--success { color: var(--fg); }
+.options-page .transfer-status--success { color: var(--text); }
 .options-page .transfer-status--error { color: var(--danger-ink); }
 .identity-replace-confirmation:focus { outline: 2px solid var(--danger); outline-offset: 2px; }
 
-/* why transfer controls use neutral ink: cyan with light text misses AA text
- * contrast in light mode, while the product's surface language is monochrome.
- * The stronger neutral borders also keep form boundaries and focus visible. */
-.transfer-section button { min-height: 44px; }
-.transfer-section button:not(.secondary):not(.danger) {
-  background: var(--fg);
-  color: var(--bg);
-}
-.transfer-section button.secondary { border-color: var(--border-strong); }
-.transfer-section input[type="password"] {
-  box-sizing: border-box;
-  min-height: 44px;
-  border-color: var(--border-strong);
-}
+.transfer-section input[type="password"] { box-sizing: border-box; }
 .transfer-section input[type="file"] {
+  display: block;
   box-sizing: border-box;
-  min-height: 44px;
-  color: var(--fg);
+  min-height: var(--control-height);
+  margin-top: 6px;
+  color: var(--text);
 }
+.transfer-section .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .transfer-section input[type="file"]::file-selector-button {
-  min-height: 44px;
+  height: var(--control-height);
   margin-inline-end: 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
   background: var(--bg);
-  color: var(--fg);
-  font: inherit;
+  color: var(--text);
+  font: 600 14px/1.2 var(--font-ui);
   cursor: pointer;
-}
-.transfer-section input[type="password"]:focus,
-.transfer-section input[type="password"]:focus-visible,
-.transfer-section input[type="file"]:focus-visible,
-.transfer-section button:focus-visible {
-  border-color: var(--fg);
-  outline: 2px solid var(--fg);
-  outline-offset: 2px;
 }
 
 /* --- vault gate ----------------------------------------------------------- */
@@ -219,6 +274,13 @@
   min-height: 100vh;
   padding: 40px 16px;
 }
+/* why: the network choice page fills the page width; it is not a centered
+ * column, and it sets its own padding. */
+.options-gate:has(.first-visit) {
+  display: block;
+  min-height: 0;
+  padding: 0;
+}
 .options-gate-card {
   max-width: 420px;
   display: flex;
@@ -227,7 +289,6 @@
   text-align: center;
   gap: 12px;
 }
-.options-gate-card .wordmark { --wm-size: 36px; }
 .options-gate-card h2 { margin: 6px 0 0; font-size: 17px; font-weight: 600; }
 .options-gate-card p { margin: 0; color: var(--fg-muted); font-size: 13px; }
 
@@ -273,7 +334,7 @@
 
 /* Favorite: glyph carries the state, amber-gold fill is the splash of color
    (used by the per-card star AND the header favorites-only toggle). */
-.library-star.is-on { color: var(--amber); }
+.library-star.is-on { color: var(--warn); }
 /* The manual ↻ spins while a refresh is in flight (brand cadence 0.85s). */
 .library-refresh.is-spinning { animation: library-spin 0.85s linear infinite; }
 @keyframes library-spin { to { transform: rotate(360deg); } }
@@ -351,11 +412,10 @@
 
 /* ── Discover (the dweb app store, 2a flow) ────────────────────────────────
    One view with sub-pages: a start list while the peer network is off, a tile
-   grid while it is on, and a page per app and per maker. Surfaces stay
-   monochrome; the only colour is each letter avatar's brand tone (set inline
-   from a token). The type scale mirrors the design-system classes the frames
+   grid while it is on, and a page per app and per maker. Surfaces use
+   neutrals with the one accent, and a letter avatar is neutral too. The type scale mirrors the design-system classes the frames
    use, scoped to Discover. (The flat .peerd-disc-row list below is Contacts.) */
-.disc-home .type-hero { font-family: var(--font-display); font-size: clamp(32px, 4vw, 54px); line-height: 1; font-weight: 700; letter-spacing: -0.05em; }
+.disc-home .type-hero { font: 700 32px/38px var(--font-title); letter-spacing: -.045em; }
 .disc-home .type-page-title { font-size: 18px; line-height: 1.45; font-weight: 600; }
 .disc-home .type-heading { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .disc-home .type-subheading { font-size: 14px; line-height: 1.45; font-weight: 600; }
@@ -407,14 +467,6 @@
 .disc-note-box { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--r3); background: var(--elev); }
 .disc-note-icon { flex: none; display: flex; color: var(--text); padding-top: 2px; }
 .disc-note-box p { margin: 0; color: var(--text); }
-
-/* Letter avatar: one letter on the app's or maker's brand tone. */
-.disc-letter { flex: none; display: flex; align-items: center; justify-content: center; color: var(--on-accent-aa); font-family: var(--font-display); font-weight: 700; line-height: 1; letter-spacing: -0.04em; }
-.disc-letter--tile { width: 56px; height: 56px; border-radius: 14px; font-size: 25px; }
-.disc-letter--page { width: 72px; height: 72px; border-radius: 18px; font-size: 32px; }
-.disc-letter--row { width: 48px; height: 48px; border-radius: 12px; font-size: 21px; }
-.disc-letter--person { width: 64px; height: 64px; border-radius: 50%; font-family: inherit; font-weight: 600; font-size: 27px; letter-spacing: 0; }
-.disc-letter--chip { width: 40px; height: 40px; border-radius: 10px; font-size: 18px; }
 
 /* Tiles share the Library's card skeleton, so the two home tabs read as one
    surface. */
@@ -632,8 +684,8 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 .peerd-net-graph { display: block; width: 100%; max-width: 560px; height: auto; margin: 4px auto; }
 
 /* The "You" hub — neutral fill, a pulsing distributed-magenta ring. */
-.pn-self { fill: var(--bg); stroke: var(--magenta); stroke-width: 2; }
-.pn-self-ring { fill: none; stroke: var(--magenta); stroke-width: 1.5; opacity: 0.5; animation: pn-pulse 2.4s ease-in-out infinite; }
+.pn-self { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
+.pn-self-ring { fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: 0.5; animation: pn-pulse 2.4s ease-in-out infinite; }
 .pn-self-label { fill: var(--fg); font-size: 12px; font-weight: 600; }
 @keyframes pn-pulse { 0%, 100% { opacity: 0.18; stroke-width: 1; } 50% { opacity: 0.6; stroke-width: 2.5; } }
 
@@ -644,9 +696,9 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 
 /* Edges colored by the REAL ICE path — the honest-infrastructure beat. */
 .pn-edge { stroke-width: 1.4; opacity: 0.55; fill: none; }
-.pn-edge--direct     { stroke: var(--green); }
-.pn-edge--stun       { stroke: var(--cyan); }
-.pn-edge--relay      { stroke: var(--amber); stroke-dasharray: 5 4; }
+.pn-edge--direct     { stroke: var(--ok); }
+.pn-edge--stun       { stroke: var(--accent); }
+.pn-edge--relay      { stroke: var(--warn); stroke-dasharray: 5 4; }
 .pn-edge--gossip     { stroke: var(--border); stroke-dasharray: 2 4; opacity: 0.5; }
 .pn-edge--bootstrap  { stroke: var(--fg-muted); opacity: 0.6; }
 .pn-edge--connecting { stroke: var(--fg-muted); stroke-dasharray: 2 4; opacity: 0.4; animation: pn-blink 1.3s ease-in-out infinite; }
@@ -676,16 +728,29 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 /* The peer roster (list mirror of the graph — also the a11y fallback). */
 .peerd-net-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .peerd-net-row {
-  display: grid; grid-template-columns: 14px 1fr auto auto; align-items: center; gap: 10px;
+  display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 10px;
   padding: 7px 10px; border-radius: var(--radius); font-size: 13px;
 }
+.peerd-net-tech-list .peerd-net-row {
+  grid-template-columns: 14px 1fr auto auto;
+}
+.peerd-net-details, .dweb-details {
+  font-size: 12.5px; color: var(--fg-muted);
+}
+.peerd-net-details summary, .dweb-details summary {
+  cursor: pointer; user-select: none; color: var(--fg-muted); font-weight: 500;
+}
+.peerd-net-details .peerd-net-tech-facts { margin-top: 8px; }
+.peerd-net-details .peerd-net-tech-list { margin-top: 6px; }
+.dweb-details { margin-top: 6px; }
+.dweb-details p { margin: 4px 0 0; }
 .peerd-net-row:hover { background: var(--bg-elev); }
 .peerd-net-swatch { width: 10px; height: 10px; border-radius: 50%; }
 .peerd-net-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peerd-net-did { color: var(--fg-muted); font-family: var(--font-mono); font-size: 11px; }
 .peerd-net-path { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--fg-muted); white-space: nowrap; }
 .peerd-net-path--direct { color: var(--ok); border-color: var(--ok); }
-.peerd-net-path--stun   { color: var(--cyan); border-color: var(--cyan); }
+.peerd-net-path--stun   { color: var(--accent); border-color: var(--accent); }
 .peerd-net-path--relay  { color: var(--warn); border-color: var(--warn); }
 .peerd-net-path--bootstrap { color: var(--fg-muted); border-color: var(--border); }
 
@@ -725,10 +790,10 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 .lm-link:hover { color: var(--fg); }
 .lm-meta { font-size: 11px; color: var(--fg-muted); }
 /* why italic and not a color: an unverified size is a caveat on the number next
-   to it, and the brand rule keeps accent color for the wordmark/orb. */
+   to it, and the brand rule keeps the accent color for interaction. */
 .lm-caveat { font-style: italic; }
 .lm-state { font-size: 13px; margin: 10px 0; color: var(--fg-muted); }
-.lm-state.ok { color: var(--green); }
+.lm-state.ok { color: var(--ok); }
 .lm-state.bad { color: var(--danger); }
 .lm-actions { display: flex; gap: 8px; }
 /* One block per on-device model. The hairline separates stacked models without
@@ -736,105 +801,88 @@ button.disc-danger:hover { background: color-mix(in srgb, var(--danger) 10%, tra
 .lm-model + .lm-model { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
 .lm-model:last-child .lm-actions:empty { display: none; }
 
-/* ── settings rows (P1) ─────────────────────────────────────────────────────
+/* ── settings rows ──────────────────────────────────────────────────────────
    One setting per row: label + state pill, a present-tense summary of where you
    stand, the control on the right, and the long rationale collapsed behind "Why
-   this matters". Replaces the h3 + two-paragraph + inverse-labelled-button block
-   that made every setting look equally important and hid its state in prose.
+   this matters". Rows are separated by one 1px line.
 
    Everything below is token-driven, so dark is inherited rather than restated —
-   the only literals are geometry. Density is deliberate: this page already runs
-   at 11-13px, so the row buys its clarity by collapsing prose, not by adding
-   whitespace. */
-.set-band { margin: 0 0 14px; }
+   the only literals are geometry. */
+.set-band { margin: 0 0 18px; }
 .set-band-head {
-  display: flex; align-items: baseline; gap: 7px; padding: 12px 0 5px;
+  display: flex; align-items: baseline; gap: 8px; padding: 14px 2px 8px;
 }
-.set-band-name {
-  font: 600 9.5px/1 var(--mono);
-  letter-spacing: .09em; text-transform: uppercase; color: var(--text);
-}
-.set-band-sub { font-size: 10px; color: var(--fg-muted); }
+.set-band-name { font: 600 13px/1.3 var(--font-ui); color: var(--secondary); }
+.set-band-sub { font-size: 12px; color: var(--secondary); }
 /* The safety band is the ONE raised, ruled group — a user skimming for "what can
-   peerd do to me" finds those rows without reading any copy. */
+   Peerd do to me" finds those rows without reading any copy. */
 .set-band.is-safety .set-band-rows {
   background: var(--elev);
   border-left: 2px solid var(--text);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--r3) var(--r3) 0;
+  padding: 0 14px;
 }
-.set-band.is-safety .set-band-head { padding-top: 11px; }
 
 .set-row { border-top: 1px solid var(--border); }
 .set-band-rows > .set-row:first-child { border-top: 0; }
 .set-row-main {
-  display: flex; align-items: flex-start; gap: 10px; padding: 7px 13px 8px;
+  display: flex; align-items: flex-start; gap: 16px; min-height: 49px; padding: 14px 2px;
 }
 .set-row-text { flex: 1; min-width: 0; }
-.set-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.set-row-label { font: 600 12.5px/1.3 var(--sans); }
+.set-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.set-row-label { font: 600 14px/1.3 var(--font-ui); }
 /* Non-safety rows sit at weight 500 — the tier difference, without a second colour. */
 .set-band:not(.is-safety) .set-row-label { font-weight: 500; }
-.set-row-summary {
-  margin: 2px 0 0; font: 400 11px/1.45 var(--sans); color: var(--fg-muted);
+.options-page .set-row-summary {
+  margin: 3px 0 0; font: 400 13px/1.45 var(--font-ui); color: var(--secondary);
 }
-.set-row-control { flex: 0 0 auto; padding-top: 1px; }
-.set-row-children { padding: 0 13px 9px 13px; }
+.set-row-control { flex: 0 0 auto; }
+.set-row-children { padding: 0 2px 14px; }
 
 .set-pill {
-  font: 600 8.5px/1 var(--mono); letter-spacing: .06em;
-  padding: 2px 5px; border-radius: 4px; color: var(--fg-muted);
+  font: 600 11px/1 var(--font-ui);
+  padding: 3px 6px; border-radius: 6px; color: var(--secondary);
   border: 1px solid var(--border);
 }
-.set-pill.is-on { color: var(--text); border-color: var(--text); }
+.set-pill.is-on { color: var(--text); border-color: var(--border-strong); }
 .set-badge {
-  font: 600 8.5px/1 var(--mono); letter-spacing: .05em;
-  padding: 2px 5px; border-radius: 4px; color: var(--fg-muted);
-  border: 1px dashed var(--border);
+  font: 600 11px/1 var(--font-ui);
+  padding: 3px 6px; border-radius: 6px; color: var(--secondary);
+  border: 1px dashed var(--border-strong);
 }
 
-.set-why {
-  display: inline-flex; align-items: center; gap: 4px; margin-top: 4px;
-  padding: 0; background: none; border: 0; cursor: pointer;
-  font: 500 10px/1 var(--sans); color: var(--fg-muted);
+/* why the size reset: the base button is a 38px filled control, and this one
+   is a line of text. */
+button.set-why {
+  display: inline-flex; align-items: center; gap: 4px; height: auto; margin-top: 6px;
+  padding: 0; background: none; border: 0; border-radius: 3px; cursor: pointer;
+  font: 600 13px/1.2 var(--font-ui); color: var(--secondary);
 }
-.set-why:hover { color: var(--text); }
+button.set-why:hover { box-shadow: none; color: var(--text); }
 .set-why[aria-expanded="true"] { color: var(--text); }
-.set-why:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 3px; }
+.set-why:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .set-why-chev { transition: transform .12s ease; }
 .set-why-chev.is-open { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .set-why-chev { transition: none; } }
-.set-why-body {
-  margin: 0 13px 9px; padding: 9px 10px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--bg);
-  font: 400 11px/1.5 var(--sans); color: var(--fg-muted);
+.options-page .set-why-body {
+  margin: 0 2px 14px; padding: 12px 14px;
+  border-radius: var(--r3); background: var(--elev);
+  font: 400 13px/1.5 var(--font-ui); color: var(--secondary);
 }
+/* why: the safety band has the same fill, so its rationale takes the page fill. */
+.options-page .set-band.is-safety .set-why-body { background: var(--bg); }
 
-/* Toggle. A button with role=switch, so state lives on the element the pointer
-   hits rather than in a visual only. */
-.set-toggle {
-  display: inline-flex; align-items: center; width: 30px; height: 17px;
-  padding: 0 2px; border-radius: 9px; cursor: pointer;
-  background: var(--elev2); border: 1px solid var(--border);
-  transition: background .12s ease, border-color .12s ease;
-}
-.set-toggle.is-on {
-  background: var(--text); border-color: var(--text); justify-content: flex-end;
-}
-.set-toggle-knob {
-  width: 11px; height: 11px; border-radius: 50%; background: var(--fg-muted);
-  transition: background .12s ease;
-}
-.set-toggle.is-on .set-toggle-knob { background: var(--bg); }
+/* The switch is the shared .pd-switch. These two states are local: a save in
+   progress, and a setting that is not available. */
 .set-toggle.is-busy { opacity: .5; cursor: progress; }
-.set-toggle.is-na { border-style: dashed; cursor: not-allowed; opacity: .55; }
-/* why an outline, not a --border ring: the ring measured 1.2:1 against the
-   page, invisible, and computed to none in forced-colors mode. */
-.set-toggle:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) {
-  .set-toggle, .set-toggle-knob { transition: none; }
-}
-.set-select {
-  height: 24px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg); color: var(--text); font: 400 11px/1 var(--sans);
-}
-.set-select:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.set-toggle.is-na { cursor: not-allowed; }
+.set-select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.skills-view { display: flex; flex-direction: column; gap: 14px; }
+.skills-install { padding: 0 0 14px; border-bottom: 1px solid var(--border); }
+.skills-install textarea { width: 100%; font-family: var(--font-mono); font-size: 12px; }
+.skills-list { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--border); }
+.skills-list > .set-row:first-child { border-top: 0; }
+.skills-row-controls { display: flex; align-items: center; gap: 10px; }
+.skills-meta { margin: 4px 0 0; font-size: 12px; color: var(--secondary); }
+.skills-version { font-size: 12px; color: var(--secondary); }
+.skills-remove { color: var(--danger-ink); }

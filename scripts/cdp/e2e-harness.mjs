@@ -237,11 +237,8 @@ export const NARROW_PANEL_METRICS = Object.freeze({ width: 310, height: 900, dev
 const STABLE_STYLE_ID = 'e2e-visual-stable';
 
 // why: reduced motion preserves the visible state of filled animations.
-// Hide the caret and random canvas. Fix the random send color for comparison.
-export const VISUAL_STABLE_CSS =
-  '*{caret-color:transparent!important}'
-  + '.input-bar .composer-slot{--send-accent:var(--cyan)!important}'
-  + 'canvas.code-stream{display:none!important}';
+// Hide the caret.
+export const VISUAL_STABLE_CSS = '*{caret-color:transparent!important}';
 
 const stableStyleSource = `(() => {
   const install = () => {
@@ -505,7 +502,8 @@ export async function attach(wsUrl, onEvent, { commandTimeoutMs = 180_000 } = {}
     const finish = (m) => {
       clearTimeout(timer);
       pending.delete(i);
-      if (m.error) rej(m.error instanceof CDPSessionDetachedError ? m.error : new Error(`${method}: ${m.error.message}`));
+      if (m.error) rej(m.error instanceof CDPSessionDetachedError ? m.error
+        : Object.assign(new Error(`${method}: ${m.error.message}`), { method, code: m.error.code }));
       else res(m.result);
     };
     pending.set(i, { sessionId, finish,
@@ -564,16 +562,43 @@ export async function waitFor(fn, { budgetMs = READY_BUDGET_MS, pollMs = POLL_MS
 // ---- CDP HTTP endpoints -----------------------------------------------------
 const cdpList = (port) => fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
 
-async function waitForCdpPort(profile) {
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 120; i++) {
+export function chromeDiagnostics(binary, version, stderr) {
+  // why: Chrome can stop before it serves /json/version.
+  if (!version && binary) {
     try {
-      const port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10);
-      if (port > 0 && (await fetch(`http://127.0.0.1:${port}/json/version`)).ok) return port;
-    } catch { /* not up yet */ }
-    await sleep(250);
+      version = execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL' }).trim();
+    } catch { /* Keep the original failure. */ }
   }
-  throw new Error('CDP endpoint never came up');
+  console.error(`Chrome version: ${version || 'unavailable'}\nChrome stderr tail:\n${stderr || '(empty)'}`);
+}
+
+export async function cdpJson(port, path, method = 'GET', timeoutMs = 30_000) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/${path}`, { method, signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (error) {
+    throw new Error(`CDP ${method} /json/${path} ${signal.aborted ? 'timed out' : error.message}`, { cause: error.cause ?? error });
+  }
+}
+
+export async function waitForCdpPort(profile) {
+  const deadline = Date.now() + 90_000;
+  let port, remaining;
+  while (Date.now() < deadline) {
+    try {
+      port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').match(/^(\d{1,5})\r?\n/)?.[1]);
+      remaining = deadline - Date.now();
+      if (port > 0 && port <= 65535 && remaining > 0) {
+        const version = await cdpJson(port, 'version', 'GET', remaining);
+        if (!version?.webSocketDebuggerUrl) throw new Error('Missing webSocketDebuggerUrl in /json/version');
+        if (Date.now() < deadline) return { port, version };
+      }
+    } catch (error) { if (error.code !== 'ENOENT' && error.cause?.code !== 'ECONNREFUSED') throw error; }
+    if ((remaining = deadline - Date.now()) > 0) await sleep(Math.min(POLL_MS, remaining));
+  }
+  throw new Error(`CDP startup timed out: ${port > 0 && port <= 65535 ? '/json/version' : 'DevToolsActivePort'}`);
 }
 
 export const PEERD_BACKGROUND_ENTRIES = Object.freeze([
@@ -667,6 +692,7 @@ export async function launchPeerd({
   interceptModel = true, resumeAuxiliaryWorkers = true, captureBootTimeline = false, beforePanelNavigate,
   panelPath = 'sidepanel/sidepanel.html', expectedBackgroundEntry, proxyServer,
   webRtcLoopbackAcceptance = false,
+  enableWebGl = false,
   enforceWebSecurity = false, headless = process.env.PEERD_BROWSER_WINDOW_EVIDENCE !== '1',
 } = {}) {
   const launchStartedAt = hostMonotonicMs();
@@ -686,6 +712,7 @@ export async function launchPeerd({
 
   const chrome = spawn(CHROME, [
     ...(headless ? ['--headless=new'] : ['--window-size=1440,1000', '--window-position=0,0']), '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     // Browser-policy fixtures need public-looking names while their local HTTP
     // servers stay deterministic and offline. Reserved .test names preserve the
     // documented DNS-resolution residual without weakening localhost coverage.
@@ -712,7 +739,7 @@ export async function launchPeerd({
       `http://${NETWORK_GUARD_OWNED_HOST}:${NETWORK_GUARD_CONTROLLER_PORT}`,
       `http://${NETWORK_GUARD_UNRELATED_HOST}:${NETWORK_GUARD_CONTROLLER_PORT}`,
     ].join(',')}`,
-    '--disable-gpu', ...sandboxLaunchArgs(),
+    ...(enableWebGl ? ['--enable-unsafe-swiftshader'] : ['--disable-gpu']), ...sandboxLaunchArgs(),
     '--enable-unsafe-extension-debugging',
     `--ignore-certificate-errors-spki-list=${[
       GIT_FIXTURE_SPKI_SHA256_BASE64,
@@ -741,9 +768,9 @@ export async function launchPeerd({
   process.on('exit', cleanup);
   process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
-  let port;
+  let port, version;
   try {
-    port = await waitForCdpPort(profile);
+    ({ port, version } = await waitForCdpPort(profile));
   } catch (error) {
     cleanup();
     const diagnostics = chromeErr.trim();
@@ -763,8 +790,7 @@ export async function launchPeerd({
   // browser target and leave the conn open so the setting persists for the run.
   let browserConn = null;
   try {
-    const ver = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json());
-    browserConn = await attach(ver.webSocketDebuggerUrl);
+    browserConn = await attach(version.webSocketDebuggerUrl);
     await browserConn.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
   } catch { /* download redirect is best-effort; never block the run on it */ }
 

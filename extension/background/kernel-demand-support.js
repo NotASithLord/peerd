@@ -85,8 +85,12 @@ export const createKernelDemandSupport = (deps) => {
     appFiles: /** @type {any} */ (repositories.appFiles),
   });
   const directRoutes = Object.freeze({
-    ...makePacedOriginRoutes({ originPacing, normalizeApiOrigin }),
-    ...makeKernelLearnedOriginRoutes({ learnedOrigins }),
+    ...makePacedOriginRoutes({
+      originPacing, normalizeApiOrigin, isVaultLocked: () => deps.vault.isLocked(),
+    }),
+    ...makeKernelLearnedOriginRoutes({
+      learnedOrigins, isVaultLocked: () => deps.vault.isLocked(),
+    }),
     'debug/pacing': async (/** @type {any} */ message = {}) => {
       const origin = normalizeApiOrigin(message.origin);
       if (deps.settingsStore.get().devMode === true && origin && typeof message.status === 'number') {
@@ -116,7 +120,9 @@ export const createKernelDemandSupport = (deps) => {
       settingsStore: deps.settingsStore,
       isAllowed: deps.isTrustedSender,
     }),
-    ...createKernelSiteClientRoutes({ isAllowed: deps.isOptionsSender }),
+    ...createKernelSiteClientRoutes({
+      isAllowed: deps.isOptionsSender, isVaultLocked: () => deps.vault.isLocked(),
+    }),
     'audit/voice-fetch': makeKernelVoiceAuditRoute({
       auditLog: deps.auditLog,
       isAllowed: deps.isVoiceSender,
@@ -138,6 +144,8 @@ export const createKernelDemandSupport = (deps) => {
       dwebEnabled: deps.dwebEnabled,
       normalizeVariant: deps.normalizeVariant,
       normalizeEngine: deps.normalizeEngine,
+      isVaultLocked: () => deps.vault.isLocked(),
+      captureUnlockAuthority: deps.captureUnlockAuthority,
       onChanging: deps.onSettingsChanging,
       onChanged: deps.onSettingsChanged,
       pushState: deps.pushState,

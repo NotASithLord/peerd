@@ -1,4 +1,5 @@
 import { describe, test, expect } from 'bun:test';
+import { createLibrary } from '../../extension/peerd-distributed/apps/library.js';
 import { generateIdentity } from '../../extension/peerd-distributed/identity/keypair.js';
 import {
   buildMeta, verifyMeta, metaWellFormed, dwappId, metaDwappId, MetaRejectedError, MAX_DESC,
@@ -66,4 +67,71 @@ test('WASM discovery claims are optional, bounded and signed with their version 
     expect(await verifyMeta({...card,value:{...card.value,head:{...card.value.head,includes_wasm:!includes_wasm}}})).toBe(false);
     expect(metaWellFormed({...card,value:{...card.value,head:{...card.value.head,includes_wasm:'true'}}})).toBe(false);
   }
+});
+
+describe('signed app versions', () => {
+  const fields = { slug: 'notes', name: 'Notes', head: head(), seq: 1 };
+  const based_on = { publisher: 'did:key:source', dwapp_id: 'b'.repeat(64), version_id: 'v1' };
+
+  test('cards without version details still verify', async () => {
+    const card = await buildMeta(fields, await generateIdentity());
+    expect(Object.hasOwn(card.value, 'based_on')).toBe(false);
+    expect(Object.hasOwn(card.value, 'changes')).toBe(false);
+    expect(await verifyMeta(card)).toBe(true);
+  });
+
+  test('the verifier and Library accept signed version details at the field limits', async () => {
+    const source = { ...based_on, publisher: 'did:key:' + 'a'.repeat(248), version_id: 'v'.repeat(128) };
+    const changes = 'x'.repeat(280);
+    const card = await buildMeta({ ...fields, based_on: source, changes }, await generateIdentity());
+    expect(await verifyMeta(card)).toBe(true);
+    const library = createLibrary();
+    expect(library.put(await metaDwappId(card), card)).toBe(true);
+    expect(library.rows()[0]).toMatchObject({ based_on: source, changes });
+  });
+
+  test('a different source or note breaks the signature', async () => {
+    const card = await buildMeta({ ...fields, based_on, changes: 'Faster search' }, await generateIdentity());
+    for (const patch of [{ based_on: { ...based_on, dwapp_id: 'c'.repeat(64) } }, { changes: 'New search' }]) {
+      const altered = { ...card, value: { ...card.value, ...patch } };
+      expect(metaWellFormed(altered)).toBe(true);
+      expect(await verifyMeta(altered)).toBe(false);
+    }
+  });
+
+  test('the builder and relay reject malformed or oversized version details', async () => {
+    const identity = await generateIdentity();
+    const card = await buildMeta(fields, identity);
+    for (const patch of [
+      { changes: 'x'.repeat(281) }, { changes: 1 }, { changes: null }, { based_on: null },
+      { based_on: 'source' }, { based_on: [] }, { based_on: {} },
+      ...[{ publisher: 'did:key:' + 'x'.repeat(249) }, { publisher: 'invalid' }, { publisher: 1 },
+        { dwapp_id: 'A'.repeat(64) }, { dwapp_id: 'a'.repeat(63) }, { dwapp_id: '1'.repeat(65) },
+        { dwapp_id: 42 }, { version_id: 'v'.repeat(129) }, { version_id: 3 }, { version_id: null },
+      ].map((change) => ({ based_on: { ...based_on, ...change } })),
+    ]) {
+      expect(metaWellFormed({ ...card, value: { ...card.value, ...patch } })).toBe(false);
+      await expect(buildMeta({ ...fields, ...patch } as Parameters<typeof buildMeta>[0], identity))
+        .rejects.toBeInstanceOf(MetaRejectedError);
+    }
+    expect(metaWellFormed({ ...card, value: { ...card.value, extra: 'a'.repeat(4096) } })).toBe(false);
+  });
+
+  test('a release with long Git history keeps the note within the old verifier limit', async () => {
+    const changes = '字'.repeat(280);
+    const card = await buildMeta({ ...fields, based_on, changes,
+      head: { ...head(), changelog: 'g'.repeat(1200) } }, await generateIdentity());
+    expect(card.value.changes).toBe(changes);
+    expect(await verifyMeta(card)).toBe(true);
+  });
+
+  test('the same maker can name a different app as the source but cannot name this app', async () => {
+    const identity = await generateIdentity();
+    for (const slug of ['notes', 'other']) {
+      const source = { publisher: identity.did, dwapp_id: await dwappId(identity.did, slug) };
+      const card = await buildMeta({ ...fields, based_on: source }, identity);
+      expect(card.value.based_on).toEqual(slug === fields.slug ? undefined : source);
+      expect(await verifyMeta(card)).toBe(true);
+    }
+  });
 });

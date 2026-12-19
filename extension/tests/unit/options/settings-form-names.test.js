@@ -172,3 +172,42 @@ describe('options.settings-form-names', () => {
     } finally { unmount(); }
   });
 });
+describe('options.shell', () => {
+  it('the nav mark is one drawing that opens Home; no letter blocks and no channel badge', async () => {
+    const { root, unmount } = await mountShell('behavior');
+    try {
+      const mark = need(root, '.options-nav [role="link"]');
+      expect(mark.getAttribute('aria-label')).toBe('Peerd: back to home');
+      expect(mark.getAttribute('tabindex')).toBe('0');
+      expect(mark.querySelectorAll('svg path').length).toBe(5);
+      expect(need(mark, 'svg').getAttribute('aria-hidden')).toBe('true');
+      expect(root.querySelector('.wordmark, .block, .channel-badge')).toBe(null);
+      expect(need(root, '.options-nav-item[aria-current="page"]').textContent).toBe('Behavior');
+    } finally { unmount(); }
+  });
+
+  it('Lock sends vault/lock once per press and says so when the lock fails', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const sent = /** @type {any[]} */ ([]);
+    let reply = { ok: true };
+    const send = async (/** @type {any} */ msg) => {
+      if (msg.type !== 'vault/lock') return shellSend(msg);
+      sent.push(msg);
+      return reply;
+    };
+    m.mount(root, { view: () => m(OptionsApp, { state: UNLOCKED_STATE, send, section: 'vault' }) });
+    try {
+      const lock = /** @type {HTMLButtonElement} */ (need(root, '.options-page > button.options-lock'));
+      expect(lock.textContent).toBe('Lock');
+      lock.click(); lock.click();
+      await flush();
+      expect(sent).toEqual([{ type: 'vault/lock' }]);
+      expect(root.querySelector('.options-page > p[role="alert"]')).toBe(null);
+      reply = { ok: false };
+      lock.click();
+      await flush();
+      expect(need(root, '.options-page > p[role="alert"]').textContent).toBe('Peerd could not lock the vault. Try again.');
+    } finally { m.mount(root, null); root.remove(); }
+  });
+});

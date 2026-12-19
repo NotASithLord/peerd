@@ -201,13 +201,17 @@ export const createMemoryStore = ({ idb, now = () => Date.now() }) => {
    * local edits. Returns counts.
    *
    * @param {{ docs?: MemoryDoc[] } | null | undefined} payload  an exportAll() blob
+   * @param {{ isCurrent?: () => boolean }} [options]
    */
-  const importAll = async (payload) => {
+  const importAll = async (payload, options = {}) => {
+    const isCurrent = typeof options?.isCurrent === 'function' ? options.isCurrent : () => true;
     const docs = Array.isArray(payload?.docs) ? payload.docs : [];
     let written = 0; let skipped = 0;
     for (const incoming of docs) {
+      if (!isCurrent()) throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
       if (!incoming?.id || typeof incoming.body !== 'string') { skipped++; continue; }
       const existing = await getById(incoming.id);
+      if (!isCurrent()) throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
       if (existing && existing.updatedAt >= incoming.updatedAt) { skipped++; continue; }
       await idb.put(STORE, incoming);
       written++;

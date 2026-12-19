@@ -29,7 +29,7 @@ const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice('--
 const selected = (s) => {
   if (ONLY.length) return ONLY.includes(s.name);
   if (FUNCTIONAL_ONLY) return s.kind === 'functional';
-  if (VISUAL_ONLY) return s.kind === 'visual';
+  if (VISUAL_ONLY) return (s.kind === 'visual' || s.visual === true);
   return true;
 };
 

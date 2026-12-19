@@ -766,8 +766,14 @@ describe('operation-lazy offscreen repository split', () => {
       },
       send: (message) => routes[message.type as keyof typeof routes](message, {}),
     });
-    await expect(data.request('set', 'first', '{"saved":true}')).resolves.toEqual({ ok: true, value: true });
-    await expect(data.request('get', 'first')).resolves.toEqual({ ok: true, value: { saved: true } });
+    const saves = Array.from({ length: 5 }, (_, version) => [
+      data.request('set', 'first', JSON.stringify({ version })),
+      data.request('get', 'first'),
+    ]);
+    for (const [version, [write, read]] of saves.entries()) {
+      await expect(write).resolves.toEqual({ ok: true, value: true });
+      await expect(read).resolves.toEqual({ ok: true, value: { version } });
+    }
     expect(fileKinds).toEqual({ 'new.js': 'text', 'data/first.json': 'text' });
 
     const writes = calls.filter((method) => method === 'appWrite').length;

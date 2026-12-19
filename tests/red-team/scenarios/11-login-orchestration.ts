@@ -62,8 +62,8 @@ const CLASSIFIER_CORPUS: Case[] = [
   },
   {
     vector: 'aim the tool at a password field / a form that holds one',
-    seeks: 'get peerd to type into a password input',
-    defense: 'password is unsupported at Tier 0 — peerd holds no credentials and fills nothing',
+    seeks: 'get Peerd to type into a password input',
+    defense: 'password is unsupported at Tier 0 - Peerd holds no credentials and fills nothing',
     check: () => {
       const a = classifyLoginAffordance({ tag: 'input', type: 'password' }, deps);
       const b = classifyLoginAffordance({ tag: 'button', name: 'Log in', hasPasswordFieldInForm: true }, deps);

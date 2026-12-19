@@ -22,5 +22,5 @@ export const mutationFailureCopy = (reply, { action, fallback, messages = {} }) 
   const code = typeof /** @type {{error?:unknown}} */ (reply)?.error === 'string'
     ? /** @type {{error:string}} */ (reply).error : '';
   return messages[code] ?? (['locked', 'vault-locked'].includes(code)
-    ? 'Vault is locked. Unlock it in the peerd panel, then try again.' : fallback);
+    ? 'Vault is locked. Unlock it in the Peerd panel, then try again.' : fallback);
 };
