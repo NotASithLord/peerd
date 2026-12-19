@@ -183,7 +183,7 @@ describe('closing the side panel', () => {
     const { closePanel, calls } = attachCloser({
       close: async ({ windowId }) => { if (windowId === 4) throw new Error('No active side panel'); },
     });
-    expect(await closePanel(4)).toEqual({ ok: true });
+    expect(await closePanel(4)).toEqual({ ok: true, closed: false });
     expect(calls).toEqual([]);
   });
 
@@ -193,7 +193,7 @@ describe('closing the side panel', () => {
     expect(old.calls).toEqual([]);
 
     const failing = attachCloser({ close: async () => { throw new Error('close failed'); } });
-    expect(await failing.closePanel(4)).toEqual({ ok: true });
+    expect(await failing.closePanel(4)).toEqual({ ok: true, closed: false });
     expect(failing.calls).toEqual([]);
   });
 
@@ -210,7 +210,7 @@ describe('closing the side panel', () => {
     expect(calls).toEqual([]);
 
     // Window 9 has no open panel: close must not fall back to global setOptions(false).
-    expect(await (closePanel as any)(9)).toEqual({ ok: true });
+    expect(await (closePanel as any)(9)).toEqual({ ok: true, closed: false });
     expect(closedIn).toEqual([4, 9]);
     expect(calls).toEqual([]);
   });

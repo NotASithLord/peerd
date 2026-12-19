@@ -389,8 +389,7 @@ describe('sidepanel.denylist-view · categories', () => {
     // Forward-compat in the other direction: no taxonomy → one group, nothing lost.
     const { root, unmount } = await mountView(makeSend());
     try {
-      expect(chipTexts(root).includes('chase.com')).toBe(true);
-      expect(chipTexts(root).includes('evil.example')).toBe(true);
+      expect(chipTexts(root)).toEqual([...FIXTURE.patterns, ...FIXTURE.disabled]);
     } finally { unmount(); }
   });
 });
