@@ -133,12 +133,11 @@ describe('mesh verification cache and backpressure', () => {
       // Peers 8 and 9 did not publish, so each receives all 48 announcements exactly once.
       expect(delivered[8]).toBe(48);
       expect(delivered[9]).toBe(48);
-      // Without verification dedup, 48 frames across 10 peers would verify ~48 * 9 * 10 = ~4320 times.
-      // With dedup, each receiving peer verifies each unique frame once (<= 48 * 10 = 480 total).
       expect(ed25519VerifyCalls).toBeLessThanOrEqual(480);
       const stats8 = peers[8].mesh.stats().verification;
       expect(stats8.verified).toBe(48);
-      expect(stats8.cacheHits + stats8.inFlightJoins).toBeGreaterThanOrEqual(48 * 8);
+      // Routes vary. Gossip counts every copy after verification, including duplicates.
+      expect(stats8.cacheHits + stats8.inFlightJoins).toBe(peers[8].gossip.stats().received - 48);
       expect(stats8.overflowCloses).toBe(0);
     } finally {
       for (const peer of peers) {
