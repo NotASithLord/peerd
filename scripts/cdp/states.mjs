@@ -588,8 +588,9 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       await rec.visualPage('home-browser-menu', page);
       // why not inside the card: the Manage dialog holds the share row.
       await clickAndSyncRedraw(page, 'dialog.library-manage[open] [data-library-action="share"]');
-      rec.check('Share opens with the app name', await evalIn(page,
-        `document.querySelector('dialog.library-share[open] input')?.value === 'Versioned App'`));
+      if (baseHas('home/library-section.js', 'library-publish')) await pressKey(page, 'Enter');
+      rec.check('Share keeps the app name focused after Enter', await evalIn(page,
+        `document.querySelector('dialog.library-share[open] input:focus')?.value === 'Versioned App'`));
       await rec.visualPage('home-browser-share', page);
       await pressKey(page, 'Escape');
       rec.check('Escape returns to the menu button', !!await waitFor(() => evalIn(page,
@@ -11452,7 +11453,9 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         // file. Reading a File snapshot during that replacement can fail.
         const repaired = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
           && await savedText('data/first.json') === repairedJson, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('valid JSON saves through the same editor after repair', !!repaired);
+        rec.check('valid JSON saves through the same editor after repair', !!repaired
+          && (baseRender || await evalIn(page, `document.getElementById('app-edit-status')?.textContent === 'Edits saved.'`)));
+        await rec.shotPage('saved', page);
         if (!repaired) throw new Error('The JSON repair did not reach the durable file');
         await selectFile('index.html');
         const originalHtml = await savedText('index.html');
@@ -13472,7 +13475,7 @@ Promise.resolve().then(async () => {
             && editorState.labels?.some((label) => label === 'model.custom, binary asset, read-only'),
           JSON.stringify(editorState));
         rec.check('selecting a binary file explains the safe replacement paths',
-          editorState?.notice?.includes('Ask Peerd to replace it') && editorState.notice.includes('import'),
+          ['Ask Peerd to replace it', 'import', 'Library', 'More actions', 'Add from a file', 'Import from Git'].every((text) => editorState?.notice?.includes(text)),
           editorState?.notice ?? '');
         const replacementNoticeFocus = await evalIn(appPage, `(() => {
           const rows = [...document.querySelectorAll('.pe-node.is-readonly')];

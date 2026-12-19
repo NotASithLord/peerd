@@ -479,9 +479,10 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      expect(root.textContent).toContain('Your ordinary saved data stays on this computer.');
+      const warning = need(root, '.library-share .library-publish').getAttribute('aria-describedby');
+      expect(root.querySelector(`#${warning}`)?.textContent).toContain('Your ordinary saved data stays on this computer.');
       const input = need(root, '.library-share input', HTMLInputElement);
-      expect(input).toBeTruthy();
+      expect([input.form, input.getAttribute('aria-describedby')]).toEqual([null, warning]);
       expect(input.disabled).toBe(false);        // editable on first share
       expect(need(root, '.library-share .pd-dialog-title').textContent).toBe('Share Snake Game');
       expect(root.querySelector('.library-share .library-share-id')).toBeFalsy();
@@ -574,7 +575,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share link');
       await flush();
       expect(need(root, '.library-share .pd-dialog-foot button.primary').textContent).toBe('Copy link');
-      expect(root.querySelector('.library-share button[type=submit]')).toBeFalsy();
+      expect(root.querySelector('.library-share .library-publish')).toBeFalsy();
       need(root, '.library-share [aria-label="Close"]').click();
       await flush();
       need(root, '.library-kebab').click();
@@ -588,7 +589,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
       expect(root.textContent).toContain('Based on Calculator by Sam');
-      const submit = need(root, '.library-share button[type=submit]', HTMLButtonElement);
+      const submit = need(root, '.library-share .library-publish', HTMLButtonElement);
       expect(submit.disabled).toBe(true);
       const name = need(root, '.library-share input', HTMLInputElement);
       expect(name.value).toBe('My app');
@@ -2066,29 +2067,22 @@ describe('home.library', () => {
     } finally { m.mount(root, null); root.remove(); }
   });
 
-  it('B17: locked share preserves version name and note across unlock, restores without publishing, and clears on cancel', async () => {
+  it('B17: Share keeps the draft across network changes and unlock until Cancel', async () => {
     const publisher = encodeDidKey(new Uint8Array(32));
     const versionApp = {
       ...FIXTURE[0], id: 'app-ver', name: 'Draft app', source: 'local',
       dweb: { local: true, based_on: { dwapp_id: 'b'.repeat(64), publisher, version_id: 'a'.repeat(64) } },
     };
-    let vaultLocked = true;
     /** @type {string[]} */
     const scopes = [];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }),
       'dweb/base/share-app': () => ({ ok: true, slug: 'draft', dwapp_id: 'd'.repeat(64), hash: 'h'.repeat(64), seq: 1, publisher, uri: `peerd://${publisher}/${'h'.repeat(64)}` }),
     });
-    const root = document.createElement('div');
-    document.body.appendChild(root);
+    const attrs = { dweb: true, vaultLocked: true,
+      onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); } };
+    const { root, unmount } = await mountView(send, attrs);
     try {
-      m.mount(root, {
-        view: () => m(LibrarySection, {
-          send, dweb: true, vaultLocked,
-          onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); },
-        }),
-      });
-      await flush();
       await openManage(root, 'app-ver');
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
@@ -2098,14 +2092,21 @@ describe('home.library', () => {
       noteInput.value = 'Added pause button';
       noteInput.dispatchEvent(new Event('input'));
       await flush();
-
+      attrs.dweb = false;
+      m.redraw.sync();
+      attrs.dweb = true;
+      m.redraw.sync();
+      expect(root.querySelector('.library-share')).toBeFalsy();
+      await openManage(root, 'app-ver');
+      clickText(root, '.pd-menu-row', 'Share your version');
+      await flush();
       clickText(root, '.library-share button', 'Share my version');
       await flush();
       expect(scopes).toEqual(['share']);
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
 
       // Unlock and reopen Share: draft is restored without auto-publishing.
-      vaultLocked = false;
+      attrs.vaultLocked = false;
       m.redraw.sync();
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
@@ -2125,7 +2126,7 @@ describe('home.library', () => {
       const [freshName, freshNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
       expect(freshName.value).toBe('Draft app');
       expect(freshNote.value).toBe('');
-    } finally { m.mount(root, null); root.remove(); }
+    } finally { unmount(); }
   });
 
   it('B18: locked Git import keeps URL, ref and name, offers unlock, and requires a new Import action', async () => {

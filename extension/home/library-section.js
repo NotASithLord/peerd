@@ -282,7 +282,6 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   oncreate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     // ONE section-level outside-click closer for the header menu.
     // .closest keeps clicks inside the menu or on its trigger from closing it.
     vnode.state._onDocDown = (/** @type {MouseEvent} */ e) => {
@@ -329,18 +328,19 @@ export const LibrarySection = {
     window.addEventListener('focus', vnode.state._onVisible);
   },
   /** @param {LibraryNode} vnode */
-  onbeforeupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
-  },
-  /** @param {LibraryNode} vnode */
   onupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     LibrarySection.showManageTarget(vnode);
     const nextDweb = !!vnode.attrs.dweb;
     if (vnode.state._lastDweb !== nextDweb) {
       vnode.state._lastDweb = nextDweb;
       LibrarySection.refreshServing(vnode);
       if (nextDweb) LibrarySection.refreshUpdates(vnode);
+      else if (vnode.state.shareEditId) {
+        const { shareDrafts, shareEditId, draft } = vnode.state;
+        shareDrafts.set(shareEditId, { name: draft.name, changes: draft.changes });
+        vnode.state.shareEditId = null;
+        focusLibraryAction(shareEditId, 'more');
+      }
     }
   },
   /** @param {{ state: any }} vnode */
@@ -1561,7 +1561,7 @@ export const LibrarySection = {
     const address = discoveryAddress(app.dweb ?? {});
     const busy = ui.busyId === app.id;
     const publishes = !link || draft.changed;
-    const formId = `library-share-form-${app.id}`;
+    const warningId = `library-share-warning-${app.id}`;
     const cancel = () => {
       if (busy) return;
       ui.shareDrafts.delete(app.id);
@@ -1585,14 +1585,11 @@ export const LibrarySection = {
       title: version ? 'Share your version' : `Share ${app.name}`,
       footer: publishes ? [
         m('button.secondary', { type: 'button', disabled: busy, onclick: cancel }, 'Cancel'),
-        m('button.primary', {
-          type: 'submit', form: formId,
+        m('button.primary.library-publish', {
+          type: 'button', 'aria-describedby': warningId, onclick: () => LibrarySection.shareApp(vnode, app),
           disabled: !!ui.busyId || !shareRequest(app, draft.name, draft.changes, draft.changed),
         }, version ? 'Share my version' : link ? 'Share an update' : 'Share'),
       ] : copyButton,
-    }, m('form', {
-      id: formId,
-      onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); void LibrarySection.shareApp(vnode, app); },
     }, [
       version && info.basedOn ? m('p.library-share-note', info.basedOn) : null,
       link ? [
@@ -1610,7 +1607,7 @@ export const LibrarySection = {
         mode === 'link' ? m('p', 'To share changes, choose Make your own version first.') : null,
       ] : [
         m('label', ['Name', m('input', {
-          type: 'text', value: draft.name, maxlength: 80, required: true, autofocus: true, disabled: busy,
+          type: 'text', value: draft.name, maxlength: 80, required: true, autofocus: true, disabled: busy, 'aria-describedby': warningId,
           oninput: (/** @type {{target:HTMLInputElement}} */ e) => { draft.name = e.target.value; },
         })]),
         version ? m('label', ['What is different?', m('input', {
@@ -1625,9 +1622,9 @@ export const LibrarySection = {
         m('li', link
           ? 'Keep Peerd open until someone else adds this new version from your computer.'
           : 'Keep Peerd open until someone else adds a copy from your computer.'),
-        m('li', 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
+        m('li', { id: warningId }, 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
       ]) : null,
-    ]));
+    ]);
   },
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
