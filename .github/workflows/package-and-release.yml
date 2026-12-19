@@ -243,7 +243,10 @@ jobs:
       - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
       - name: Provision Chrome for Testing
         id: cft
-        run: echo "chrome-path=$(bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          chrome_path=$(set -o pipefail; bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)
+          [[ -f "$chrome_path" && -x "$chrome_path" ]] || exit 1
+          echo "chrome-path=$chrome_path" >> "$GITHUB_OUTPUT"
       - name: Run in-browser suite over CDP and generate its passing-count badge
         # why bun, not node: the CDP harness imports only node:* builtins and
         # uses global WebSocket/fetch — all provided by bun — so the whole
@@ -348,7 +351,10 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Provision Chrome for Testing
         id: cft
-        run: echo "chrome-path=$(bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          chrome_path=$(set -o pipefail; bun scripts/cdp/ensure-chrome-for-testing.mjs | tail -1)
+          [[ -f "$chrome_path" && -x "$chrome_path" ]] || exit 1
+          echo "chrome-path=$chrome_path" >> "$GITHUB_OUTPUT"
       - name: Run the two-peer harness over CDP
         env:
           CHROME_PATH: ${{ steps.cft.outputs.chrome-path }}
