@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from '../../framework.js';
 import { createPodClient } from '/background/pod-client.js';
-import { createPodTabTracker } from '/background/pod-tab-tracker.js';
+import { createPodTabTracker } from '/background/tab-tracker.js';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -55,7 +55,7 @@ describe('Pod tab tracker', () => {
 
 describe('Pod client', () => {
   it('reports a stopped durable Pod without opening it, then reopens for exec', async () => {
-    /** @type {string|null} */ let defaultId = 'pod-1';
+    /** @type {string|null} */ let defaultId = null;
     let created = 0;
     /** @type {number|null} */ let liveTab = null;
     let opened = 0;
@@ -79,7 +79,9 @@ describe('Pod client', () => {
       },
     });
 
-    expect(await client.status({ sessionId: 'session-a' })).toEqual({ podId: 'pod-1', persistent: true, state: 'stopped', cwd: '/', jobs: [] });
+    const options = { sessionId: 'session-a' };
+    expect(await Promise.all([client.resolveId(options), client.resolveId(options)])).toEqual(['pod-1', 'pod-1']);
+    expect(await client.status(options)).toEqual({ podId: 'pod-1', persistent: true, state: 'stopped', cwd: '/', jobs: [] });
     expect(opened).toBe(0);
     const result = await client.exec('echo ok', { sessionId: 'session-a', background: true });
     expect(result).toEqual({ podId: 'pod-1', id: 'job-1', state: 'completed', stdout: 'ok\n', stderr: '', exitCode: 0 });
