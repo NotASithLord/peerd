@@ -561,16 +561,37 @@ export async function waitFor(fn, { budgetMs = READY_BUDGET_MS, pollMs = POLL_MS
 // ---- CDP HTTP endpoints -----------------------------------------------------
 const cdpList = (port) => fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
 
-async function waitForCdpPort(profile) {
+export function chromeDiagnostics(binary, version, stderr) {
+  // why: Chrome can stop before it serves /json/version.
+  if (!version && binary) {
+    try {
+      version = execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL' }).trim();
+    } catch { /* Keep the original failure. */ }
+  }
+  console.error(`Chrome version: ${version || 'unavailable'}\nChrome stderr tail:\n${stderr || '(empty)'}`);
+}
+
+export async function cdpJson(port, path, method = 'GET') {
+  const signal = AbortSignal.timeout(30_000);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/${path}`, { method, signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (error) {
+    throw new Error(`CDP ${method} /json/${path} ${signal.aborted ? 'timed out' : error.message}`);
+  }
+}
+
+export async function waitForCdpPort(profile) {
   const portFile = join(profile, 'DevToolsActivePort');
   for (let i = 0; i < 120; i++) {
-    try {
-      const port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10);
-      if (port > 0 && (await fetch(`http://127.0.0.1:${port}/json/version`)).ok) return port;
-    } catch { /* not up yet */ }
+    let port;
+    try { port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10); }
+    catch { /* Chrome has not written the port yet. */ }
+    if (port > 0) return { port, version: await cdpJson(port, 'version') };
     await sleep(250);
   }
-  throw new Error('CDP endpoint never came up');
+  throw new Error('Timed out waiting for DevToolsActivePort');
 }
 
 export const PEERD_BACKGROUND_ENTRIES = Object.freeze([
@@ -684,6 +705,7 @@ export async function launchPeerd({
 
   const chrome = spawn(CHROME, [
     ...(headless ? ['--headless=new'] : ['--window-size=1440,1000', '--window-position=0,0']), '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     // Browser-policy fixtures need public-looking names while their local HTTP
     // servers stay deterministic and offline. Reserved .test names preserve the
     // documented DNS-resolution residual without weakening localhost coverage.
@@ -739,9 +761,9 @@ export async function launchPeerd({
   process.on('exit', cleanup);
   process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
-  let port;
+  let port, version;
   try {
-    port = await waitForCdpPort(profile);
+    ({ port, version } = await waitForCdpPort(profile));
   } catch (error) {
     cleanup();
     const diagnostics = chromeErr.trim();
@@ -761,8 +783,7 @@ export async function launchPeerd({
   // browser target and leave the conn open so the setting persists for the run.
   let browserConn = null;
   try {
-    const ver = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json());
-    browserConn = await attach(ver.webSocketDebuggerUrl);
+    browserConn = await attach(version.webSocketDebuggerUrl);
     await browserConn.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
   } catch { /* download redirect is best-effort; never block the run on it */ }
 
