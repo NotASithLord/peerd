@@ -8,7 +8,7 @@ import { discoverSurface, PRODUCT } from './discover-visuals.mjs';
 // inspection is an effect. why the copy read: a link page of an installed app
 // asks whether its copy changed on this device, as the app page does.
 const READS = ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
-  'dweb/app-local-changes', 'dweb/base/check-sharing'];
+  'dweb/app-local-changes', 'dweb/base/check-sharing', 'dweb/base/install-status'];
 
 // The older tree's separate address section, as it shipped.
 const renderSection = (mode) => `(async () => {

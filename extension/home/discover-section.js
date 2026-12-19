@@ -16,7 +16,7 @@
 // Contacts) and view pieces in discover-pages.js.
 
 import m from '/vendor/mithril/mithril.js';
-import { InstallTransfer } from './install-transfer.js';
+import { transferPanel } from './install-transfer.js';
 import { immutableAppRoot } from '/shared/address/immutable-app-root.js';
 import { disarmText } from '/shared/disarm-text.js';
 import { primeAppArt } from '/shared/app-art-cache.js';
@@ -34,7 +34,7 @@ import {
   SHARING_NOTE, shortKey, statusLine, stepsShown, tileAction, UNKNOWN, unknownLines, updateOffer, verifiedDeclared, wasmLabel, yourApps,
 } from './discover-model.js';
 import {
-  actionView, appHead, appRow, backLink, blockDialog, blockedLine, cantRunPanel, cardSection, conflictPanel, emptyState, installPanel,
+  actionView, appHead, appRow, backLink, blockDialog, blockedLine, cantRunPanel, cardSection, conflictPanel, emptyState,
   keyedParts, makerHead, makerMenuView, makerMeta, noteBox, pills, refreshButton, renameForm, safetyLines, saysItSection,
   searchInput, secondaryButton, shareDialog, shareRow, startRow, statusRow, techDetails, tile, updatePanel,
   appTable, browserIcon, descriptionView, featuredApp, layoutSwitch, linkDialog, listRow, notificationsButton, sharingCount, statsView, versionTable,
@@ -124,11 +124,8 @@ const RECEIPT_FAILED = 'receipt-failed';
 // shows what peerd found in the files instead.
 const WASM_HINT = 'The WebAssembly hint comes from the maker. Peerd does not check it.';
 
-// why module scope: the app page says "You can leave this page. The install
-// keeps going." A rail switch unmounts this view, and dweb/base/install has no
-// dedupe, so the busy/unknown fences must outlive the component or a second
-// click can mint a duplicate install. A reload still drops them; the share
-// link keeps its sessionStorage receipt for that.
+// Keep pending requests across page changes to prevent duplicate installs.
+// Only the link address survives a reload.
 const sharedEffects = createEffects();
 // why module scope: Back can return to a Discover page after another section
 // was on screen, and that return mounts this view again.
@@ -384,13 +381,13 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {string} id @param {'install'|'update'} action @param {DwebApp} app */
   const markUnknown = (id, action, app) => {
     conflicts.delete(id);
-    unconfirmed.set(id, {
+    unconfirmed.set(id, Object.assign(running.get(id) ?? {}, {
       action,
       versionId: typeof app.version_id === 'string' ? app.version_id : null,
       seq: Number.isSafeInteger(app.seq) && /** @type {number} */ (app.seq) >= 0
         ? /** @type {number} */ (app.seq) : null,
       uri: typeof app.uri === 'string' ? app.uri : null,
-    });
+    }));
     busy[id] = UNKNOWN;
   };
 
@@ -1114,7 +1111,7 @@ export const DiscoverSection = (initialVnode) => {
   const copyNote = () => copyState?.status === 'failed' && !copyState.field.startsWith(SHARE)
     ? 'Could not copy. Select the text and copy it yourself.' : null;
 
-  const forgetPending = () => { sessionStorage.removeItem(PENDING_KEY); linkPending = null; };
+  const forgetPending = () => { sessionStorage.removeItem(PENDING_KEY); effects.pendingLink = linkPending = null; };
 
   // why: a share link must pin its signer and entire app revision, and the
   // summary must echo exactly what was parsed before anything is shown.
@@ -1192,10 +1189,9 @@ export const DiscoverSection = (initialVnode) => {
     if (dead) return;
     linkBusy = '';
     if (appId || failure) {
-      // why keep the target: after a remount the receipt is all the page
-      // knows about this app, and the page must stay to offer Open or Try again.
+      // Keep the address for Open or Try again after the user returns.
       if (linkPending) linkPreview ??= { ...linkPending, name: null };
-      linkPending = null;
+      effects.pendingLink = linkPending = null;
     }
     if (appId) {
       linkAppId = appId;
@@ -1214,38 +1210,46 @@ export const DiscoverSection = (initialVnode) => {
     if (!attrs.enabled || net?.kind === 'offline' || linkBusy || linkPending || !linkPreview || heardHolds(linkPreview.uri)) return;
     const target = immutableAppRoot(linkInput);
     if (target.address !== linkPreview.address) return;
-    linkPending = target;
     // Persist BEFORE sending so reload keeps its UI receipt; the host owns cross-tab deduplication.
     try { sessionStorage.setItem(PENDING_KEY, target.address); }
-    catch { linkPending = null; linkFailure = RECEIPT_FAILED; return; }
+    catch { linkFailure = RECEIPT_FAILED; return; }
+    effects.pendingLink = linkPending = target;
     linkBusy = 'install'; linkFailure = ''; linkNotice = '';
     redraw();
-    // why in the effects: the page says "You can leave this page. The install
-    // keeps going." A view mounted while it runs follows the same outcome.
+    // A new view must follow the same install.
     const link = { address: target.address, outcome: sendLink(target.address) };
     effects.link = link;
     await followLink(link);
     if (effects.link === link) effects.link = null;
   };
 
-  const reconcileLink = async () => {
+  const reconcileLink = async (quiet = false) => {
     if (!linkPending || linkBusy) return;
     const pending = linkPending;
     linkBusy = 'reconcile'; linkNotice = '';
     redraw();
     try {
       const result = await attrs.send({ type: 'apps/list' });
+      if (dead || effects.pendingLink !== pending) return;
       const match = result?.ok && Array.isArray(result.apps) && /** @type {LibraryRecord[]} */ (result.apps).find(app =>
         app.dweb?.uri === pending.uri && app.dweb?.hash === pending.hash
         && app.dweb?.publisher === pending.publisher);
-      // why keep the target: after a reload the receipt is all the page
-      // knows about this app, and the page must stay to offer Open. The
-      // Library read shows it on its heard page too, as after an install.
+      // After a reload, keep the address for Open and refresh the catalog.
       if (match && typeof match.id === 'string') {
         linkPreview ??= { ...pending, name: null }; linkAppId = match.id; linkCommittedRead = effects.reads; linkFresh = true; forgetPending(); void reloadLocal();
-      } else linkNotice = 'Peerd still cannot tell if the install finished. It may still finish by itself. Install stays off until Peerd knows.';
-    } catch { linkNotice = 'Peerd could not read your Library. Check again in a moment.'; }
+      } else if (!quiet) linkNotice = 'Peerd still cannot tell if the install finished. It may still finish by itself. Install stays off until Peerd knows.';
+    } catch { if (!quiet) linkNotice = 'Peerd could not read your Library. Check again in a moment.'; }
     finally { linkBusy = ''; redraw(); }
+  };
+
+  /** @param {boolean} cancelled */
+  const checkLink = async (cancelled) => {
+    if (!linkPending || linkBusy) return;
+    if (!cancelled) return reconcileLink(true);
+    linkPreview ??= { ...linkPending, name: null };
+    forgetPending();
+    linkFailure = 'install-cancelled';
+    linkNotice = '';
   };
 
   // why openApp: the share-link page says what the app page says.
@@ -2252,6 +2256,9 @@ export const DiscoverSection = (initialVnode) => {
     // the version, so only the files can say it is still the one peerd checked.
     const checked = f.localId && f.sameVersion ? (updatedNow.has(f.id) ? 'updated' : 'installed') : null;
     const changed = checked && f.localId && !f.mine ? localChangesOf(f.localId, app.version_id) : null;
+    const address = discoveryAddress(app);
+    const link = linkHolds(app) ? linkPending : null;
+    const request = running.get(f.id) ?? unconfirmed.get(f.id);
     const panel = state === 'cant-run' ? cantRunPanel()
       : state === 'conflict' ? conflictPanel({
         disabled: effectBusy || !f.localId,
@@ -2263,13 +2270,17 @@ export const DiscoverSection = (initialVnode) => {
           update: offer === 'update' ? { label: 'Update', onclick: () => { void update(app, localId); } } : null,
           open: { label: 'Open', onclick: () => { void openApp(localId, f.id); } }, notice, error,
         })
-          : installPanel({
+          : transferPanel({
             state, name, fresh: fresh.has(f.id), updated: updatedNow.has(f.id), changed: changed === true, action: effect,
-            transfer: state === 'installing' && discoveryAddress(app) ? m(InstallTransfer, {
-              key: `${f.id}:${f.state}`, send: attrs.send, address: discoveryAddress(app),
-              kind: f.state === 'updating' ? 'update' : 'install', ...(f.state === 'updating' && localId ? { appId: localId } : {}),
-            }) : null,
-            message: state === 'installing' ? (effect === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING) : null,
+            send: attrs.send, receipt: link ?? request,
+            target: link ? { address: link.address, kind: 'address' }
+              : address && request && request.uri === app.uri ? { address, kind: effect, ...(effect === 'update' && localId ? { appId: localId } : {}) } : null,
+            reconcile: async (cancelled) => {
+              if (link && link === linkPending) return checkLink(cancelled);
+              if (!cancelled) return reloadLocal();
+              if (request && unconfirmed.get(f.id) === request) markFailure(f.id, effect, app, { code: 'install-cancelled' });
+            },
+            message: effect === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING,
             failure: failure ? { action, ...failure } : null,
             unknown: state === 'unknown' ? unknownLines(effect) : null,
             notice, error, primary, secondary, otherVersion: !!f.localId && !f.sameVersion,
@@ -2278,7 +2289,6 @@ export const DiscoverSection = (initialVnode) => {
               : sharingNote(browser ? undefined : app.size),
             onLibrary: toLibrary, onManage: localId && attrs.onManage ? () => attrs.onManage?.(localId) : null,
           });
-    const address = discoveryAddress(app);
     if (shareFor === f.id && !address) shareFor = null;
     const maker = makerOf(app.publisher);
     const art = artOfRecord(f.sameVersion ? f.localId : null, name);
@@ -2297,7 +2307,7 @@ export const DiscoverSection = (initialVnode) => {
         description: browser ? undefined : app.description, onShare: browser ? null : share,
       }),
       safety: showSafety ? safetyLines({ maker, checked, action, mine: f.mine, installed: !!f.localId, changed: changed === true }) : null,
-      permissions: showSafety && says ? saysItSection(says) : null,
+      permissions: showSafety && says && !(says.kind === 'unknown' && effectBusy) ? saysItSection(says) : null,
       extra: [
         versionsShown && family ? versionTable({
           browser, apps: [family.lead, ...family.others], current: resolvedApp, makerOf,
@@ -2390,12 +2400,10 @@ export const DiscoverSection = (initialVnode) => {
         meta: browser ? null : localId ? 'In your Library' : size, modified: changed === true,
         description: browser ? undefined : card?.description, onShare: browser ? null : share,
       }),
-      panel: state === 'cant-run' ? cantRunPanel() : installPanel({
+      panel: state === 'cant-run' ? cantRunPanel() : transferPanel({
         state: state === 'conflict' ? 'review' : state, name, fresh: linkFresh, changed: changed === true, action: held?.action ?? 'install',
-        transfer: state === 'installing' && linkBusy === 'install' ? m(InstallTransfer, {
-          key: target.address, send: attrs.send, address: target.address, kind: 'address',
-        }) : null,
-        message: state === 'installing' ? (held?.action === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING) : null,
+        send: attrs.send, receipt: linkPending, target: linkPending ? { address: target.address, kind: 'address' } : null, reconcile: checkLink,
+        message: held?.action === 'update' ? 'You can leave this page. The update keeps going.' : KEEPS_GOING,
         failure: failure ? { action: 'install', ...failure } : null,
         unknown: state === 'unknown' ? unknownLines(held?.action ?? 'install') : null,
         notice: linkNotice || (offline && (state === 'review' || state === 'failed')
@@ -2536,7 +2544,8 @@ export const DiscoverSection = (initialVnode) => {
       try {
         const saved = sessionStorage.getItem(PENDING_KEY);
         if (saved) {
-          linkPending = immutableAppRoot(saved);
+          linkPending = effects.pendingLink?.address === saved ? effects.pendingLink : immutableAppRoot(saved);
+          effects.pendingLink = linkPending;
           linkInput = linkPending.address;
           shareOpen = true;
           route = { page: 'link' };
