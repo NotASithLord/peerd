@@ -11,13 +11,13 @@ type Tab = { id: number, windowId: number, pinned: boolean, url: string };
 const withBrowser = async (tabs: Tab[], currentWindow: number, run: () => Promise<void>) => {
   const native = browser as unknown as Record<string, unknown>;
   const saved = { tabs: native.tabs, windows: native.windows };
-  const calls: string[] = [];
+  const calls: (string | { url: string, windowId?: number })[] = [];
   native.tabs = {
     query: async () => tabs,
     update: async (id: number, properties: { active?: boolean, url?: string }) => {
       calls.push(`activate tab ${id}${properties.url ? ` at ${properties.url.slice(HOME.length)}` : ''}`);
     },
-    create: async ({ url }: { url: string }) => { calls.push(`create ${url.slice(HOME.length) || 'home'}`); },
+    create: async (tab: { url: string, windowId?: number }) => { calls.push(tab); },
   };
   native.windows = {
     getCurrent: async () => ({ id: currentWindow }),
@@ -64,12 +64,12 @@ describe('openHome', () => {
   test('with no Home tab it opens one', async () => {
     const calls = await withBrowser([{ id: 5, windowId: 20, pinned: false, url: 'https://example.com/' }],
       20, () => openHome());
-    expect(calls).toEqual(['create home']);
+    expect(calls).toEqual([{ url: HOME }]);
   });
 
   test('a target with a tail travels whole in the fragment', async () => {
     const created = await withBrowser([], 20, () => openHome('discover/app/x'));
-    expect(created).toEqual(['create #discover/app/x']);
+    expect(created).toEqual([{ url: `${HOME}#discover/app/x` }]);
     const reused = await withBrowser([
       { id: 6, windowId: 20, pinned: false, url: `${HOME}#library` },
     ], 20, () => openHome('library/manage/app-1'));
@@ -111,9 +111,9 @@ describe('openHome', () => {
       .toEqual(['activate tab 3 at ?shell=browser#discover/maker/m', 'focus window 20']);
     // No tab shows Contacts: the New tab and the other sections stay as they are.
     expect(await withBrowser(tabs, 20, () => openHome('contacts', shell)))
-      .toEqual(['create ?shell=browser#contacts']);
+      .toEqual([{ url: `${HOME}?shell=browser#contacts`, windowId: 20 }]);
     expect(await withBrowser(tabs.slice(0, 1), 20, () => openHome('library', shell)))
-      .toEqual(['create ?shell=browser#library']);
+      .toEqual([{ url: `${HOME}?shell=browser#library`, windowId: 20 }]);
   });
 
   test('in the browser shell no target focuses a Home tab of the current window', async () => {
@@ -138,8 +138,8 @@ describe('openHome', () => {
       { id: 2, windowId: 20, pinned: false, url: 'https://example.com/' },
     ];
     for (const target of [undefined, 'start']) {
-      expect(await withBrowser(tabs, 20, () => openHome(target, shell))).toEqual(['create ?shell=browser#start']);
+      expect(await withBrowser(tabs, 20, () => openHome(target, shell))).toEqual([{ url: `${HOME}?shell=browser#start`, windowId: 20 }]);
     }
-    expect(await withBrowser([], 20, () => openHome(undefined, shell))).toEqual(['create ?shell=browser#start']);
+    expect(await withBrowser([], 20, () => openHome(undefined, shell))).toEqual([{ url: `${HOME}?shell=browser#start`, windowId: 20 }]);
   });
 });
