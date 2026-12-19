@@ -142,8 +142,8 @@ d('bash wrappers — control ops', () => {
     ['pnpm add lodash@^4', 'peerd://npm-install', ['lodash@^4']],
     ['gem install sinatra rake', 'peerd://gem-install', ['sinatra', 'rake']],
   ])('%s → %s', async (cmd, op, pkgs) => {
-    const r = await run(cmd, { body: 'n\t1\t/tmp/nope', noOut: true });
-    expect(r.captured?.request.url).toBe(op);
+    const r = await run(cmd, { body: '', noOut: true });
+    expect(r).toMatchObject({ exit: 1, captured: { request: { url: op } } });
     expect(pkgJson(r.captured).packages).toEqual(pkgs);
   });
 
