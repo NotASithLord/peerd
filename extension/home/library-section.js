@@ -282,7 +282,6 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   oncreate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     // ONE section-level outside-click closer for the header menu.
     // .closest keeps clicks inside the menu or on its trigger from closing it.
     vnode.state._onDocDown = (/** @type {MouseEvent} */ e) => {
@@ -329,18 +328,19 @@ export const LibrarySection = {
     window.addEventListener('focus', vnode.state._onVisible);
   },
   /** @param {LibraryNode} vnode */
-  onbeforeupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
-  },
-  /** @param {LibraryNode} vnode */
   onupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     LibrarySection.showManageTarget(vnode);
     const nextDweb = !!vnode.attrs.dweb;
     if (vnode.state._lastDweb !== nextDweb) {
       vnode.state._lastDweb = nextDweb;
       LibrarySection.refreshServing(vnode);
       if (nextDweb) LibrarySection.refreshUpdates(vnode);
+      else if (vnode.state.shareEditId) {
+        const { shareDrafts, shareEditId, draft } = vnode.state;
+        shareDrafts.set(shareEditId, { name: draft.name, changes: draft.changes });
+        vnode.state.shareEditId = null;
+        focusLibraryAction(shareEditId, 'more');
+      }
     }
   },
   /** @param {{ state: any }} vnode */
