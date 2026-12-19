@@ -1311,12 +1311,10 @@ async function runT07(tree) {
     }
 
     await libA.send('Page.bringToFront');
-    const aOrigTab = await openAppTabWithFrameMonitor(
-      peerA.ctx,
-      origAppId,
-      () => clickSelector(libA, `.library-card[data-app-id="${origAppId}"] .library-open`),
-      onStage,
-    );
+    const originalOpen = `.library-card[data-app-id="${origAppId}"] .library-open`;
+    await until('Open is enabled for the original App', () => evalIn(libA,
+      `!!document.querySelector('${originalOpen}:enabled')`), 10_000);
+    const aOrigTab = await openAppTabWithFrameMonitor(peerA.ctx, origAppId, () => clickSelector(libA, originalOpen), onStage);
     try {
       const h = await until('A original still runs v1 content',
         () => evalInAppRunner(aOrigTab, `document.querySelector('h1')?.textContent?.trim() || null`).catch(() => null), 15_000);

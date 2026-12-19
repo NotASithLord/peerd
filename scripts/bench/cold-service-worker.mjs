@@ -663,6 +663,7 @@ const runChromeProcess = async ({ extensionDir, wakeSamples }) => {
   const remaining = () => Math.max(1, deadlineAt - hostNowMs());
   const chromeArgs = [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     '--disable-gpu', `--user-data-dir=${profile}`,
     '--remote-debugging-port=0', `--disable-extensions-except=${extensionDir}`,
     `--load-extension=${extensionDir}`, 'about:blank',
