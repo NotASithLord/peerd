@@ -49,21 +49,18 @@ export const sameViewTabs = (homes, target) => {
 
 /**
  * @param {string} [target] a view, or 'view/tail'
- * @param {{ browserShell?: boolean }} [channel] the build's shell flag (tests give their own)
+ * @param {{ browserShell?: boolean, windowId?: number }} [options]
  */
-export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.browserShell } = {}) => {
+export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.browserShell, windowId } = {}) => {
   try {
     const base = browser.runtime.getURL(HOME_PATH);
     // why: with no target the browser shell opens its start page.
     const url = homeUrl(base, target ?? (browserShell ? 'start' : undefined), browserShell);
     const tabs = (await browser.tabs?.query?.({})) ?? [];
-    /** @type {number | undefined} */
-    let windowId;
-    // why: in the worker this is the last focused window.
-    try { windowId = (await browser.windows?.getCurrent?.())?.id; } catch { /* none */ }
-    // why: A link in the browser shell must stay in its window.
-    const homes = tabs.filter((t) => (!browserShell || t.windowId === windowId)
-      && t.url?.startsWith?.(base));
+    // why: Focus can change after the toolbar click.
+    const scoped = browserShell || windowId != null;
+    try { windowId ??= (await browser.windows?.getCurrent?.())?.id; } catch { /* none */ }
+    const homes = tabs.filter((t) => (!scoped || t.windowId === windowId) && t.url?.startsWith?.(base));
     const existing = pickHomeTab(browserShell && target ? sameViewTabs(homes, target) : homes, windowId);
     if (existing?.id != null) {
       // why: Keep the tab's own page mode (browser-shell mode has a query).
@@ -72,7 +69,7 @@ export const openHome = async (target, { browserShell = !!CHANNEL_DEFAULTS.brows
       if (existing.windowId != null) await browser.windows?.update?.(existing.windowId, { focused: true });
       return;
     }
-    await browser.tabs.create(browserShell && windowId !== undefined ? { url, windowId } : { url });
+    await browser.tabs.create(scoped && windowId != null ? { url, windowId } : { url });
   } catch (e) {
     console.warn('[open-home] failed', e);
   }
