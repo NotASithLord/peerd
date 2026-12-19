@@ -607,7 +607,7 @@ export const installPanel = ({
     state === 'failed' && failure ? [
       failure.cancelled ? m('p.type-body-sm', { role: 'status' }, failure.action === 'update' ? 'Update cancelled. Your installed version is unchanged.' : 'Installation cancelled.')
         : m('p.error.disc-panel-error', { role: 'alert' }, ['Peerd could not ', failure.action, ' ', m('bdi', name), '.']),
-      m('p.type-body-sm.disc-hint', failure.hint),
+      failure.cancelled && failure.action === 'update' ? null : m('p.type-body-sm.disc-hint', failure.hint),
     ] : null,
     state === 'unknown' && unknown ? [
       m('p.type-body-sm', { role: 'status' }, unknown.status),

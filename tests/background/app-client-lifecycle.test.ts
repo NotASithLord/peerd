@@ -470,6 +470,7 @@ describe('App executable identity mutations', () => {
       afterCommit: async () => { committed = true; },
     });
     expect(committed).toBe(true);
+    expect(JSON.parse(new TextDecoder().decode(files.get('peerd.json'))).entry).toBe('index.html');
     expect(new TextDecoder().decode(files.get('index.html'))).toBe('release');
     expect(new TextDecoder().decode(files.get('data/state.json'))).toBe('{"local":true}');
   });

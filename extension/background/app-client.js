@@ -930,10 +930,14 @@ export const createAppClient = ({
     }
     await beforeOpfsMutation();
     const id = await resolveId({ appId });
-    const normalized = normalizeFileMap(files, entryFile, fileKinds);
     const opfs = guardedOpfsForApp(id);
     const oldRecord = await registry.get(id);
     if (!oldRecord) throw new Error(`app not found: ${id}`);
+    // App startup needs the same default manifest as a fresh install.
+    const release = Object.hasOwn(files, 'peerd.json') ? files : {
+      ...files, 'peerd.json': `${JSON.stringify(buildAppManifest({ entry: entryFile, dwapp: !!oldRecord.dweb }), null, 2)}\n`,
+    };
+    const normalized = normalizeFileMap(release, entryFile, fileKinds);
     const previousOid = (await repositories.statusApp(id)).oid;
     if (typeof previousOid !== 'string') throw new Error('versioned App has no repository head');
 

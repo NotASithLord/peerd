@@ -1004,7 +1004,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {DwebApp} app @param {string} appId @param {'fork'|'replace'} [strategy] */
   const update = async (app, appId, strategy) => {
     const id = app.dwapp_id;
-    if (!id || app.runtimeCompatibility?.status === 'unsupported' || unconfirmed.has(id)
+    if (!id || linkHolds(app) || app.runtimeCompatibility?.status === 'unsupported' || unconfirmed.has(id)
         || ['installing', 'updating'].includes(busy[id])) return;
     const conflictToken = strategy ? liveConflict(app) : undefined;
     if (strategy && conflictToken === undefined) return;
@@ -1635,19 +1635,14 @@ export const DiscoverSection = (initialVnode) => {
     // from the card its publisher signed.
     const byUri = app.uri && app.publisher && app.uri.startsWith(`peerd://${app.publisher}/`) ? installedByUri.get(app.uri) ?? null : null;
     const localId = installedId[id] || byUri || tracked?.appId || linked || null;
-    // why: until the Library shows the app, a share-link install of it decides
-    // its state here too: running, or unconfirmed with Check again.
-    const held = !localId && linkHolds(app);
+    // A link can download the next version while the Library holds the old one.
+    const sameVersion = tracked ? !!app.version_id && tracked.version_id === app.version_id
+      : !!installedId[id] || !!byUri || !!linked;
+    const held = !sameVersion && linkHolds(app);
     const self = ownDid();
     return {
-      id, localId,
-      // why: the Library can hold another version of this app. Only this
-      // version may be called "this version" or flagged as unable to run.
-      // The catalog's version decides, as it does for an update offer.
-      sameVersion: tracked ? !!app.version_id && tracked.version_id === app.version_id
-        : !!installedId[id] || !!byUri || !!linked,
-      updatable: !!tracked && !!app.version_id
-        && app.version_id !== tracked.version_id && (app.seq ?? 0) > (tracked.seq ?? 0),
+      id, localId, sameVersion,
+      updatable: !!tracked && !!app.version_id && !sameVersion && (app.seq ?? 0) > (tracked.seq ?? 0),
       uncertain: unconfirmed.has(id) || (held && linkBusy !== 'install'),
       incompatible: app.runtimeCompatibility?.status === 'unsupported',
       mine: (!!self && (app.publisher === self || app.from === self))
