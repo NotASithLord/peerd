@@ -7,8 +7,8 @@ import { discoverSurface, PRODUCT } from './discover-visuals.mjs';
 // Reads Discover sends while the peer network is on. Any other route but the
 // inspection is an effect. why the copy read: a link page of an installed app
 // asks whether its copy changed on this device, as the app page does.
-const READS = ['apps/list', 'dweb/base/heard', 'dweb/base/check-sharing', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
-  'dweb/app-local-changes', 'dweb/base/install-status'];
+const READS = ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers',
+  'dweb/app-local-changes', 'dweb/base/check-sharing', 'dweb/base/install-status'];
 
 // The older tree's separate address section, as it shipped.
 const renderSection = (mode) => `(async () => {
@@ -70,6 +70,7 @@ const renderShareLink = (mode) => `(async () => {
     if (message.type === 'apps/list') return { ok: true, apps: ${JSON.stringify(mode)} === 'installed'
       ? [{ id: 'app-fixture', dweb: target }] : [] };
     if (message.type === 'dweb/base/heard') return { ok: true, apps: [] };
+    if (message.type === 'dweb/base/check-sharing') return { ok: true, count: null };
     if (message.type === 'contacts/list') return { ok: true, contacts: [] };
     if (message.type === 'dweb/blocked-peers') return { ok: true, blocked: [] };
     if (message.type === 'bootstrap/ready') return { ok: true, featureLeases: { leases: { dweb: { status: 'active' } } } };
