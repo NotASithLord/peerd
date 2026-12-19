@@ -118,18 +118,8 @@ const main = async () => {
   await send('Runtime.enable');
   await send('Page.enable');
 
-  // --- WebAuthn virtual authenticators --------------------------------
-  // Two deliberately different personalities so the suite can exercise
-  // both enrollment flavors AND the PRF-honesty failure path:
-  //   - 'internal' + hasPrf  → a platform authenticator (Touch ID-like);
-  //     attachment 'platform' ceremonies land here.
-  //   - 'usb' WITHOUT hasPrf → an old security key; attachment
-  //     'cross-platform' ceremonies land here and must FAIL enrollment
-  //     (prf.enabled comes back false).
-  // The injected flag tells the suite the authenticators exist — the
-  // WebAuthn ceremony tests register only under this harness (a manually
-  // opened runner.html has no virtual authenticators to ceremony
-  // against). Only an unsupported command can skip this setup.
+  // The platform authenticator supports PRF. The USB key must fail PRF enrollment.
+  // The runner registers ceremony tests only after both authenticators are ready.
   try {
     await send('WebAuthn.enable');
     const common = {
@@ -147,11 +137,12 @@ const main = async () => {
       source: 'window.__PEERD_VIRTUAL_AUTHENTICATOR__ = true;',
     });
   } catch (e) {
-    if (!/wasn't found|not supported|unknown method/i.test(e.message)) throw e;
-    console.error('WebAuthn virtual authenticators unavailable — ceremony tests will not register:', e?.message ?? e);
+    if (e.code !== -32601 || !e.method?.startsWith('WebAuthn.')) throw e;
+    console.error('WebAuthn command missing - skipping ceremony tests', e.message);
   }
 
-  await send('Page.navigate', { url });
+  const navigation = await send('Page.navigate', { url });
+  if (navigation.errorText) throw new Error('Runner navigation failed: ' + navigation.errorText);
 
   let result = null;
   const deadline = Date.now() + RESULT_BUDGET_MS;

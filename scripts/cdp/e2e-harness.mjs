@@ -502,7 +502,8 @@ export async function attach(wsUrl, onEvent, { commandTimeoutMs = 180_000 } = {}
     const finish = (m) => {
       clearTimeout(timer);
       pending.delete(i);
-      if (m.error) rej(m.error instanceof CDPSessionDetachedError ? m.error : new Error(`${method}: ${m.error.message}`));
+      if (m.error) rej(m.error instanceof CDPSessionDetachedError ? m.error
+        : Object.assign(new Error(`${method}: ${m.error.message}`), { method, code: m.error.code }));
       else res(m.result);
     };
     pending.set(i, { sessionId, finish,
@@ -571,8 +572,8 @@ export function chromeDiagnostics(binary, version, stderr) {
   console.error(`Chrome version: ${version || 'unavailable'}\nChrome stderr tail:\n${stderr || '(empty)'}`);
 }
 
-export async function cdpJson(port, path, method = 'GET') {
-  const signal = AbortSignal.timeout(30_000);
+export async function cdpJson(port, path, method = 'GET', timeoutMs = 30_000) {
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetch(`http://127.0.0.1:${port}/json/${path}`, { method, signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -584,14 +585,20 @@ export async function cdpJson(port, path, method = 'GET') {
 
 export async function waitForCdpPort(profile) {
   const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 120; i++) {
-    let port;
-    try { port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10); }
-    catch { /* Chrome has not written the port yet. */ }
-    if (port > 0) return { port, version: await cdpJson(port, 'version') };
-    await sleep(250);
+  const deadline = Date.now() + 30_000;
+  let lastError = 'DevToolsActivePort is incomplete';
+  while (Date.now() < deadline) {
+    try {
+      const port = Number(readFileSync(portFile, 'utf8').match(/^(\d{1,5})\r?\n/)?.[1]);
+      if (port > 0 && port <= 65535) {
+        const version = await cdpJson(port, 'version', 'GET', Math.min(2000, deadline - Date.now()));
+        if (version?.webSocketDebuggerUrl && Date.now() < deadline) return { port, version };
+        lastError = 'Missing webSocketDebuggerUrl in /json/version';
+      }
+    } catch (error) { lastError = error.message; }
+    await sleep(Math.min(250, deadline - Date.now()));
   }
-  throw new Error('Timed out waiting for DevToolsActivePort');
+  throw new Error(`CDP startup timed out: ${lastError}`);
 }
 
 export const PEERD_BACKGROUND_ENTRIES = Object.freeze([

@@ -11375,33 +11375,27 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
             return reply;
           };
         })()`, true);
-        const chat = async (text) => {
+        const sendChat = async (text) => {
           await evalIn(page, `(() => {
-            const chat = globalThis.__chatSend = { prompt: ${JSON.stringify(text)}, replies: [] };
-            document.getElementById('actor-chat-input').addEventListener('input', () => { chat.typed = true; }, { once: true });
+            globalThis.__chatSend = { prompt: ${JSON.stringify(text)}, replies: [] };
             if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
           })()`);
-          // why: a second vault check can disable the input or Send between commands.
-          // Stop typing on the first input event. Check the restored text and click once in the same task.
-          const sent = await waitFor(async () => {
-            const action = await evalIn(page, `(() => {
-              const input = document.getElementById('actor-chat-input');
-              const send = document.getElementById('actor-chat-send');
-              const chat = globalThis.__chatSend;
-              if (input.disabled || send.disabled) return null;
-              if (!chat.typed) {
-                input.focus(); input.select();
-                return document.activeElement === input ? 'type' : null;
-              }
-              if (input.value !== chat.prompt) return null;
-              chat.before = document.querySelectorAll('.actor-chat-message').length;
-              send.click();
-              return true;
-            })()`);
-            if (action !== 'type') return action;
-            await page.send('Input.insertText', { text });
-            return null;
-          }, { budgetMs: 10_000, pollMs: 25 });
+          // A vault check can restore the draft between page tasks.
+          return waitFor(() => evalIn(page, `(() => {
+            const input = document.getElementById('actor-chat-input');
+            const send = document.getElementById('actor-chat-send');
+            const chat = globalThis.__chatSend;
+            if (input.disabled || send.disabled) return false;
+            input.value = chat.prompt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            if (input.value !== chat.prompt || input.disabled || send.disabled) throw new Error('Chat input changed before Send');
+            chat.before = document.querySelectorAll('.actor-chat-message').length;
+            send.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 25 });
+        };
+        const chat = async (text) => {
+          const sent = await sendChat(text);
           const settled = sent && await waitFor(() => evalIn(page, `(() => {
             const messages = [...document.querySelectorAll('.actor-chat-message')];
             const last = messages.at(-1);
@@ -11572,30 +11566,32 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         rec.check('the drawer works after unlock without a page reload',
           recoveredChat.role === 'actor' && recoveredChat.text === 'APP-DRAWER-RECOVERED' && recoveredChat.reply?.ok === true,
           JSON.stringify(recoveredChat));
-        // Lock during a pending app-chat reply discards the pre-lock reply after transcript clear.
+        const pendingPrompt = 'In-flight message before lock';
         await evalIn(page, `(async () => {
           const browser = (await import('/shared/browser-api.js')).default;
           const orig = browser.runtime.sendMessage.bind(browser.runtime);
           globalThis.__origAppChatSend = orig;
-          globalThis.__releasePendingChat = null;
+          globalThis.__pendingChat = null;
           browser.runtime.sendMessage = (msg, ...rest) => {
-            if (msg?.type === 'app/actor-chat' && !globalThis.__releasePendingChat) {
-              return new Promise((resolve) => {
-                globalThis.__releasePendingChat = () => resolve({ ok: true, content: 'STALE-PRE-LOCK-REPLY' });
-              });
+            if (msg?.type === 'app/actor-chat' && msg.message === ${JSON.stringify(pendingPrompt)}
+                && !msg.checkOnly && !msg.ackPending && !globalThis.__pendingChat) {
+              globalThis.__pendingChat = Promise.withResolvers();
+              return globalThis.__pendingChat.promise;
             }
             return orig(msg, ...rest);
           };
-          const input = document.getElementById('actor-chat-input');
-          input.value = 'In-flight message before lock';
-          document.getElementById('actor-chat-send').click();
         })()`, true);
-        await waitFor(() => evalIn(page, `typeof globalThis.__releasePendingChat === 'function'`), { budgetMs: 5_000, pollMs: 25 });
+        const pending = await sendChat(pendingPrompt) && await waitFor(() => evalIn(page, `!!globalThis.__pendingChat`), { budgetMs: 5_000, pollMs: 25 });
+        if (!pending) throw new Error('No pending chat send before lock');
         const relock = await rpc(ctx.page, { type: 'vault/lock' });
         if (relock?.ok !== true) throw new Error(`Second vault lock failed: ${JSON.stringify(relock)}`);
         vaultLocked = true;
-        await waitFor(() => evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0`), { budgetMs: 10_000, pollMs: 50 });
-        await evalIn(page, `globalThis.__releasePendingChat?.()`);
+        const cleared = await waitFor(() => evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0`), { budgetMs: 10_000, pollMs: 50 });
+        if (!cleared) throw new Error('Lock did not clear the chat');
+        const released = await evalIn(page, `
+          globalThis.__pendingChat.resolve({ ok: true, content: 'STALE-PRE-LOCK-REPLY' });
+          globalThis.__pendingChat.promise`, true);
+        if (released?.content !== 'STALE-PRE-LOCK-REPLY') throw new Error('Pending chat reply did not arrive after lock');
         await new Promise((r) => setTimeout(r, 120));
         const preLockDiscarded = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0 && !(document.getElementById('actor-chat-messages')?.textContent || '').includes('STALE-PRE-LOCK-REPLY')`);
         rec.check('pre-lock in-flight App actor reply is discarded after lock clears the transcript', !!preLockDiscarded);

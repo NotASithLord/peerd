@@ -437,6 +437,9 @@ describe('mesh verification cache and backpressure', () => {
 
       // Start all 64 seedApp + announceProvider + gossip provider-notice bursts together.
       const gossips = peers.map((peer) => createGossip({ mesh: peer.mesh }));
+      // Each notice has 9 direct sends. Each receiver forwards 8 copies through both gossip handlers.
+      const completed = () => peers.reduce((sum, peer) => sum + peer.mesh.stats().sends.gossip.completed, 0);
+      const expected = completed() + 64 * (9 + 9 * 2 * 8);
       try {
         await Promise.all(
           downloaded.map(async ({ receiver, app, bundle }) => {
@@ -446,7 +449,8 @@ describe('mesh verification cache and backpressure', () => {
             await gossips[idx].publish('provider-notice', { uri: app.uri });
           }),
         );
-        await tick(150);
+        await waitFor(() => completed() >= expected);
+        expect(completed()).toBeGreaterThanOrEqual(expected);
         expect(overflows).toEqual([]);
         expect(countLinks(peers)).toBe(45);
       } finally {
