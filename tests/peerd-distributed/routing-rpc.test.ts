@@ -14,7 +14,7 @@ import {createRoutingPathSearch} from '../../extension/peerd-distributed/transpo
 import {createRoutingWitnesses} from '../../extension/peerd-distributed/transport/routing-witness.js';
 import {NEIGHBOR_GRACE_MS} from '../../extension/peerd-distributed/transport/neighbor-policy.js';
 const until=async(check:()=>boolean)=>{for(let i=0;i<200&&!check();i++)await new Promise(r=>setTimeout(r,5));expect(check()).toBe(true);};
-const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:any)=>Promise<void>,caps=[ROUTING_WITNESS,ROUTE_HINTS])=>{
+const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:any)=>Promise<void>,legacy:number[]=[])=>{
  const frames:Array<{from:number,to:number,env:any}>=[];
  const ids=await Promise.all(Array.from({length:count},()=>generateIdentity()));let offset=0;const now=()=>Date.now()+offset;
  const meshes=ids.map(identity=>createRoomMesh({identity,roomId:'rpc',budget:2,sparse:true,now}));
@@ -26,7 +26,7 @@ const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:
     return original(env,options);
    };
   }
-  const sessions=await Promise.all([a,b].map((node,i)=>createSession({identity:ids[node],channel:pair[i],caps})));
+  const sessions=await Promise.all([a,b].map((node,i)=>createSession({identity:ids[node],channel:pair[i],caps:legacy.includes(node)?[ROUTING_WITNESS]:[ROUTING_WITNESS,ROUTE_HINTS]})));
   for(const [i,node] of [a,b].entries())expect(meshes[node].addLink(pair[i],sessions[i].remoteDid,{caps:sessions[i].remoteCaps},{locallySelected:true})).toBe(true);offset++;
  }
  offset+=NEIGHBOR_GRACE_MS;
@@ -38,10 +38,18 @@ const fixture=async(edges:number[][],count=6,onSend?:(from:number,to:number,env:
   close:()=>{searches.forEach(x=>x.close());witnesses.forEach(x=>x.close());rpcs.forEach(x=>x.close());gates.forEach(x=>x.close());meshes.forEach(x=>x.close());}};
 };
 test('signed multi-hop RPC returns only the requested endpoint roster',async()=>{
- const f=await fixture([[0,1],[1,2],[2,3]]);try{
-  const result=await f.rpcs[0].readNeighbors([0,1,2].map(i=>f.ids[i].did),new AbortController().signal);
-  expect(new Set(result)).toEqual(new Set([f.ids[1].did,f.ids[3].did]));
- }finally{f.close();}
+ for(const legacy of [[],[1],[2]]){
+  const f=await fixture([[0,1],[1,2],[2,3]],4,undefined,legacy);
+  try{
+   const path=[0,1,2].map(i=>f.ids[i].did),signal=new AbortController().signal;
+   const result=await f.rpcs[0].readNeighbors(path,signal);
+   expect(new Set(result)).toEqual(new Set([f.ids[1].did,f.ids[3].did]));
+   let retries=0;
+   expect(await f.rpcs[0].readRouteNeighbors(path,signal,()=>retries++)).toEqual(result);
+   expect(retries).toBe(legacy.includes(2)?1:0);
+   expect(f.frames.some(({to,env})=>legacy.includes(to)&&env.body.op==='route-neighbors')).toBe(false);
+  }finally{f.close();}
+ }
 });
 test('routing reads retain replay protection without exhausting admitted request windows',async()=>{
  const f=await fixture([[0,1],[1,2]],3);
@@ -63,8 +71,8 @@ test('routing reads retain replay protection without exhausting admitted request
  }finally{f.close();}
 },15000);
 test('existing route discovery traverses saturated signed carriers without changing the mesh',async()=>{
- for(const caps of [[ROUTING_WITNESS],[ROUTING_WITNESS,ROUTE_HINTS]]) for(const edges of [[[0,2],[2,3],[3,1],[1,4]],[[0,2],[2,3],[3,1],[1,4],[4,0]]]){
-  const f=await fixture(edges,5,undefined,caps);
+ for(const legacy of [[],[0,1,2,3,4]]) for(const edges of [[[0,2],[2,3],[3,1],[1,4]],[[0,2],[2,3],[3,1],[1,4],[4,0]]]){
+  const f=await fixture(edges,5,undefined,legacy);
   try{
    const before=f.meshes.map(mesh=>mesh.peers().map(peer=>peer.did).sort());
    const path=await f.searches[0].routeTo({target:f.ids[3].did});
@@ -73,7 +81,7 @@ test('existing route discovery traverses saturated signed carriers without chang
    expect(f.meshes.map(mesh=>mesh.peers().map(peer=>peer.did).sort())).toEqual(before);
    expect(f.meshes.every(mesh=>mesh.stats().totalDegree<=2)).toBe(true);
    const calls=f.frames.filter(frame=>frame.env.typ===ROUTING_CONTROL.ROUTE_CALL);
-   expect(new Set(calls.map(frame=>frame.env.body.op))).toEqual(new Set([caps.includes(ROUTE_HINTS)?'route-neighbors':'neighbors']));
+   expect(new Set(calls.map(frame=>frame.env.body.op))).toEqual(new Set([legacy.length?'neighbors':'route-neighbors']));
   }finally{f.close();}
  }
 });
