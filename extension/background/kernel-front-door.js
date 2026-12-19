@@ -85,10 +85,11 @@ export const createKernelFrontDoor = ({
 
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
-    const fallbackHome = () => observe(openHome(undefined, isValidWindowId(windowId) ? { windowId } : {}), onError);
+    const valid = isValidWindowId(windowId);
+    const fallbackHome = () => observe(openHome(undefined, valid ? { windowId } : {}), onError);
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
-      panelOpen: isValidWindowId(windowId) && isPanelOpen(windowId),
+      panelOpen: valid && isPanelOpen(windowId),
       hasSidePanel: typeof browser.sidePanel?.open === 'function',
       hasSidebar: typeof browser.sidebarAction?.open === 'function',
       fromShortcut,
@@ -100,7 +101,7 @@ export const createKernelFrontDoor = ({
       return 'close';
     }
     try {
-      const scopedWindowId = windowId == null ? lastFocusedWindowId : isValidWindowId(windowId) ? windowId : null;
+      const scopedWindowId = windowId == null ? lastFocusedWindowId : valid ? windowId : null;
       if (target === 'panel' && scopedWindowId !== null) {
         observe(browser.sidePanel.open({ windowId: scopedWindowId }), fallbackHome);
         return 'panel';
@@ -115,7 +116,6 @@ export const createKernelFrontDoor = ({
     fallbackHome();
     return 'home';
   };
-
   coldEvent('action.onClicked', browser.action?.onClicked)
     ?.addListener((/** @type {any} */ tab) => {
       pullIn(tab?.windowId, false);
