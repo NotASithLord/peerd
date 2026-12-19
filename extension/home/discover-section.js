@@ -382,7 +382,7 @@ export const DiscoverSection = (initialVnode) => {
   const markUnknown = (id, action, app) => {
     conflicts.delete(id);
     unconfirmed.set(id, Object.assign(running.get(id) ?? {}, {
-      action,
+      action, app,
       versionId: typeof app.version_id === 'string' ? app.version_id : null,
       seq: Number.isSafeInteger(app.seq) && /** @type {number} */ (app.seq) >= 0
         ? /** @type {number} */ (app.seq) : null,
@@ -693,9 +693,7 @@ export const DiscoverSection = (initialVnode) => {
             if (a?.dwapp_id) seen.set(a.dwapp_id, { ...a, peopleSharing: positiveSharingCount(a.peopleSharing) });
           }
           const next = [...seen.values()];
-          // A refresh is not an effect receipt. Retain the exact pending card,
-          // including its version, until the mutation can be reconciled, while
-          // using the latest positive count for the same URI (or uncertain if missing).
+          // Keep the pending version. Refresh only its sharing count.
           /** @type {Map<string, number|null>} */ const countByUri = new Map();
           for (const a of next) {
             if (typeof a.uri === 'string') countByUri.set(a.uri, positiveSharingCount(a.peopleSharing));
@@ -703,10 +701,7 @@ export const DiscoverSection = (initialVnode) => {
           const retained = new Map(apps.filter(app => app.dwapp_id
             && (unconfirmed.has(app.dwapp_id) || ['installing', 'updating'].includes(busy[app.dwapp_id])))
             .map(app => [app.dwapp_id, {
-              ...app,
-              peopleSharing: typeof app.uri === 'string' && countByUri.has(app.uri)
-                ? countByUri.get(app.uri)
-                : null,
+              ...app, peopleSharing: typeof app.uri === 'string' ? countByUri.get(app.uri) ?? null : null,
             }]));
           // why here too: the host drops a blocked maker's cards on its own
           // policy read, which can come after this view's block.
@@ -775,6 +770,10 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {Set<string>} next */
   const applyBlocked = (next) => {
     blockedDids = next;
+    // A download can delay the catalog. Keep Cancel available on return.
+    if (attrs.enabled && !apps.length && (loading || heardFailed)) {
+      apps = [...running.values(), ...unconfirmed.values()].map(({ app }) => ({ ...app, peopleSharing: null }));
+    }
     apps = withoutBlocked(apps, blockedDids);
   };
   // why with the contacts, not in the poll: Contacts unblocks in another view
@@ -939,7 +938,7 @@ export const DiscoverSection = (initialVnode) => {
   // share-link install of it could add a second copy too.
   /** @param {string} uri */
   const heardHolds = (uri) => {
-    const active = [...running.values()].find(target => target.uri === uri);
+    const active = [...running.values()].find(target => target.app.uri === uri);
     const unknown = [...unconfirmed.values()].find(target => target.uri === uri);
     return active ? { action: active.action, running: true } : unknown ? { action: unknown.action, running: false } : null;
   };
@@ -967,7 +966,7 @@ export const DiscoverSection = (initialVnode) => {
     if (!id || !localReady || app.runtimeCompatibility?.status === 'unsupported' || unconfirmed.has(id)
         || ['installing', 'updating'].includes(busy[id]) || linkHolds(app) || linkedId(app)) return;
     busy[id] = 'installing';
-    running.set(id, { action: 'install', uri: app.uri });
+    running.set(id, { action: 'install', app });
     delete notices[id];
     alertLine = null;
     redraw();
@@ -1009,7 +1008,7 @@ export const DiscoverSection = (initialVnode) => {
     const conflictToken = strategy ? liveConflict(app) : undefined;
     if (strategy && conflictToken === undefined) return;
     busy[id] = 'updating';
-    running.set(id, { action: 'update', uri: app.uri });
+    running.set(id, { action: 'update', app });
     delete notices[id];
     alertLine = null;
     redraw();
@@ -2269,7 +2268,7 @@ export const DiscoverSection = (initialVnode) => {
             state, name, fresh: fresh.has(f.id), updated: updatedNow.has(f.id), changed: changed === true, action: effect,
             send: attrs.send, receipt: link ?? request,
             target: link ? { address: link.address, kind: 'address' }
-              : address && request && request.uri === app.uri ? { address, kind: effect, ...(effect === 'update' && localId ? { appId: localId } : {}) } : null,
+              : address && request && request.app.uri === app.uri ? { address, kind: effect, ...(effect === 'update' && localId ? { appId: localId } : {}) } : null,
             reconcile: async (cancelled) => {
               if (link && link === linkPending) return checkLink(cancelled);
               if (!cancelled) return reloadLocal();

@@ -1951,7 +1951,6 @@ describe('home.discover app page', () => {
         await openTile(view.root, 'a');
         await click(view.root, 'Update');
         if (outcome === 'committed') {
-          // The update runs: its step and its line both say update.
           expect(text(el(panel(view.root), '.disc-step.is-working .disc-step-title'))).toBe('Update');
           expect(text(panel(view.root))).toContain('You can leave this page. The update keeps going.');
         }
@@ -1961,9 +1960,11 @@ describe('home.discover app page', () => {
           hold = true; await focusPoll(); hold = false;
         }
         view.close();
+        host.state.heardFails = true;
         view = mount({ send: host.send, effects });
         await settle();
         expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Updating…' : 'See app');
+        host.state.heardFails = false;
         host.state.library = [local('local-a', app)];
         const reads = host.count('apps/list');
         // The closed view reads the Library after the commit, or its read in flight lands.

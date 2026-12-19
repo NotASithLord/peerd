@@ -6,7 +6,7 @@
 // the words and states the 2a design draws. Bun tests pin each rule.
 
 /** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null, peopleSharing?: number|null, basedOn?: {publisher:string, dwappId:string, versionId:string|null}|null, originUnknown?: boolean, changes?: string, sharedAt?: number|null }} DwebApp */
-/** @typedef {{action:'install'|'update', versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
+/** @typedef {{action:'install'|'update', app:DwebApp, versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
 /** What an app's own peerd.json asks of peerd (see verifiedDeclared). @typedef {{dweb:boolean, instructions:boolean, observeAct:boolean}} Declared */
 /** @typedef {{appId?:string, notice?:string, failure?:string}} LinkOutcome */
 /**
@@ -21,7 +21,7 @@
  * verifiedDeclared).
  * @typedef {{
  *   busy: Record<string, string>,
- *   running: Map<string, {action:'install'|'update', uri:string|undefined}>,
+ *   running: Map<string, {action:'install'|'update', app:DwebApp}>,
  *   unconfirmed: Map<string, PendingTarget>,
  *   installedId: Record<string, string|null>,
  *   notices: Record<string, string>,
