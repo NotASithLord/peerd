@@ -40,7 +40,8 @@ test('cached paths expire and failed requests invalidate their hints',async()=>{
  try{
   await client.read('target',request,signal);time.advance(500);await client.read('target',request,signal);expect(routes).toBe(1);
   time.advance(30000);await client.read('target',request,signal);expect(routes).toBe(2);
-  time.advance(500);fail=true;await expect(client.read('target',request,signal)).rejects.toThrow();expect(client.stats().paths).toBe(0);
-  time.advance(500);fail=false;await client.read('target',request,signal);expect(routes).toBe(3);
+  time.advance(500);fail=true;const failed=client.read('target',request,signal).catch(error=>error);await flush();
+  expect(client.stats().queued).toBe(1);time.advance(500);expect(await failed).toBeInstanceOf(Error);expect(client.stats().paths).toBe(0);
+  time.advance(500);fail=false;await client.read('target',request,signal);expect(routes).toBe(4);
  }finally{client.close();}
 });

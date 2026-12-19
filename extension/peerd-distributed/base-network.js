@@ -83,7 +83,7 @@ export const createBaseNetwork = async ({
   let started = false;
   /** @type {ReturnType<typeof setInterval> | null} */
   let maintenanceTimer = null;
-  /** @type {Map<string, number>} */
+  /** @type {Map<string, {due:number, peers:string}>} */
   const providerRenewals = new Map();
   // why: track local GET_PROVIDERS refreshes separately from remote
   // providerRenewals so local reads never postpone remote ADD_PROVIDER renewals.
@@ -112,6 +112,7 @@ export const createBaseNetwork = async ({
     lastClaims.set(key, { ts, claim });
     return claim;
   };
+  const providerPeers = () => mesh.peers().map((/** @type {{did:string}} */ peer) => peer.did).sort().join(',');
   let renewingProviders = false;
   /** @type {Set<AbortController>} */
   const operations = new Set();
@@ -133,7 +134,7 @@ export const createBaseNetwork = async ({
   const offMeshPeer = node.mesh.onPeer?.(() => {
     onPeerChange();
     if (!closed && started) {
-      for (const hash of needsPeerAnnounce) providerRenewals.set(hash, 0);
+      for (const hash of needsPeerAnnounce) providerRenewals.delete(hash);
       refreshProviders().catch(() => {});
     }
   }) ?? (() => {});
@@ -413,19 +414,13 @@ export const createBaseNetwork = async ({
     });
   };
 
-  // --- content helpers (shared by the base handle AND every room) -----------
-  // why locals: a room serves/fetches app bundles over the SAME shared mesh, so
-  // it reuses these exactly — no second content store, no second transport.
-  // Announce that WE serve the bytes at `contentAddr` (Plane 2 provider set):
-  // sign a provider record + ADD_PROVIDER to the k-closest DHT nodes. Idempotent
-  // (re-PUT refreshes the 15-minute TTL at TTL/3 while sharing; a failed store
-  // retries after 30 s). Best-effort: a cold DHT just stores locally, which is
-  // enough for a linked peer to find us via the mesh fallback.
+  // why: a new peer may need the record before the current lease expires.
   /** @param {string} contentAddr */
   const announceProvider = async (contentAddr) => {
     const { hash } = parsePeerdUri(contentAddr);
     const key = await contentKey(contentAddr);
     if (closed || !node.content.isAnnounced(hash)) return { key, stored: 0 };
+    const peers = providerPeers();
     announcedKeyToHash.set(key, hash);
     hashToAnnouncedKey.set(hash, key);
     // why: stop and close must cancel the announcement even if signing is still in progress.
@@ -446,7 +441,7 @@ export const createBaseNetwork = async ({
         localProviderRenewals.set(hash, now() + PROVIDER_RENEW_INTERVAL_MS);
         // why: renew at TTL/3 (5 min) when stored so one missed renewal does
         // not drop a live sharer; keep the 30 s retry when no remote peer stored it.
-        providerRenewals.set(hash, now() + (result.stored ? PROVIDER_RENEW_INTERVAL_MS : 30_000));
+        providerRenewals.set(hash, { due: now() + (result.stored ? PROVIDER_RENEW_INTERVAL_MS : 30_000), peers });
       } else if (announcedTs >= 0) {
         node.dht.forgetProvider?.(key, identity.did, { maxTs: announcedTs });
       }
@@ -454,7 +449,7 @@ export const createBaseNetwork = async ({
     } catch (e) {
       if (!closed && node.content.isAnnounced(hash)) {
         needsPeerAnnounce.add(hash);
-        providerRenewals.set(hash, now() + 30_000);
+        providerRenewals.set(hash, { due: now() + 30_000, peers });
       } else if (announcedTs >= 0) {
         node.dht.forgetProvider?.(key, identity.did, { maxTs: announcedTs });
       }
@@ -471,12 +466,14 @@ export const createBaseNetwork = async ({
     renewingProviders = true;
     try {
       const hashes = node.content.announcedHashes();
-      const live = new Set(hashes);
-      for (const hash of providerRenewals.keys()) if (!live.has(hash)) providerRenewals.delete(hash);
+      const live = new Set(hashes), peers = providerPeers(), time = now();
+      for (const [hash, renewal] of providerRenewals) {
+        if (!live.has(hash)) providerRenewals.delete(hash);
+        else if (renewal.peers !== peers) renewal.due = Math.min(renewal.due, time + 30_000);
+      }
       for (const hash of localProviderRenewals.keys()) if (!live.has(hash)) localProviderRenewals.delete(hash);
-      // Bounded maintenance traffic; later ticks pick up the remaining due apps.
-      const due = hashes.filter((hash) => (providerRenewals.get(hash) ?? 0) <= now())
-        .sort((a, b) => (providerRenewals.get(a) ?? 0) - (providerRenewals.get(b) ?? 0)).slice(0, 8);
+      const deadline = (/** @type {string} */ hash) => providerRenewals.get(hash)?.due ?? 0;
+      const due = hashes.filter(hash => deadline(hash) <= time).sort((a, b) => deadline(a) - deadline(b)).slice(0, 8);
       for (const hash of due) {
         if (closed) break;
         const manifest = node.content.getManifest(hash);
@@ -1400,7 +1397,7 @@ export const createBaseNetwork = async ({
         return Promise.all([refreshProviders(), refreshProviderLists()]).catch(() => {});
       }, MAINTENANCE_MS);
       if (node.mesh.peers().length > 0) {
-        for (const hash of needsPeerAnnounce) providerRenewals.set(hash, 0);
+        for (const hash of needsPeerAnnounce) providerRenewals.delete(hash);
       }
       refreshProviders().catch(() => {});
       dlog('base', 'base network ONLINE (presence + liveness started)');
