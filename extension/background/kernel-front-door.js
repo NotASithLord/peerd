@@ -44,7 +44,7 @@ const observe = (value, onError) => {
  * @param {(windowId?:number|null)=>boolean} deps.isPanelOpen
  * @param {()=>('panel'|'home')} deps.getFrontDoorView
  * @param {(windowId?:number|null)=>unknown} deps.closePanel
- * @param {()=>unknown} deps.openHome
+ * @param {(target?:string,options?:{windowId?:number})=>unknown} deps.openHome
  * @param {(cause:unknown)=>void} [deps.onError]
  */
 export const createKernelFrontDoor = ({
@@ -83,9 +83,9 @@ export const createKernelFrontDoor = ({
       if (!none) lastFocusedWindowId = windowId;
     });
 
-  const fallbackHome = () => observe(openHome(), onError);
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
+    const fallbackHome = () => observe(openHome(undefined, isValidWindowId(windowId) ? { windowId } : {}), onError);
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
       panelOpen: isValidWindowId(windowId) && isPanelOpen(windowId),
@@ -101,13 +101,12 @@ export const createKernelFrontDoor = ({
     }
     try {
       const openWindowId = windowId ?? lastFocusedWindowId;
-      const scopedWindowId = isValidWindowId(openWindowId) ? openWindowId : null;
-      if (target === 'panel' && scopedWindowId !== null) {
-        observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
+      if (target === 'panel' && isValidWindowId(openWindowId)) {
+        observe(browser.sidePanel.open({ windowId: openWindowId }), fallbackHome);
         return 'panel';
       }
       if (target === 'sidebar') {
-        observe(browser.sidebarAction.open(), () => fallbackHome());
+        observe(browser.sidebarAction.open(), fallbackHome);
         return 'sidebar';
       }
     } catch (cause) {
