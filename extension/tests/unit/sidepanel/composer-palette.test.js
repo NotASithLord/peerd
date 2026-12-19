@@ -106,8 +106,11 @@ describe('sidepanel.input-bar composer palette keys', () => {
       expect(mounted.root.querySelector('.palette-empty')).toBe(null);
       type(mounted.textarea, '/sys');
       expect(mounted.root.querySelector('.palette-option .palette-label')?.textContent).toBe('/system');
-      press(mounted.textarea, 'keydown', 'Enter');
+      const other = mountInput(readyState('palette-builtins'));
+      try { press(mounted.textarea, 'keydown', 'Enter'); }
+      finally { other.unmount(); }
       expect(mounted.textarea.value).toBe('/system ');
+      expect(localStorage.getItem('peerd.draft.palette-builtins')).toBe(mounted.textarea.value);
       expect(mounted.root.querySelector('.command-palette')).toBe(null);
     } finally {
       mounted.unmount();

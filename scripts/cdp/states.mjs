@@ -6137,7 +6137,6 @@ export const STATES = [
       await rec.visual('vault-passphrase-error');
       // why: Qualify the next single attempt without replaying any unlock.
       await requireLocked('corrected passphrase');
-      // Provide a fast responder for the queued message that auto-sends on unlock.
       ctx.setModelResponder(() => ({ sse: sseText('Unlocked.') }));
       await submit(PASSPHRASE);
       const ready = await waitFor(() => evalIn(ctx.page, `(() => {
@@ -6146,19 +6145,20 @@ export const STATES = [
         const field = document.querySelector('form.input-bar textarea');
         if (!(field instanceof HTMLTextAreaElement)) return null;
         return { focused: document.activeElement === field,
-          editable: !field.disabled && !field.readOnly,
-          activeTag: document.activeElement?.tagName,
+          editable: !field.disabled && !field.readOnly, activeTag: document.activeElement?.tagName,
           visible: document.visibilityState, documentFocused: document.hasFocus() };
       })()`), { budgetMs: 30_000 });
       rec.observe('successful unlock immediate composer focus', ready);
       const accepted = await rpc(ctx.page, { type: 'state/get' }, { timeoutMs: 5000 });
-      rec.check('one corrected keyboard attempt unlocks the real vault', !!ready
-        && accepted?.ok === true && accepted.state?.vault?.locked === false
-        && (baseRender || ready.editable), JSON.stringify({ ready, accepted }));
-      if (!ready || accepted?.ok !== true || accepted.state?.vault?.locked !== false) {
-        throw new Error('The single corrected-passphrase attempt did not prove an unlocked vault.');
-      }
+      const unlocked = !!ready && accepted?.ok === true && accepted.state?.vault?.locked === false;
+      rec.check('one corrected keyboard attempt unlocks the real vault',
+        unlocked && (baseRender || ready.editable), JSON.stringify({ ready, accepted }));
+      if (!unlocked) throw new Error('The single corrected-passphrase attempt did not prove an unlocked vault.');
       await rec.shot('retry-ready');
+      // why: the locked draft persists across chats and hides the command list.
+      await evalIn(ctx.page, `localStorage.getItem('peerd.locked-draft.v1') === 'Unlock check'
+        && localStorage.removeItem('peerd.locked-draft.v1')`);
+      await reloadReadyPanel(ctx);
     },
   },
 
@@ -7898,7 +7898,12 @@ export const STATES = [
         await releasePanelDocument(ctx);
         page = await openWidePage(ctx, 'home/home.html#chat', { ready: '.home-shell' });
         rec.check('Home owns Chat while no panel is connected', (await view(page)) === 'chat' && !(await panelBar(page)));
-        // The panel comes back (its port connects): Home hands Chat over.
+        await evalIn(page, `globalThis.__homeInput = document.querySelector('form.input-bar textarea'); true`);
+        await clickAndSyncRedraw(page, '[data-home-view="library"]');
+        const hiddenInput = await evalIn(page, '!globalThis.__homeInput.checkVisibility()');
+        await clickAndSyncRedraw(page, '[data-home-view="chat"]');
+        rec.check('Home keeps the same composer after Library', hiddenInput && await evalIn(page,
+          `globalThis.__homeInput === document.querySelector('form.input-bar textarea') && globalThis.__homeInput.checkVisibility()`));
         await restorePanelDocument(ctx, panelUrl);
         const handed = await waitFor(async () => (await panelBar(page)) && (await view(page)) !== 'chat', { budgetMs: 8_000, pollMs: 80 });
         rec.check('an open panel takes Chat and Home drops to a tool view', !!handed, JSON.stringify({ view: await view(page) }));
