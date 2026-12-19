@@ -80,6 +80,10 @@ const baseClique = async (n: number, opts: { now?: () => number; audit?: (type: 
 const countLinks = (peers: Array<{ mesh: any }>) =>
   peers.reduce((sum, peer) => sum + peer.mesh.peers().length, 0) / 2;
 
+// Each publication sends 9 copies. Each receiver forwards 8 more after delivery.
+const receivedCopies = (peers: Array<{ gossip: ReturnType<typeof createGossip> }>) =>
+  peers.reduce((sum, peer) => sum + peer.gossip.stats().received, 0);
+
 describe('mesh verification cache and backpressure', () => {
   test('duplicate gossip frames across a 10-peer clique are verified once per unique frame and keep all 45 links open', async () => {
     const overflows: any[] = [];
@@ -118,7 +122,8 @@ describe('mesh verification cache and backpressure', () => {
             Array.from({ length: 6 }, (_, k) => peer.gossip.publish('announce', { pIdx, k })),
           ),
         );
-        await waitFor(() => delivered[8] === 48 && delivered[9] === 48, 5_000);
+        await waitFor(() => delivered[8] === 48 && delivered[9] === 48 && receivedCopies(peers) === 48 * 81, 5_000);
+        expect(receivedCopies(peers)).toBe(48 * 81);
       } finally {
         (crypto.subtle as any).verify = origVerify;
       }
@@ -167,7 +172,8 @@ describe('mesh verification cache and backpressure', () => {
           Array.from({ length: 3 }, (_, k) => peer.gossip.publish('announce', { pIdx, k })),
         ),
       );
-      await waitFor(() => got.size === 24, 4_000);
+      await waitFor(() => got.size === 24 && receivedCopies(peers) === 24 * 81, 4_000);
+      expect(receivedCopies(peers)).toBe(24 * 81);
       expect(got.size).toBe(24);
       expect(overflows).toEqual([]);
       expect(countLinks(peers)).toBe(45);
