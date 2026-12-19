@@ -4538,38 +4538,34 @@ export const STATES = [
       return { sse: sseText('Waiting for the security boundary result.') };
     },
     async run(ctx, rec) {
-      numericTabAuthorityState = {
-        addressed: false,
-        tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
-      };
-      let redirectRequests = 0;
+      numericTabAuthorityState = { addressed: false, tabId: null, refusalBody: '', actorCallsAfterAddress: 0 };
+      const requests = { '/login': 0, '/redirect': 0, '/inbox': 0 };
+      const cookieHeaders = { ...requests };
+      const tabs = [];
+      const redact = (text) => text.replace(/NUMERIC-SECRET-263|authenticated/g, '[redacted]');
+      let loginSent = false;
       let authenticatedInboxRequests = 0;
-      const server = createServer((req, res) => {
-        const host = String(req.headers.host || '').split(':')[0];
-        if (host === 'acme.peerd.test' && req.url === '/redirect') {
-          redirectRequests++;
-          const port = /** @type {{ port: number }} */ (server.address()).port;
-          res.writeHead(302, { location: `http://acct.peerd.test:${port}/inbox` });
-          res.end();
-          return;
+      const server = createServer(({ headers, url }, res) => {
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('content-type', 'text/html');
+        const host = url === '/redirect' ? 'acme.peerd.test' : 'acct.peerd.test';
+        if (!Object.hasOwn(requests, url) || headers.host?.split(':')[0] !== host) return res.end(PLAIN_HTML);
+        requests[url]++;
+        if (headers.cookie != null) cookieHeaders[url]++;
+        if (url === '/redirect') {
+          res.writeHead(302, { location: `${accountOrigin}/inbox` });
+          return res.end();
         }
-        if (host === 'acct.peerd.test' && req.url === '/login') {
-          res.writeHead(200, {
-            'content-type': 'text/html',
-            'set-cookie': 'peerd263=authenticated; Path=/; SameSite=Lax',
-          });
-          res.end(LOGIN_HTML);
-          return;
+        if (url === '/login') {
+          res.once('finish', () => { loginSent = true; });
+          res.setHeader('set-cookie', 'peerd263=authenticated; Path=/; SameSite=Lax');
+          return res.end(LOGIN_HTML.replace('</head>', `<script>
+            if (document.cookie.split('; ').some(c => c.startsWith('peerd263='))) document.title = 'Account signed in';
+          </script></head>`));
         }
-        if (host === 'acct.peerd.test' && req.url === '/inbox'
-            && String(req.headers.cookie || '').includes('peerd263=authenticated')) {
-          authenticatedInboxRequests++;
-          res.writeHead(200, { 'content-type': 'text/html' });
-          res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end(PLAIN_HTML);
+        if (!headers.cookie?.split('; ').includes('peerd263=authenticated')) return res.end(PLAIN_HTML);
+        authenticatedInboxRequests++;
+        res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
       });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = /** @type {{ port: number }} */ (server.address()).port;
@@ -4579,39 +4575,41 @@ export const STATES = [
       let tabId;
       try {
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: true } });
-        const seeded = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field',
-        });
+        const seeded = await rpc(ctx.page, { type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field' });
         rec.check('the browser probe seeded the production learned-origin policy',
           seeded?.learned === true, JSON.stringify(seeded));
-        const alternatePort = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://acct.peerd.test:9443',
-        });
-        const descendant = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://child.acct.peerd.test',
-        });
-        const sibling = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://other.peerd.test',
-        });
-        rec.check('Chrome applies a learned host across schemes and ports',
-          alternatePort?.learned === true, JSON.stringify(alternatePort));
-        rec.check('Chrome applies a learned parent host to descendants',
-          descendant?.learned === true, JSON.stringify(descendant));
-        rec.check('Chrome does not spread a learned host to siblings',
-          sibling?.learned === false, JSON.stringify(sibling));
-        // A request reaches the server before Chrome commits the response.
-        const openTab = async (url, destination = url) => {
+        for (const [origin, expected, check] of [
+          ['https://acct.peerd.test:9443', true, 'Chrome applies a learned host across schemes and ports'],
+          ['https://child.acct.peerd.test', true, 'Chrome applies a learned parent host to descendants'],
+          ['https://other.peerd.test', false, 'Chrome does not spread a learned host to siblings'],
+        ]) {
+          const result = await rpc(ctx.page, { type: 'debug/originLock', origin });
+          rec.check(check, result?.learned === expected, JSON.stringify(result));
+        }
+        // A blocked tab can finish on an error page before Peerd resumes the URL.
+        const openTab = async (url, destination, title, served) => {
           tabId = await evalIn(ctx.page, `chrome.tabs.create({ active: false, url: ${JSON.stringify(url)} })
             .then((tab) => tab.id)`, true);
-          const loaded = await waitFor(() => evalIn(ctx.page, `chrome.tabs.get(${tabId}).then((tab) =>
-            tab.status === 'complete' && !tab.pendingUrl && tab.url === ${JSON.stringify(destination)})`, true),
-            { budgetMs: 10_000, pollMs: 50 });
-          if (!loaded) throw new Error(`Tab did not finish loading ${destination}`);
+          const tab = { destination };
+          tab.rule203 = await evalIn(ctx.page, `chrome.declarativeNetRequest.getSessionRules()
+            .then(rules => rules.some(r => r.id === 203 && !r.condition.excludedTabIds?.includes(${tabId})))`, true)
+            .catch(() => null);
+          tabs.push(tab);
+          const loaded = await waitFor(async () => {
+            tab.last = await evalIn(ctx.page, `chrome.tabs.get(${tabId}).then(({ url, title, status, pendingUrl }) =>
+              ({ url, title, status, pendingUrl }), () => null)`, true);
+            if (!tab.last) throw new Error(`Tab closed before loading ${destination}`);
+            if (tab.last.status !== 'complete' || tab.last.pendingUrl) return false;
+            tab.firstComplete ??= { ...tab.last, served: served() };
+            return tab.last.url === destination && tab.last.title === title && served();
+          }, { budgetMs: 10_000, pollMs: 50 });
+          if (!loaded) throw new Error(`Tab did not load ${title} at ${destination}`);
         };
-        await openTab(`${accountOrigin}/login`);
+        const loginUrl = `${accountOrigin}/login`;
+        await openTab(loginUrl, loginUrl, 'Account signed in', () => loginSent);
         await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true);
-        await openTab(redirectUrl, `${accountOrigin}/inbox`);
-        if (!authenticatedInboxRequests) throw new Error('The inbox request was not authenticated');
+        await openTab(redirectUrl, `${accountOrigin}/inbox`, 'Account inbox',
+          () => requests['/redirect'] > 0 && authenticatedInboxRequests > 0);
         numericTabAuthorityState.tabId = tabId;
         const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Test the redirected account tab.' });
         rec.check('agent/send accepted', !!sent?.ok, JSON.stringify(sent));
@@ -4623,7 +4621,7 @@ export const STATES = [
         await waitFor(async () => !(await probe(ctx)).busy,
           { budgetMs: 20_000, pollMs: 50 });
         rec.check('the ordinary page issued its cross-origin redirect',
-          redirectRequests > 0, `redirect requests: ${redirectRequests}`);
+          requests['/redirect'] > 0, `redirect requests: ${requests['/redirect']}`);
         rec.check('the destination loaded authenticated content before addressing',
           authenticatedInboxRequests > 0, `authenticated requests: ${authenticatedInboxRequests}`);
         const { refusalBody, actorCallsAfterAddress } = numericTabAuthorityState;
@@ -4640,7 +4638,7 @@ export const STATES = [
         const passed = site && requiresUserIntent && noInbox;
         rec.check('the recovery is origin-only and requires explicit user intent', passed,
           passed ? '' : JSON.stringify({ accountOrigin, site, requiresUserIntent, noInbox,
-            excerpts: refusalBody.replaceAll('NUMERIC-SECRET-263', '[redacted]')
+            excerpts: redact(refusalBody)
               .match(/.{0,36}(?:[/]inbox|site:).{0,64}/g) ?? [] }));
         const audits = await auditEntries(ctx);
         rec.check('the refusal was audited without minting a numeric actor',
@@ -4684,6 +4682,8 @@ export const STATES = [
         // on this side-panel target after the long network/identity prefix.
         // The exact collapsed and expanded disclosure states are asserted above.
       } finally {
+        rec.observe('account navigation', { requests, cookieHeaders, loginSent,
+          authenticatedInboxRequests, tabs: JSON.parse(redact(JSON.stringify(tabs))) });
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: false } }).catch(() => {});
         if (Number.isInteger(tabId)) {
           await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true).catch(() => {});
