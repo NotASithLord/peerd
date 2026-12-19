@@ -579,26 +579,26 @@ export async function cdpJson(port, path, method = 'GET', timeoutMs = 30_000) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   } catch (error) {
-    throw new Error(`CDP ${method} /json/${path} ${signal.aborted ? 'timed out' : error.message}`);
+    throw new Error(`CDP ${method} /json/${path} ${signal.aborted ? 'timed out' : error.message}`, { cause: error.cause ?? error });
   }
 }
 
 export async function waitForCdpPort(profile) {
-  const portFile = join(profile, 'DevToolsActivePort');
-  const deadline = Date.now() + 30_000;
-  let lastError = 'DevToolsActivePort is incomplete';
+  const deadline = Date.now() + 90_000;
+  let port, remaining;
   while (Date.now() < deadline) {
     try {
-      const port = Number(readFileSync(portFile, 'utf8').match(/^(\d{1,5})\r?\n/)?.[1]);
-      if (port > 0 && port <= 65535) {
-        const version = await cdpJson(port, 'version', 'GET', Math.min(2000, deadline - Date.now()));
-        if (version?.webSocketDebuggerUrl && Date.now() < deadline) return { port, version };
-        lastError = 'Missing webSocketDebuggerUrl in /json/version';
+      port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').match(/^(\d{1,5})\r?\n/)?.[1]);
+      remaining = deadline - Date.now();
+      if (port > 0 && port <= 65535 && remaining > 0) {
+        const version = await cdpJson(port, 'version', 'GET', remaining);
+        if (!version?.webSocketDebuggerUrl) throw new Error('Missing webSocketDebuggerUrl in /json/version');
+        if (Date.now() < deadline) return { port, version };
       }
-    } catch (error) { lastError = error.message; }
-    await sleep(Math.min(250, deadline - Date.now()));
+    } catch (error) { if (error.code !== 'ENOENT' && error.cause?.code !== 'ECONNREFUSED') throw error; }
+    if ((remaining = deadline - Date.now()) > 0) await sleep(Math.min(POLL_MS, remaining));
   }
-  throw new Error(`CDP startup timed out: ${lastError}`);
+  throw new Error(`CDP startup timed out: ${port > 0 && port <= 65535 ? '/json/version' : 'DevToolsActivePort'}`);
 }
 
 export const PEERD_BACKGROUND_ENTRIES = Object.freeze([
