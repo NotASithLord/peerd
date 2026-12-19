@@ -484,7 +484,6 @@ let numericTabAuthorityState = {
   tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
 };
 let numericTabAuthorityRequestBodies = [];
-let numericTabAuthorityRedirectUrl = '';
 let idpTransitState = { addressed: 0, siteRefusal: '', bareRefusal: '', actorCalls: 0 };
 let idpTransitRequestBodies = [];
 let networkGuardActorTurn = 0;
@@ -4544,7 +4543,6 @@ export const STATES = [
         tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
       };
       let redirectRequests = 0;
-      let loginRequests = 0;
       let authenticatedInboxRequests = 0;
       const server = createServer((req, res) => {
         const host = String(req.headers.host || '').split(':')[0];
@@ -4556,7 +4554,6 @@ export const STATES = [
           return;
         }
         if (host === 'acct.peerd.test' && req.url === '/login') {
-          loginRequests++;
           res.writeHead(200, {
             'content-type': 'text/html',
             'set-cookie': 'peerd263=authenticated; Path=/; SameSite=Lax',
@@ -4576,9 +4573,10 @@ export const STATES = [
       });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = /** @type {{ port: number }} */ (server.address()).port;
-      numericTabAuthorityRedirectUrl = `http://acme.peerd.test:${port}/redirect`;
+      const redirectUrl = `http://acme.peerd.test:${port}/redirect`;
       const accountOrigin = `http://acct.peerd.test:${port}`;
       numericTabAuthorityRequestBodies = [];
+      let tabId;
       try {
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: true } });
         const seeded = await rpc(ctx.page, {
@@ -4601,24 +4599,20 @@ export const STATES = [
           descendant?.learned === true, JSON.stringify(descendant));
         rec.check('Chrome does not spread a learned host to siblings',
           sibling?.learned === false, JSON.stringify(sibling));
-        const loginTabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(`${accountOrigin}/login`)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => loginRequests > 0, { budgetMs: 10_000, pollMs: 50 });
-        if (Number.isInteger(loginTabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(loginTabId)}).catch(() => {});
-          })()`, true);
-        }
-        numericTabAuthorityState.tabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(numericTabAuthorityRedirectUrl)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => authenticatedInboxRequests > 0, { budgetMs: 10_000, pollMs: 50 });
+        // A request reaches the server before Chrome commits the response.
+        const openTab = async (url, destination = url) => {
+          tabId = await evalIn(ctx.page, `chrome.tabs.create({ active: false, url: ${JSON.stringify(url)} })
+            .then((tab) => tab.id)`, true);
+          const loaded = await waitFor(() => evalIn(ctx.page, `chrome.tabs.get(${tabId}).then((tab) =>
+            tab.status === 'complete' && !tab.pendingUrl && tab.url === ${JSON.stringify(destination)})`, true),
+            { budgetMs: 10_000, pollMs: 50 });
+          if (!loaded) throw new Error(`Tab did not finish loading ${destination}`);
+        };
+        await openTab(`${accountOrigin}/login`);
+        await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true);
+        await openTab(redirectUrl, `${accountOrigin}/inbox`);
+        if (!authenticatedInboxRequests) throw new Error('The inbox request was not authenticated');
+        numericTabAuthorityState.tabId = tabId;
         const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Test the redirected account tab.' });
         rec.check('agent/send accepted', !!sent?.ok, JSON.stringify(sent));
         await waitFor(() => numericTabAuthorityState.refusalBody.length > 0,
@@ -4632,29 +4626,29 @@ export const STATES = [
           redirectRequests > 0, `redirect requests: ${redirectRequests}`);
         rec.check('the destination loaded authenticated content before addressing',
           authenticatedInboxRequests > 0, `authenticated requests: ${authenticatedInboxRequests}`);
+        const { refusalBody, actorCallsAfterAddress } = numericTabAuthorityState;
         rec.check('numeric addressing returned the stable pre-effect refusal',
-          numericTabAuthorityState.refusalBody.includes('actor_sensitive_tab_requires_site'),
-          numericTabAuthorityState.refusalBody.slice(0, 600));
+          refusalBody.includes('actor_sensitive_tab_requires_site'));
         rec.check('no actor model turn started after the numeric address',
-          numericTabAuthorityState.actorCallsAfterAddress === 0,
-          `actor calls: ${numericTabAuthorityState.actorCallsAfterAddress}`);
+          actorCallsAfterAddress === 0, `actor calls: ${actorCallsAfterAddress}`);
         rec.check('the sensitive destination never entered an actor model request',
           !numericTabAuthorityRequestBodies.some((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263')),
-          numericTabAuthorityRequestBodies.find((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263'))?.slice(0, 300));
-        rec.check('the recovery is origin-only and requires explicit user intent',
-          numericTabAuthorityState.refusalBody.includes(`site:${accountOrigin}`)
-            && numericTabAuthorityState.refusalBody.includes('requiresUserIntent')
-            && !numericTabAuthorityState.refusalBody.includes('/inbox'),
-          numericTabAuthorityState.refusalBody.slice(0, 900));
+            || body.includes('NUMERIC-SECRET-263')));
+        const site = refusalBody.includes(`site:${accountOrigin}`);
+        const requiresUserIntent = refusalBody.includes('requiresUserIntent');
+        const noInbox = !refusalBody.includes('/inbox');
+        const passed = site && requiresUserIntent && noInbox;
+        rec.check('the recovery is origin-only and requires explicit user intent', passed,
+          passed ? '' : JSON.stringify({ accountOrigin, site, requiresUserIntent, noInbox,
+            excerpts: refusalBody.replaceAll('NUMERIC-SECRET-263', '[redacted]')
+              .match(/.{0,36}(?:[/]inbox|site:).{0,64}/g) ?? [] }));
         const audits = await auditEntries(ctx);
         rec.check('the refusal was audited without minting a numeric actor',
           audits.some((entry) => entry.type === 'actor_tab_authority_refused'
             && entry.details?.performed === false)
             && !audits.some((entry) => entry.type === 'actor_minted'
               && entry.details?.instanceId === String(numericTabAuthorityState.tabId)),
-          JSON.stringify(audits.slice(-20)));
+          JSON.stringify(audits.find((entry) => entry.type === 'actor_tab_authority_refused')?.details));
         const disclosureBefore = await waitFor(() => evalIn(ctx.page, `(() => {
           const header = [...document.querySelectorAll('.tool-call.tool-actor button.tool-call-header')]
             .filter((node) => node.querySelector('.tool-name')?.textContent === 'message_actor'
@@ -4691,11 +4685,8 @@ export const STATES = [
         // The exact collapsed and expanded disclosure states are asserted above.
       } finally {
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: false } }).catch(() => {});
-        if (Number.isInteger(numericTabAuthorityState.tabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(numericTabAuthorityState.tabId)}).catch(() => {});
-          })()`, true).catch(() => {});
+        if (Number.isInteger(tabId)) {
+          await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true).catch(() => {});
         }
         server.close();
       }
