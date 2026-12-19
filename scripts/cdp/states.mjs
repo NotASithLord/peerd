@@ -29,7 +29,7 @@ import {
   GIT_FIXTURE_HOST, GIT_FIXTURE_TLS_CERT, GIT_FIXTURE_TLS_KEY,
 } from '../acceptance/git-smart-http-fixture.mjs';
 import {
-  rpc, evalIn, waitFor, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
+  rpc, evalIn, waitFor, capturePage, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
   reloadReadyPanel, resetSession, launchPeerd, unlockAndReady, freezeAnimations,
   sleep, setEmulatedTheme, PASSPHRASE, PANEL_METRICS, NARROW_PANEL_METRICS,
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
@@ -10054,7 +10054,6 @@ export const STATES = [
         modelResponder: (index) => ({ sse: index === 0 ? sseToolCall('sandbox_create', { kind: 'notebook', name: 'Moved Notebook' }) : sseText('Notebook ready.') }) });
       let browser;
       let notebook;
-      let panel;
       let panelSession;
       try {
         await unlockAndReady(child.page);
@@ -10092,12 +10091,13 @@ export const STATES = [
           targets: lastNativeTargets.map(({ targetId, type, url }) => ({ targetId, type, url })), before, after,
         })}`);
         ({ sessionId: panelSession } = await browser.send('Target.attachToTarget', { targetId: nativeTarget.targetId, flatten: true }));
-        panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
+        const panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
         const ownerWindow = await evalIn(panel, `chrome.windows.getCurrent().then((window) => window.id)`, true);
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base native panel window', { ownerWindow, after });
         else rec.check('native pull-in opens in the moved tab window', ownerWindow === after.windowId, JSON.stringify({ ownerWindow, after }));
         if (!await waitFor(() => evalIn(panel, `!!document.querySelector('.input-bar textarea')`))) throw new Error('native panel did not become ready');
         await panel.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS);
+        await capturePage(panel); // why: Chrome can repeat the old panel in the first frame after a resize.
         await rec.visualPage('pull-in-moved-tab', panel);
       } finally {
         if (panelSession) await browser.send('Target.detachFromTarget', { sessionId: panelSession });
