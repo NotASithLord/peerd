@@ -171,6 +171,9 @@
   const pending = new Map();
   const listeners = new Map();
   window.addEventListener('message', (e) => {
+    // An opaque origin cannot identify the parent. Check the sending window first.
+    if (window.parent === window || e.source !== window.parent) return;
+    if (e.origin !== 'null' && e.origin !== location.origin) return;
     const m = e.data;
     if (!m) return;
     if (m.peerd === 'dweb:result') {

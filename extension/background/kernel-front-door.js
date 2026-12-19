@@ -147,8 +147,7 @@ export const createKernelFrontDoor = ({
 export const attachKernelFrontDoor = (deps) => {
   const closePanel = async (/** @type {number | null | undefined} */ windowId = null) => {
     try {
-      const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
-      if (scopedWindowId === null) return { ok: true, closed: false };
+      if (!isValidWindowId(windowId)) return { ok: true, closed: false };
       if (deps.browser.sidebarAction?.close) {
         await deps.browser.sidebarAction.close();
         return { ok: true };
@@ -156,9 +155,9 @@ export const attachKernelFrontDoor = (deps) => {
       const sidePanel = deps.browser.sidePanel;
       if (typeof sidePanel?.close === 'function') {
         try {
-          await sidePanel.close({ windowId: scopedWindowId });
+          await sidePanel.close({ windowId });
         } catch {
-          // No active panel in the caller's window; leave other windows untouched.
+          return { ok: true, closed: false };
         }
         return { ok: true };
       }
