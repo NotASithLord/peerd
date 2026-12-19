@@ -2325,13 +2325,13 @@ describe('provider claim 15-minute lifetime and TTL/3 renewal', () => {
           expect(await directReader.base.knownSeederCounts([app], { fresh: true })).toEqual([1]);
           clock += gap;
         }
-
         if (sec === 7 * 60) {
           await link(newPeer, holder2);
           expect(await newPeer.base.findProviders(app.uri)).toContain(sharer.identity.did);
         }
-
         await sharer.base.refreshProviders();
+        if (sec === 24) expect(directReader.base.dht.cachedProviders(key)).toBeNull();
+        if (sec === 36) expect(directReader.base.dht.cachedProviders(key)).toEqual([sharer.identity.did]);
         expect(holder2.base.dht.cachedProviders(key), `second ${sec}`).toEqual([sharer.identity.did]);
         if (sec >= 7 * 60 && sec % (5 * 60) === 0) {
           expect(await newPeer.base.findProviders(app.uri)).toContain(sharer.identity.did);
