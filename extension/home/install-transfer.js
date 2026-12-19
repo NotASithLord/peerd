@@ -13,21 +13,22 @@ export const transferLabel = (attempt) => {
 };
 
 /** @typedef {{address:string,kind:'address'|'install'|'update',appId?:string}} Target */
-/** @typedef {{target:Target, send:(message:any)=>Promise<any>, panel:Parameters<typeof installPanel>[0],
+/** @typedef {{target:Target, receipt:object, send:(message:any)=>Promise<any>, panel:Parameters<typeof installPanel>[0],
  *   reconcile:(cancelled:boolean)=>Promise<unknown>}} Attrs */
 const CANCEL_ISSUE = 'Cancellation was not confirmed. Wait for the install status before trying again.';
 
-/** @param {Attrs['panel'] & {target:Target|null, send:Attrs['send'], reconcile:Attrs['reconcile']}} props */
-export const transferPanel = ({ target, send, reconcile, ...panel }) => {
-  if (!target || (panel.state !== 'installing' && panel.state !== 'unknown')) return installPanel(panel);
-  // The same attempt can outlive the request deadline.
+// Keep Cancel with the request when the user leaves the page.
+/** @type {WeakMap<object, {id:string, confirmed:boolean}>} */ const cancellations = new WeakMap();
+/** @param {Attrs['panel'] & {target:Target|null, receipt:object|null|undefined, send:Attrs['send'], reconcile:Attrs['reconcile']}} props */
+export const transferPanel = ({ target, receipt, send, reconcile, ...panel }) => {
+  if (!target || !receipt || (panel.state !== 'installing' && panel.state !== 'unknown')) return installPanel(panel);
   const key = `${target.kind}:${target.address}:${target.appId ?? ''}`;
-  return m.fragment({}, [m(InstallTransfer, { key, target, send, reconcile, panel })]);
+  return m.fragment({}, [m(InstallTransfer, { key, target, receipt, send, reconcile, panel })]);
 };
 
 /** @param {{attrs:Attrs}} vnode */
 const InstallTransfer = (vnode) => {
-  const { send, target } = vnode.attrs;
+  const { send, target, receipt } = vnode.attrs;
   let attrs = vnode.attrs;
   let dead = false;
   let busy = false;
@@ -35,7 +36,6 @@ const InstallTransfer = (vnode) => {
   /** @type {'checking'|'live'|'early'|'quiet'} */ let status = 'checking';
   /** @type {any} */ let attempt = null;
   let issue = '';
-  let cancelledId = '';
   /** @type {ReturnType<typeof setTimeout>|undefined} */ let timer;
   const redraw = () => { if (!dead) m.redraw(); };
   const uncertain = () => attrs.panel.state === 'unknown';
@@ -54,10 +54,11 @@ const InstallTransfer = (vnode) => {
       }
       if (known) misses = 0;
       const next = known ? reply.attempt : null;
-      if (next && next.id !== cancelledId) cancelledId = '';
+      const cancellation = cancellations.get(receipt);
+      if (next && next.id !== cancellation?.id) cancellations.delete(receipt);
       if (next?.id !== previous?.id) issue = '';
       const live = ['retrieving', 'committing', 'cancelling'].includes(next?.phase);
-      const cancelled = !!cancelledId && known && next === null;
+      const cancelled = !!cancellation?.confirmed && known && next === null;
       // Keep the last live status until the Library confirms a late commit.
       if (uncertain() && !live && (status !== 'quiet' || cancelled)) {
         await attrs.reconcile(cancelled);
@@ -73,13 +74,14 @@ const InstallTransfer = (vnode) => {
     }
   };
   const cancel = async () => {
-    if (busy || attempt?.cancellable !== true || typeof attempt.id !== 'string' || !attempt.id) return;
+    if (dead || busy || attempt?.cancellable !== true || typeof attempt.id !== 'string' || !attempt.id) return;
     const id = attempt.id; busy = true; issue = ''; redraw();
+    const cancellation = cancellations.get(receipt) ?? { id, confirmed: false };
+    cancellations.set(receipt, cancellation);
     try {
       const reply = await send({ type: 'dweb/base/cancel-install', ...target, attemptId: id });
-      if (dead) return;
       if (reply?.ok === true && reply.id === id && reply.phase === 'cancelling') {
-        cancelledId = id;
+        cancellation.confirmed = true;
         attempt = { ...attempt, phase: 'cancelling', cancellable: false };
       } else if (reply?.phase === 'committing') attempt = { ...attempt, phase: 'committing', cancellable: false };
       else issue = CANCEL_ISSUE;

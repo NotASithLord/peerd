@@ -27,6 +27,7 @@
  *   notices: Record<string, string>,
  *   conflicts: Map<string, {token:number, versionId:string|null}>,
  *   link: {address:string, outcome:Promise<LinkOutcome>}|null,
+ *   pendingLink?: ReturnType<typeof import('/shared/address/immutable-app-root.js').immutableAppRoot>|null,
  *   committed: Map<string, {appId:string, version_id:string|null, seq:number, read:number, uri?:string, declared?:unknown}>,
  *   reads: number,
  * }} DiscoverEffects
