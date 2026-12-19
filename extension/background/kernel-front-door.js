@@ -100,9 +100,9 @@ export const createKernelFrontDoor = ({
       return 'close';
     }
     try {
-      const openWindowId = windowId ?? lastFocusedWindowId;
-      if (target === 'panel' && isValidWindowId(openWindowId)) {
-        observe(browser.sidePanel.open({ windowId: openWindowId }), fallbackHome);
+      const scopedWindowId = windowId == null ? lastFocusedWindowId : isValidWindowId(windowId) ? windowId : null;
+      if (target === 'panel' && scopedWindowId !== null) {
+        observe(browser.sidePanel.open({ windowId: scopedWindowId }), fallbackHome);
         return 'panel';
       }
       if (target === 'sidebar') {
