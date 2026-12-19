@@ -75,7 +75,7 @@ const validReport = () => ({
       oldWorker: { versionId: 'version-1', stoppedRunningStatus: 'stopped' },
       newWorker: true, newGeneration: true, controllerRecovered: true,
       controllerRecovery: { completionCalls: 2 },
-      recycledUi: { stage: 'app-ready', appShell: true, failure: false },
+      recycledUi: { stage: 'app-ready', appShell: true, unlocked: true, failure: false },
     },
     unlock: { secretRestored: true, message: { completionCalls: 3 } },
     lockTeardown: {
@@ -89,10 +89,10 @@ const validReport = () => ({
       modelCallsAfter: 2,
     },
     dweb: { status: 'pruned-by-target-policy' },
-    stageTrace: ['vault-ready', 'app-loading', 'app-ready'],
+    stageTrace: ['app-loading', 'app-ready', 'authenticator-return'],
     finalUi: {
       stage: 'app-ready', rootVisible: true, rootTextLength: 20,
-      appShell: true, gate: false, failure: false, spinnerTerminal: false,
+      appShell: true, unlocked: true, gate: false, failure: false, spinnerTerminal: false,
     },
   },
 });
@@ -187,6 +187,9 @@ describe('packaged first-install passkey lane', () => {
       /failure\/spinner terminal/);
     rejects((report) => { report.observations.finalUi.spinnerTerminal = true; },
       /failure\/spinner terminal/);
+    rejects((report) => { report.observations.stageTrace.reverse(); }, /agent passkey trace/);
+    rejects((report) => { report.observations.finalUi.unlocked = false; }, /rich app terminal/);
+    rejects((report) => { report.observations.coldRecycle.recycledUi.unlocked = false; }, /cold recycle/);
     rejects((report) => { report.observations.stageTrace.push('failed'); }, /failed trace/);
   });
 
@@ -196,7 +199,8 @@ describe('packaged first-install passkey lane', () => {
     expect(lane).toContain("channel: 'store', browser: 'chrome'");
     expect(lane).toContain("peerdStaticShellPainted !== 'true'");
     expect(lane).toContain("peerdBootModule !== 'evaluated'");
-    expect(lane).toContain("peerdBootStage !== 'vault-ready'");
+    expect(lane).toContain("peerdBootStage !== 'app-ready'");
+    expect(lane).toContain('.path-card[data-path="ask"]:enabled');
     expect(lane).toContain('Passkey verified. Finishing secure vault setup…');
     expect(lane).toContain("stage === 'app-ready'");
     expect(lane).toContain("clock: 'host-monotonic-ms'");
