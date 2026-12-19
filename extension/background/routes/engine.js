@@ -985,6 +985,7 @@ export const makeEngineRoutes = (deps) => {
         try {
           record = await appClient.create({ name, files, source: 'imported' });
         } catch (e) {
+          if (/** @type {{outcomeKnown?:boolean}} */ (e)?.outcomeKnown === false) throw e;
           return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
         }
         auditLog.append({ type: 'artifact_imported', details: { kind: 'app', id: record.id, name: record.name } }).catch(() => {});
