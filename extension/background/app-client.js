@@ -247,7 +247,7 @@ export const createAppClient = ({
    * @returns {Promise<T>}
    */
   const withMutation = async (appId, operation, invalidateDweb = true) => {
-    const mutate = () => repositories.coordinate({ kind: 'app', id: appId }, operation);
+    const mutate = () => withWriteLock(appId, operation);
     if (!invalidateDweb) return mutate();
     // why: rotate consent before the repository lock, matching room admission's
     // authority→repository order. A generic lock must never rotate reads.
@@ -566,7 +566,7 @@ export const createAppClient = ({
     const { files: writes, fileKinds: kinds } = normalizeFileMap(fileMap, entry, fileKinds);
     const id = appId ?? `app-${crypto.randomUUID()}`;
     if (typeof id !== 'string' || !/^app-[a-z0-9-]{1,92}$/.test(id)) throw new Error('invalid app id');
-    const imports = source === 'imported' && appId == null ? idb : undefined;
+    const imports = persistInstall || (source === 'imported' && appId == null) ? idb : undefined;
     const message = `create ${name}`;
     const details = {
       name, tags, source, entryFile: entry, ownerSessionId: sessionId ?? null, syncContentHash,
@@ -597,7 +597,7 @@ export const createAppClient = ({
         // why: An unreadable Git folder can also have no visible commit.
         const hasGit = await opfsHelpers(['peerd-git', 'app']).exists(pending);
         if (marker === pending) {
-          if (hasGit) return;
+          if (persistInstall || hasGit) return;
           try { await opfs.nuke(); } catch { return; }
           return imports.del('apps', key);
         }
@@ -605,6 +605,14 @@ export const createAppClient = ({
         if (Object.keys(saved).length !== writes.length) return;
         for (const { path, stored } of writes) {
           if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
+        }
+        // why: The peer already serves the retry under a new App ID.
+        if (persistInstall) {
+          if (await imports.get('apps', `dweb-seed:${pending}`)) return;
+          if (hasGit && (await repositories.historyApp(pending, { depth: 2 })).length !== 1) return;
+          await beforeOpfsMutation();
+          await repositories.destroy({ kind: 'app', id: pending }, { worktree: true });
+          return imports.del('apps', key);
         }
         if (!hasGit) await beforeOpfsMutation();
         const head = hasGit ? (await repositories.statusApp(pending)).oid : await repositories.initApp(pending, { message });
@@ -618,7 +626,7 @@ export const createAppClient = ({
         throw new Error('App id exists');
       }
       const key = `app-import:${id}`;
-      await imports?.put('apps', { key, value: id });
+      if (!persistInstall) await imports?.put('apps', { key, value: id });
       try {
         for (const { path, stored } of writes) await opfs.write(path, stored);
         await imports?.put('apps', { key, value: JSON.stringify([id, details]) });
@@ -629,7 +637,7 @@ export const createAppClient = ({
           if (!commit || !dweb) throw new Error('Missing App install history');
           details.dweb = { ...dweb, git_oid: commit, release_entry_file: entry, release_file_kinds: kinds };
         }
-        if (!imports || !commit) return await save(id);
+        if (persistInstall || !imports || !commit) return await save(id);
       } catch (error) {
         return rollbackCreation(id, error, () => [opfs.nuke(), repositories.destroyApp?.(id), imports?.del('apps', key)]);
       }
@@ -654,23 +662,14 @@ export const createAppClient = ({
           depth: Math.min(500, Math.max(1, Number(depth) || 50)),
           signal,
         });
-        const opfs = guardedOpfsForApp(id);
-        const listed = await opfs.list();
-        checkCount(listed.length);
+        const { files } = await readAppFiles(guardedOpfsForApp(id));
         /** @type {Record<string, 'text' | 'binary'>} */
         const fileKinds = Object.create(null);
-        let totalBytes = 0;
-        for (const file of listed) {
-          const path = validateAppPath(file.path.replace(/^\/+/, ''));
-          const bytes = await opfs.readBytes(path);
-          totalBytes += bytes.byteLength;
-          checkBytes(totalBytes);
-          fileKinds[path] = inferAppFileKind(path, bytes);
-        }
+        for (const [path, bytes] of Object.entries(files)) fileKinds[path] = inferAppFileKind(path, bytes);
         let contract;
         if (fileKinds['peerd.json']) {
           if (fileKinds['peerd.json'] !== 'text') throw new AppFileContentError('peerd.json must be text');
-          contract = parseAppManifest(await opfs.read('peerd.json'));
+          contract = parseAppManifest(fromUtf8(files['peerd.json']));
         }
         else if (fileKinds['index.html']) contract = parseAppManifest(JSON.stringify(buildAppManifest({ entry: 'index.html' })));
         else throw new Error('repository is not an App: add peerd.json or index.html');
@@ -719,10 +718,10 @@ export const createAppClient = ({
       const replacements = Array.from(replacementMap.values());
 
       const nextEntry = typeof entryFile === 'string' ? validateAppPath(entryFile) : rec.entryFile;
-      const paths = new Set((await opfs.list()).map((file) => file.path.replace(/^\/+/, '')));
-      for (const replacement of replacements) paths.add(replacement.path);
-      if (!paths.has(nextEntry)) throw new AppFileContentError(`entryFile not in files: ${nextEntry}`);
       const entryReplacement = replacementMap.get(nextEntry);
+      if (!entryReplacement && !(await currentFileSizes(opfs)).has(nextEntry)) {
+        throw new AppFileContentError(`entryFile not in files: ${nextEntry}`);
+      }
       if (entryReplacement ? entryReplacement.kind === 'binary'
         : isBinaryAppFile(nextEntry, await opfs.readBytes(nextEntry), rec.fileKinds?.[nextEntry])) {
         throw new AppFileContentError(`entryFile must be text: ${nextEntry}`);
@@ -825,11 +824,10 @@ export const createAppClient = ({
   const readFile = async ({ appId, path: requested, sessionId }) => {
     const path = requestedAppPath(requested);
     const id = appId || await resolveId({ sessionId });
-    const rec = await registry.get(id);
-    if (!rec) throw new Error(`app not found: ${id}`);
+    const rec = await requireApp(id);
     const bytes = await guardedOpfsForApp(id).readBytes(path);
     if (isBinaryAppFile(path, bytes, rec.fileKinds?.[path])) throw new AppBinaryFileError(path);
-    return new TextDecoder().decode(bytes);
+    return fromUtf8(bytes);
   };
 
   /** @param {{ appId?: string, path: string, sessionId?: string }} args */
@@ -1141,7 +1139,7 @@ export const createAppClient = ({
           let bytes;
           try { bytes = await opfs.readBytes(path); } catch { continue; }
           if (isBinaryAppFile(path, bytes, app.fileKinds?.[path])) continue;
-          const content = new TextDecoder().decode(bytes);
+          const content = fromUtf8(bytes);
           const idx = content.toLowerCase().indexOf(ql);
           if (idx < 0) continue;
           const start = Math.max(0, idx - 60);
