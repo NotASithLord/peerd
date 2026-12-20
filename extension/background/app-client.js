@@ -853,6 +853,26 @@ export const createAppClient = ({
     return guardedOpfsForApp(id).readBytes(path);
   };
 
+  /** @param {ReturnType<typeof opfsForApp>} opfs */
+  const readRollbackFiles = async (opfs) => {
+    /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
+    const oldFiles = Object.create(null);
+    const oldList = await opfs.list();
+    if (oldList.length > MAX_APP_FILES) {
+      throw new AppFileLimitError('existing App has too many files to update safely');
+    }
+    let oldTotalBytes = 0;
+    for (const file of oldList) {
+      oldTotalBytes += file.size;
+      if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
+        throw new AppFileLimitError('existing App is too large to update safely');
+      }
+      const path = file.path.replace(/^\/+/, '');
+      oldFiles[path] = await opfs.readBytes(path);
+    }
+    return oldFiles;
+  };
+
   /**
    * Replace an entire App tree while retaining a bounded byte snapshot for rollback.
    * @param {{ appId: string, files: Record<string, unknown>, entryFile: string,
@@ -866,21 +886,7 @@ export const createAppClient = ({
       const opfs = guardedOpfsForApp(id);
       const oldRecord = await registry.get(id);
       if (!oldRecord) throw new Error(`app not found: ${id}`);
-      /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-      const oldFiles = Object.create(null);
-      const oldList = await opfs.list();
-      if (oldList.length > MAX_APP_FILES) {
-        throw new AppFileLimitError('existing App has too many files to update safely');
-      }
-      let oldTotalBytes = 0;
-      for (const file of oldList) {
-        oldTotalBytes += file.size;
-        if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
-          throw new AppFileLimitError('existing App is too large to update safely');
-        }
-        const path = file.path.replace(/^\/+/, '');
-        oldFiles[path] = await opfs.readBytes(path);
-      }
+      const oldFiles = await readRollbackFiles(opfs);
       let treeChanged = false;
       try {
         await opfs.nuke();
@@ -941,21 +947,7 @@ export const createAppClient = ({
     const previousOid = (await repositories.statusApp(id)).oid;
     if (typeof previousOid !== 'string') throw new Error('versioned App has no repository head');
 
-    /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-    const oldFiles = Object.create(null);
-    const oldList = await opfs.list();
-    if (oldList.length > MAX_APP_FILES) {
-      throw new AppFileLimitError('existing App has too many files to update safely');
-    }
-    let oldTotalBytes = 0;
-    for (const file of oldList) {
-      oldTotalBytes += file.size;
-      if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
-        throw new AppFileLimitError('existing App is too large to update safely');
-      }
-      const path = file.path.replace(/^\/+/, '');
-      oldFiles[path] = await opfs.readBytes(path);
-    }
+    const oldFiles = await readRollbackFiles(opfs);
     /** @type {Record<string, string | Uint8Array<ArrayBuffer>>} */
     const nextFiles = Object.create(null);
     for (const file of normalized.files) nextFiles[file.path] = file.stored;

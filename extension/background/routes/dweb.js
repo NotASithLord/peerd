@@ -534,6 +534,8 @@ export const makeDwebRoutes = (deps) => {
             },
           });
         } catch (cause) {
+          // why: If rollback fails, the saved copy can hold the only complete set of files.
+          if (finiteEffectReceiptFields(cause).outcomeKnown === false) throw cause;
           await throwAfterForkRollback(appClient, fork, cause);
         }
         return {
