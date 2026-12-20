@@ -401,7 +401,7 @@ export const DiscoverSection = (initialVnode) => {
     conflicts.delete(id);
     const failure = /** @type {{code?:string,error?:string}} */ (result);
     // why keep the runtime reason: Technical details shows it.
-    busy[id] = failure?.code === 'install-cancelled' ? 'install-cancelled' : RUNTIME_CODES.includes(failure?.code ?? '') && typeof failure?.error === 'string' ? failure.error
+    busy[id] = failure?.code === 'install-cancelled' ? `${action}-cancelled` : RUNTIME_CODES.includes(failure?.code ?? '') && typeof failure?.error === 'string' ? failure.error
       : failure?.error === BLOCKED_ERROR ? BLOCKED : FAILED;
   };
 
@@ -1008,7 +1008,7 @@ export const DiscoverSection = (initialVnode) => {
     const conflictToken = strategy ? liveConflict(app) : undefined;
     if (strategy && conflictToken === undefined) return;
     busy[id] = 'updating';
-    running.set(id, { action: 'update', app });
+    running.set(id, { action: 'update', app, appId });
     delete notices[id];
     alertLine = null;
     redraw();
@@ -2211,16 +2211,13 @@ export const DiscoverSection = (initialVnode) => {
     const nobody = sharing.kind === 'zero' && state === 'review';
     const versionsShown = !!family?.others.length;
     const seeOriginal = nobody && onOriginal;
-    // why the Library decides the word: Try again updates when it holds another version.
-    const action = f.localId ? 'update' : 'install';
-    // why one word in the panel: its steps name the effect that runs, failed,
-    // may still finish or finished on this visit, as its status lines do.
+    // The Library can still be loading when an update stops.
+    const action = localId || f.state === 'update-cancelled' ? 'update' : 'install';
     const effect = state === 'installing' ? (f.state === 'updating' ? 'update' : 'install')
       : state === 'unknown' ? unconfirmed.get(f.id)?.action ?? 'install' : state === 'failed' ? action
         : state === 'installed' && updatedNow.has(f.id) ? 'update' : 'install';
     const failure = state === 'failed' && isFailure(f.state) ? failureHint(/** @type {string} */ (f.state), action) : null;
-    // why no Try again for a blocked maker: only an unblock in Contacts helps,
-    // and the hint says so.
+    // Only Contacts can unblock the maker.
     const blockedMaker = state === 'failed' && f.state === BLOCKED;
     /** @type {ButtonProps|null} */ let primary = null;
     /** @type {ButtonProps} */ const add = {
@@ -2230,7 +2227,7 @@ export const DiscoverSection = (initialVnode) => {
     if (state === 'review') primary = seeOriginal ? { label: 'See original', onclick: seeOriginal } : add;
     if (state === 'installed') primary = { label: 'Open', open: !browser, disabled: !localId, onclick: () => { void openApp(localId, f.id); } };
     if (state === 'failed' && !blockedMaker) {
-      primary = { label: 'Try again', disabled: offline, onclick: () => { void (f.localId ? update(app, f.localId) : install(app)); } };
+      primary = { label: 'Try again', disabled: offline || !localReady, onclick: () => { void (localId ? update(app, localId) : install(app)); } };
     }
     // why off with the network: the check reads what peers share.
     if (state === 'unknown') primary = { label: 'Check again', disabled: refreshing || !attrs.enabled, onclick: () => { void manualRefresh(); } };
@@ -2238,7 +2235,7 @@ export const DiscoverSection = (initialVnode) => {
     /** @type {ButtonProps|null} */ const open = localId ? { label: 'Open', onclick: () => { void openApp(localId, f.id); } } : null;
     const secondary = (state === 'failed' || state === 'unknown') && primary ? open : seeOriginal && state === 'review' ? add : null;
     if (blockedMaker && open) primary = { ...open, open: !browser };
-    const notice = notices[f.id] ?? (state === 'review' && !localReady ? libraryStatus({ ready: false, failed: localFailed })
+    const notice = notices[f.id] ?? ((state === 'review' || state === 'failed') && !localReady ? libraryStatus({ ready: false, failed: localFailed })
       // why: an install needs the peer network, so it waits, and the line says so.
       : offline && (state === 'review' || state === 'failed') ? (attrs.enabled ? NEEDS_NETWORK : NETWORK_OFF) : null);
     const error = rootAlert(f.id);
@@ -2268,7 +2265,7 @@ export const DiscoverSection = (initialVnode) => {
             state, name, fresh: fresh.has(f.id), updated: updatedNow.has(f.id), changed: changed === true, action: effect,
             send: attrs.send, receipt: link ?? request,
             target: link ? { address: link.address, kind: 'address' }
-              : address && request && request.app.uri === app.uri ? { address, kind: effect, ...(effect === 'update' && localId ? { appId: localId } : {}) } : null,
+              : address && request && request.app.uri === app.uri ? { address, kind: effect, ...(request.appId ? { appId: request.appId } : {}) } : null,
             reconcile: async (cancelled) => {
               if (link && link === linkPending) return checkLink(cancelled);
               if (!cancelled) return reloadLocal();

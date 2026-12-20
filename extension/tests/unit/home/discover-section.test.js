@@ -1625,7 +1625,7 @@ describe('home.discover app page', () => {
   });
 
   it('an unknown install or update keeps its explanation after a remount', async () => {
-    const announced = card('upd', 'Updater', BOB, { version_id: 'upd-v2', seq: 2 });
+    const announced = card('upd', 'Updater', BOB, { version_id: 'a'.repeat(64), seq: 2 });
     const host = fakeHost({ heard: [card('a', 'App', ANA), announced], library: [local('local-upd', announced, { version_id: 'upd-v1', seq: 1 })] }, {
       'dweb/base/install': () => ({ ok: false, outcomeKnown: false }),
       'dweb/base/update-app': () => { throw new Error('renderer deadline'); },
@@ -1639,6 +1639,8 @@ describe('home.discover app page', () => {
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       view.close();
+      host.state.libraryFails = true;
+      const sent = host.calls.length;
       view = mount({ send: host.send, effects });
       await settle();
       await openTile(view.root, 'a');
@@ -1646,6 +1648,7 @@ describe('home.discover app page', () => {
       expect(button(view.root, 'Add to Library')).toBe(undefined);
       await click(view.root, 'Discover');
       await openTile(view.root, 'upd');
+      expect(host.calls.slice(sent).find(call => call.type === 'dweb/base/install-status')?.appId).toBe('local-upd');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)')))
         .toBe('Peerd is not sure the update finished. It may still finish by itself.');
       expect(host.count('dweb/base/install')).toBe(1);
