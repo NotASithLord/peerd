@@ -213,19 +213,22 @@ describe('App OPFS lifecycle posture', () => {
       id: 'app-1', name: 'Old', tags: [], entryFile: 'index.html',
       fileKinds: { 'index.html': 'text' }, dweb: { hash: 'old' },
     };
-    let registryWrites = 0;
+    let failRestore = false;
     const client = createAppClient({
       registry: {
         get: async () => oldRecord,
         update: async (_id: string, patch: any) => {
-          registryWrites += 1;
-          events.push(registryWrites === 1 ? 'metadata:new' : 'metadata:rollback');
+          events.push(Object.hasOwn(patch, 'dwebExact') ? 'metadata:rollback' : 'metadata:new');
           return { ...oldRecord, ...patch };
         },
       } as any,
       tracker: { reloadTab: async () => true } as any,
       repositories: testRepositories({
-        rollbackWorkingTree: async () => { events.push('files:rollback'); return { oid: 'a'.repeat(40) }; },
+        rollbackWorkingTree: async () => {
+          events.push('files:rollback');
+          if (failRestore) throw new Error('restore failed');
+          return { oid: 'a'.repeat(40) };
+        },
         replaceWorkingTree: async () => {
           events.push('files:new');
           return { oid: 'a'.repeat(40), created: true };
@@ -237,17 +240,21 @@ describe('App OPFS lifecycle posture', () => {
       }) as any,
       onManifestMutation: async () => { events.push('manifest'); },
     });
-    await expect(client.replaceVersionedFilesUnlocked({
+    const update = () => client.replaceVersionedFilesUnlocked({
       appId: 'app-1', files: { 'index.html': 'new' }, entryFile: 'index.html',
       metadataForOid: () => ({
         dweb: { uri: 'dweb://app-1', publisher: 'did:key:test', hash: 'new' },
       }),
       afterCommit: async () => { events.push('after-commit'); throw new Error('commit refused'); },
-    })).rejects.toThrow('commit refused');
+    });
+    await expect(update()).rejects.toThrow('commit refused');
     expect(events).toEqual([
       'files:new', 'metadata:new', 'manifest', 'after-commit',
       'files:rollback', 'metadata:rollback',
     ]);
+    failRestore = true;
+    await expect(update()).rejects.toMatchObject({ filesRestored: false, outcomeKnown: false, retryable: false });
+    expect(events.slice(-2)).toEqual(['files:rollback', 'metadata:rollback']);
   });
 
   test('failed version replacement resets its prior HEAD so a retry starts clean', async () => {

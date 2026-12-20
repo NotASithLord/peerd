@@ -377,22 +377,25 @@ export const createAppClient = ({
 
   /**
    * @param {unknown} cause
-   * @param {(() => Promise<void>) | null} rollbackBytes
+   * @param {(() => Promise<unknown>) | null} rollbackBytes
    * @param {string} id
    * @param {import('/peerd-engine/app-registry.js').AppRecord} record
    */
-  const rollbackMutation = async (cause, rollbackBytes, id, record) => {
+  const rollbackMutation = async (cause, rollbackBytes, id, record, release = false) => {
     /** @type {unknown[]} */
     const failures = [];
     if (rollbackBytes) {
       try { await rollbackBytes(); } catch (error) { failures.push(error); }
     }
+    const filesRestored = !failures.length;
     try { await restoreRecord(id, record); } catch (error) { failures.push(error); }
     if (failures.length) {
-      throw appRollbackIncomplete(
-        [cause, ...failures], 'App mutation and rollback both failed',
+      const error = appRollbackIncomplete(
+        [cause, ...failures], `App ${release ? 'release update' : 'mutation'} and rollback both failed`,
       );
+      throw Object.assign(error, { filesRestored });
     }
+    if (release) throw cause;
     throw appRollbackCompleted(cause, 'App mutation failed; rollback completed');
   };
 
@@ -984,26 +987,10 @@ export const createAppClient = ({
       tracker.reloadTab(id).catch(() => {});
       return { record: withArt ?? updated, oid: committed.oid ?? null, created: committed.created === true };
     } catch (cause) {
-      /** @type {unknown[]} */
-      const rollbackFailures = [];
-      // why: restore the old HEAD/index before ignored local bytes, so a
-      // failed release cannot turn those bytes into a committed local fork.
-      try {
-        await repositories.rollbackWorkingTree(
-          { kind: 'app', id },
-          { to: previousOid, files: oldFiles },
-        );
-      } catch (error) { rollbackFailures.push(error); }
-      try {
-        await restoreRecord(id, oldRecord);
-      }
-      catch (error) { rollbackFailures.push(error); }
-      if (rollbackFailures.length) {
-        throw appRollbackIncomplete(
-          [cause, ...rollbackFailures], 'App release update and rollback both failed',
-        );
-      }
-      throw cause;
+      // why: Restore the Git index before the local files. Keep ignored files out of Git.
+      return rollbackMutation(cause, () => repositories.rollbackWorkingTree(
+        { kind: 'app', id }, { to: previousOid, files: oldFiles },
+      ), id, oldRecord, true);
     }
   };
 
