@@ -971,29 +971,28 @@ export const makeEngineRoutes = (deps) => {
         return { ok: false, error: 'uploadId-required' };
       }
       const staged = opfsHelpers([APP_UPLOAD_OPFS_ROOT, uploadId]);
+      const files = /** @type {Record<string, Uint8Array>} */ (Object.create(null));
       try {
         if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
         if (typeof name !== 'string' || !name.trim()) return { ok: false, error: 'name-required' };
-        /** @type {Record<string, Uint8Array>} */
-        const files = Object.create(null);
         for (const { path } of await staged.list()) {
           const relative = path.replace(/^\/+/, '');
           files[relative] = await staged.readBytes(relative);
         }
-        if (!Object.keys(files).length) return { ok: false, error: 'upload-not-found' };
-        let record;
-        try {
-          record = await appClient.create({ name, files, source: 'imported' });
-        } catch (e) {
-          if (/** @type {{outcomeKnown?:boolean}} */ (e)?.outcomeKnown === false) throw e;
-          return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
-        }
-        auditLog.append({ type: 'artifact_imported', details: { kind: 'app', id: record.id, name: record.name } }).catch(() => {});
-        pushState();
-        return { ok: true, kind: 'app', id: record.id, name: record.name };
       } finally {
         await staged.nuke().catch(() => {});
       }
+      if (!Object.keys(files).length) return { ok: false, error: 'upload-not-found' };
+      let record;
+      try {
+        record = await appClient.create({ name, files, source: 'imported' });
+      } catch (e) {
+        if (/** @type {{outcomeKnown?:boolean}} */ (e)?.outcomeKnown === false) throw e;
+        return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
+      }
+      auditLog.append({ type: 'artifact_imported', details: { kind: 'app', id: record.id, name: record.name } }).catch(() => {});
+      pushState();
+      return { ok: true, kind: 'app', id: record.id, name: record.name };
     },
   };
 };

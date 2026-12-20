@@ -165,16 +165,16 @@ export const createKernelRepositoryControl = (deps) => {
           if (/** @type {{outcomeKnown?:boolean}} */ (cause)?.outcomeKnown === false) {
             return failure('repository-import-outcome-unknown', false, cause);
           }
+          try { await deps.catalog.remove(id); }
+          catch (cleanupCause) {
+            return failure('repository-import-catalog-rollback-unknown', false, cleanupCause);
+          }
           try {
             await deps.repositories.destroy({ kind: 'app', id }, {
               worktree: true, signal,
             });
           } catch (cleanupCause) {
             return failure('repository-import-repository-rollback-unknown', false, cleanupCause);
-          }
-          try { await deps.catalog.remove(id); }
-          catch (cleanupCause) {
-            return failure('repository-import-catalog-rollback-unknown', false, cleanupCause);
           }
           return success({
             ok: false, error: /** @type {{message?:string}} */ (cause)?.message ?? String(cause),

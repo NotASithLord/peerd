@@ -89,8 +89,7 @@ export const createRegistry = (config, { storage, onActorArchive }) => {
   });
 
   let state = defaultState();
-  let loaded = false;
-  /** @type {Promise<void> | null} the in-flight load(), shared by concurrent callers */
+  /** @type {Promise<void> | null} shared by concurrent callers */
   let loadPromise = null;
 
   // why a typed accessor: the id→record map sits under the dynamic
@@ -100,34 +99,31 @@ export const createRegistry = (config, { storage, onActorArchive }) => {
   /** @returns {Record<string, Rec>} */
   const collection = () => /** @type {Record<string, Rec>} */ (state[collectionKey]);
 
-  // why memoize the in-flight read: load() yields at `await storage.get`, and
-  // the `loaded` flag is only set AFTER. Two concurrent callers (a cold-boot
-  // wave — boot runs load() un-awaited and a registry op can arrive before it
-  // resolves) would each reassign the module-level `state` from a pre-write
-  // snapshot, so the later resolver clobbers the earlier op's committed write
-  // (a just-created/deleted record silently vanishes, its OPFS subtree orphaned).
-  // Sharing one promise collapses concurrent loads onto a single read + state.
+  // why: share one read so a late result cannot replace a newer record.
   const load = () => {
-    if (loaded) return Promise.resolve();
-    if (!loadPromise) {
-      loadPromise = (async () => {
-        const raw = await storage.get(storageKey);
-        state = (raw && typeof raw === 'object' && raw.schemaVersion === 1)
-          ? {
-              ...defaultState(),
-              ...raw,
-              [collectionKey]: { ...raw[collectionKey] },
-              sessionDefaults: { ...raw.sessionDefaults },
-            }
-          : defaultState();
-        loaded = true;
-      })();
-    }
+    loadPromise ??= storage.get(storageKey).then((raw) => {
+      state = (raw && typeof raw === 'object' && raw.schemaVersion === 1)
+        ? {
+            ...defaultState(),
+            ...raw,
+            [collectionKey]: { ...raw[collectionKey] },
+            sessionDefaults: { ...raw.sessionDefaults },
+          }
+        : defaultState();
+    }).catch((error) => {
+      loadPromise = null;
+      throw error;
+    });
     return loadPromise;
   };
 
   const persist = async () => {
-    await storage.set(storageKey, state);
+    try { await storage.set(storageKey, state); }
+    catch (error) {
+      // why: the next write must start from the saved catalog.
+      loadPromise = null;
+      throw error;
+    }
   };
 
   /** @returns {Promise<Rec[]>} */

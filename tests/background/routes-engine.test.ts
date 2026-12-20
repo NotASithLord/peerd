@@ -1827,6 +1827,7 @@ describe('apps/import-files', () => {
           return bytes;
         },
         write: async (path: string, content: string | Uint8Array) => {
+          if (root[0] === 'peerd-apps') expect(roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
           files().set(path, typeof content === 'string' ? encode(content) : new Uint8Array(content));
         },
         nuke: async () => { roots.delete(key); },
@@ -1867,7 +1868,7 @@ describe('apps/import-files', () => {
   test('adopts the staged files with exact bytes as an imported App and removes the staging folder', async () => {
     const { r, opfs, created, audits } = await setup(game);
     const reply = await r['apps/import-files']({ uploadId: UPLOAD, name: 'Dr Turtle' });
-    const { id } = created[0];
+    const id = created[0]?.id;
     expect(reply).toEqual({ ok: true, kind: 'app', id, name: 'Dr Turtle' });
     expect(created[0]).toMatchObject({
       name: 'Dr Turtle', source: 'imported', entryFile: 'drturtle.html',
