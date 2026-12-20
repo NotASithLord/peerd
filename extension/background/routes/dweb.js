@@ -32,16 +32,6 @@ export const makeDwebRoutes = (deps) => {
   const refuse = (error) => ({ ok: false, error });
   const ensureFeature = ensureDwebFeature;
   const rollbackGuard = createDwebRollbackGuard({ kv });
-  /** @param {string} appId @param {string|undefined} currentHash
-   * @param {string} hash @param {any} bundle */
-  const saveSeedBundle = async (appId, currentHash, hash, bundle) => {
-    const key = `dweb-seed:${appId}`;
-    const previous = (await idb.get('apps', key))?.value?.[currentHash ?? ''];
-    // why: Retain at most the active seed and one uncommitted candidate.
-    await idb.put('apps', { key, value: {
-      ...(previous && currentHash ? { [currentHash]: previous } : {}), [hash]: bundle,
-    } });
-  };
   /** @param {string} appId */
   const updateConflict = (appId) => ({
     ok: false, error: 'local-changes', requiresAction: true,
@@ -245,11 +235,13 @@ export const makeDwebRoutes = (deps) => {
       return failureResult(error);
     }
   };
-  // why read here, never taken from the host: the facts must describe the
-  // files this worker decoded against the verified hash and stores. Without
-  // a seed bundle nothing here checked the files, so the facts are not known.
-  /** @param {{hash:string}} dweb @param {Record<string, string|Uint8Array>} files @param {string} entryFile @param {unknown} seedBundle */
-  const ownDeclared = (dweb, files, entryFile, seedBundle) => seedBundle ? verifiedDeclaration({ files, entryFile, dweb }) : null;
+  // why: Installation and update must use the same facts from the verified files.
+  /** @param {any} dweb @param {Record<string, string|Uint8Array>} files @param {string} entryFile @param {unknown} seedBundle @param {number|undefined} size */
+  const releaseMetadata = (dweb, files, entryFile, seedBundle, size) => ({
+    ...dweb,
+    ...(Number.isInteger(size) && /** @type {number} */ (size) >= 0 ? { size } : {}),
+    ...(seedBundle ? { seed_hash: dweb.hash, declared: verifiedDeclaration({ files, entryFile, dweb }) } : { declared: null }),
+  });
   // why one check for an update and for Discover: the Library copy is the
   // release peerd checked only while its files equal the commit peerd made
   // when it stored that release. Runtime data is not part of a release.
@@ -360,16 +352,12 @@ export const makeDwebRoutes = (deps) => {
       return { ok: true };
     },
 
-    // Install a bundle verified by the offscreen dweb host. Only its original
-    // signed representation crosses runtime messaging; the isolated artifact codec
-    // checks its commitments and decodes files before storage. Legacy callbacks without
-    // a seed still accept file envelopes. appClient enforces local import limits.
+    // why: The codec checks the signed files. Older hosts can send files without a bundle.
     'dweb/app-install': storageRoute(async ({ appId, name, files, entryFile, fileKinds, dweb, seedBundle, publicationGeneration }) => {
       const isCurrent = () => publicationActive(publicationGeneration);
       if (typeof appId !== 'string' || !appId.startsWith('app-')) {
         return refuse('appId-required');
       }
-      let record = null;
       let createdAppId = null;
       try {
         /** @type {number | undefined} */
@@ -380,38 +368,33 @@ export const makeDwebRoutes = (deps) => {
         if (!isCurrent()) return custodyChanged();
         const admitted = await admitTrackedVersion(dweb);
         if (!admitted.ok) return refuse(admitted.error);
-        if (!isCurrent()) {
-          return custodyChanged();
-        }
+        if (!isCurrent()) return custodyChanged();
         if (dweb && typeof dweb === 'object') {
-          dweb = {
-            ...dweb,
-            ...(seedBundle ? { local: false } : {}),
-            ...(Number.isInteger(verifiedSize) && /** @type {number} */ (verifiedSize) >= 0 ? { size: verifiedSize } : {}),
-            declared: ownDeclared(dweb, files, entryFile, seedBundle),
-          };
+          dweb = releaseMetadata(dweb, files, entryFile, seedBundle, verifiedSize);
+          if (seedBundle) dweb.local = false;
         }
-        record = await appClient.create({ appId, name, files, entryFile, fileKinds, dweb, source: 'dweb' });
+        const requireCurrent = () => {
+          if (!isCurrent()) throw new Error('dweb-custody-changed');
+        };
+        // why: A retry accepts the first Library entry. Save its signed copy in the same transaction.
+        const persistInstall = seedBundle ? (/** @type {string} */ key, /** @type {unknown} */ value) => {
+          requireCurrent();
+          return idb.transact(['apps'], (/** @type {{apps:IDBObjectStore}} */ { apps }) => {
+            apps.add({ key: `dweb-seed:${appId}`, value: { [dweb.hash]: seedBundle } });
+            apps.put({ key, value });
+          });
+        } : undefined;
+        let record = await appClient.create({ appId, name, files, entryFile, fileKinds, dweb, source: 'dweb', persistInstall });
         createdAppId = record.id;
-        if (!isCurrent()) {
-          throw new Error('dweb-custody-changed');
-        }
-        if (seedBundle) await saveSeedBundle(record.id, undefined, dweb.hash, seedBundle);
-        const repository = await repositories.statusApp(record.id);
-        // Local history and signed publisher provenance are different lineages:
-        // git_oid is our safe-update baseline; source_git_oid came from the peer.
-        record = await appRegistry.update(record.id, {
-          shared: true,
-          dweb: {
-            ...(seedBundle ? { seed_hash: dweb.hash, local: false } : {}),
-            git_oid: repository.oid,
-            release_entry_file: record.entryFile,
-            release_file_kinds: { ...(record.fileKinds ?? {}) },
-          },
-        });
-        if (!record) throw new Error('app disappeared while recording install lineage');
-        if (!isCurrent()) {
-          throw new Error('dweb-custody-changed');
+        requireCurrent();
+        if (!seedBundle) {
+          const { oid } = await repositories.statusApp(record.id);
+          record = await appRegistry.update(record.id, {
+            shared: true,
+            dweb: { git_oid: oid, release_entry_file: record.entryFile, release_file_kinds: { ...record.fileKinds } },
+          });
+          if (!record) throw new Error('app disappeared while recording install lineage');
+          requireCurrent();
         }
         const auditWarning = await auditCommittedChange({
           type: 'dweb_app_installed',
@@ -477,11 +460,7 @@ export const makeDwebRoutes = (deps) => {
           ...(Array.isArray(rec.dweb?.pending_seed_unserve_hashes) ? rec.dweb.pending_seed_unserve_hashes : []),
           ...(typeof rec.dweb?.hash === 'string' ? [rec.dweb.hash] : []),
         ].filter((hash) => typeof hash === 'string' && hash !== dweb?.hash))];
-        const nextDweb = {
-          ...(dweb ?? {}),
-          ...(Number.isInteger(verifiedSize) && /** @type {number} */ (verifiedSize) >= 0 ? { size: verifiedSize } : {}),
-          declared: ownDeclared(dweb, files, entryFile, seedBundle),
-        };
+        const nextDweb = releaseMetadata(dweb, files, entryFile, seedBundle, verifiedSize);
         if (cleanupHashes.length) nextDweb.pending_seed_unserve_hashes = cleanupHashes;
         else delete nextDweb.pending_seed_unserve_hashes;
         const diverged = await releaseChanged(appId, rec);
@@ -499,7 +478,13 @@ export const makeDwebRoutes = (deps) => {
         let auditWarning = null;
         let committed;
         try {
-          if (seedBundle) await saveSeedBundle(appId, rec.dweb?.seed_hash, dweb.hash, seedBundle);
+          if (seedBundle) {
+            // why: Keep the active copy until the update succeeds.
+            const key = `dweb-seed:${appId}`;
+            const active = rec.dweb?.seed_hash;
+            const previous = active && (await idb.get('apps', key))?.value?.[active];
+            await idb.put('apps', { key, value: { ...(previous ? { [active]: previous } : {}), [dweb.hash]: seedBundle } });
+          }
           committed = await appClient.replaceVersionedFilesUnlocked({
             appId,
             files: files || {},
@@ -511,7 +496,6 @@ export const makeDwebRoutes = (deps) => {
               ...(dweb && typeof dweb === 'object' ? {
                 dweb: {
                   ...nextDweb,
-                  ...(seedBundle ? { seed_hash: dweb.hash } : {}),
                   git_oid: oid,
                   release_entry_file: entryFile,
                   release_file_kinds: { ...releaseFileKinds },

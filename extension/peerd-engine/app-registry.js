@@ -121,10 +121,7 @@ export const createAppRegistry = (deps) => {
       favorite: !!opts.favorite,
       source: opts.source ?? 'local',
       thumbnail: opts.thumbnail ?? null,
-      // why optional: only dwapps carry it — installed peer-to-peer (uri/
-      // publisher/hash from the verified manifest) or shipped as a signed
-      // seed. Its presence is what unlocks the app-tab dweb bridge. Set at
-      // create, immutable after (like source) — so it is NOT in applyPatch.
+      ...(opts.shared === true ? { shared: true } : {}),
       ...(opts.dweb && typeof opts.dweb === 'object' ? { dweb: opts.dweb } : {}),
       ...(typeof opts.syncContentHash === 'string' && /^[0-9a-f]{64}$/.test(opts.syncContentHash)
         ? { syncContentHash: opts.syncContentHash } : {}),
@@ -146,11 +143,7 @@ export const createAppRegistry = (deps) => {
       // is set when a grid preview is captured. source is immutable after
       // create (provenance), so it is deliberately NOT patchable.
       if (typeof patch.favorite === 'boolean') next.favorite = patch.favorite;
-      // shared = "this app is published on the dweb" (set on share, cleared on
-      // un-share). why mutable (unlike dweb/source): sharing is an action the user
-      // takes AFTER create, and it drives the seeding delete-confirmation + the
-      // un-share-on-delete path. A plain (non-dwapp) app can be shared too, so this
-      // is the only on-record signal that the bytes are out on the network.
+      // why: An install can start sharing. The user can stop sharing later.
       if (typeof patch.shared === 'boolean') next.shared = patch.shared;
       // dweb versioning slot: MERGE (don't replace) so sharing/installing/updating
       // an app can amend its version identity (slug, dwapp_id, version_id, seq, uri)
