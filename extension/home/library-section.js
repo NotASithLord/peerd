@@ -539,11 +539,10 @@ export const LibrarySection = {
       if (r?.ok && !vnode.state.busyId) {
         const updates = r.updates ?? {};
         const id = vnode.state.updateConflictId;
-        const current = vnode.state.updates[id];
-        const fresh = updates[id];
-        if (current && fresh && current.version_id === fresh.version_id && Number.isSafeInteger(current.conflictToken)) {
+        const current = vnode.state.updates[id], fresh = updates[id];
+        if (current && fresh && current.version_id === fresh.version_id && current.uri === fresh.uri && Number.isSafeInteger(current.conflictToken)) {
           fresh.conflictToken = current.conflictToken;
-        }
+        } else vnode.state.updateConflictId = null;
         vnode.state.updates = updates;
         m.redraw();
       }
@@ -1063,10 +1062,9 @@ export const LibrarySection = {
    */
   async updateApp(vnode, app, strategy) {
     const up = vnode.state.updates[app.id];
-    if (!up) return;
-    vnode.state.error = null;
-    vnode.state.notice = null;
-    vnode.state.warning = null;
+    if (!up || !liveNode(vnode).attrs.dweb || vnode.state.busyId || vnode.state.unconfirmedApps.has(app.id)) return;
+    if (strategy && (vnode.state.updateConflictId !== app.id || !Number.isSafeInteger(up.conflictToken))) return;
+    vnode.state.error = vnode.state.notice = vnode.state.warning = null;
     vnode.state.busyId = app.id;
     let updated;
     try {
@@ -1101,6 +1099,7 @@ export const LibrarySection = {
         vnode.state.updateConflictId = app.id;
       } else {
         recordMutationFailure(vnode, app, r, 'update this App');
+        if (r?.error === 'discovery-card-not-found') LibrarySection.refreshUpdates(liveNode(vnode));
       }
     } catch (error) {
       recordMutationFailure(vnode, app, error, 'update this App', true);
@@ -1116,6 +1115,7 @@ export const LibrarySection = {
   view(vnode) {
     const ui = vnode.state;
     ui.attrs = vnode.attrs;
+    if (!vnode.attrs.dweb) ui.updateConflictId = null;
     if (ui.gitImportLocked) {
       if (vnode.attrs.vaultLocked === true) ui.gitImportSawLocked = true;
       else if (vnode.attrs.vaultLocked === false && ui.gitImportSawLocked) ui.gitImportLocked = false;
@@ -1801,7 +1801,7 @@ export const LibrarySection = {
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
   updateConflict(vnode, app) {
     const ui = vnode.state;
-    const effectBusy = ui.busyId === app.id || ui.unconfirmedApps.has(app.id);
+    const effectBusy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
     return m('.library-update-conflict', { role: 'group', 'aria-live': 'assertive', 'aria-label': `Resolve update conflict for ${app.name}` }, [
       m('strong', 'You changed this app locally.'),
       m('p', 'Peerd will not overwrite your changes without asking. Keep a separate copy or replace your files.'),

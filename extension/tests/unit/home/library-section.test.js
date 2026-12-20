@@ -721,10 +721,10 @@ describe('home.library', () => {
       expect(location.href.includes('dwapp')).toBe(false);
     } finally { m.mount(root, null); root.remove(); }
   });
+  const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
+    favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
+    dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
   it('Update ready installs the new release', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -743,9 +743,6 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('reports a committed update cleanup warning without calling the update failed', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -766,9 +763,6 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('reports both audit and cleanup warnings after a committed update', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -790,24 +784,30 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('an update never overwrites local work without a fork-or-replace choice', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
+    let offered = true;
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
-      'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D', changelog: 'Improve sync' } } }),
+      'dweb/base/updates': () => ({ ok: true, updates: offered ? { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D', changelog: 'Improve sync' } } : undefined }),
       'dweb/base/update-app': (msg) => msg.strategy === 'fork'
         ? { ok: true, app: { dweb: { version_id: 'v2' } }, fork: { id: 'fork-1', name: 'Notes: local fork' } }
         : { ok: false, error: 'local-changes', conflictToken: 7 },
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      await flush();
       expect(root.textContent).toContain('Improve sync');
       window.dispatchEvent(new Event('focus'));
       clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('will not overwrite');
+      offered = false;
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(root.querySelector('.library-update-conflict')).toBe(null);
+      offered = true;
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      clickText(root, 'button', 'Update ready');
+      await flush();
       window.dispatchEvent(new Event('focus'));
       await flush();
       const start = send.calls.length;
