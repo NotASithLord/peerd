@@ -210,6 +210,22 @@ const normalizeFileMap = (fileMap, entry, declaredKinds = {}) => {
 const opfsForApp = (appId, beforeMutation = () => {}) =>
   opfsHelpers(['peerd-apps', appId], { beforeMutation });
 
+/** @param {ReturnType<typeof opfsForApp>} opfs */
+const readAppFiles = async (opfs) => {
+  const listed = await opfs.list();
+  checkCount(listed.length);
+  /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
+  const files = Object.create(null);
+  let totalBytes = 0;
+  for (const file of listed) {
+    const path = validateAppPath(file.path.replace(/^\/+/, ''));
+    totalBytes += file.size;
+    checkBytes(totalBytes);
+    files[path] = await opfs.readBytes(path);
+  }
+  return { files, totalBytes };
+};
+
 /**
  * @param {Object} deps
  * @param {ReturnType<typeof import('/peerd-engine/background.js').createAppRegistry>} deps.registry
@@ -602,8 +618,9 @@ export const createAppClient = ({
           return imports.del('apps', key);
         }
         const { files: saved } = await readAppFiles(opfs);
-        if (Object.keys(saved).length !== writes.length) return;
-        for (const { path, stored } of writes) {
+        const expected = persistInstall && !hasGit ? writes.filter(({ path }) => saved[path]) : writes;
+        if (Object.keys(saved).length !== expected.length) return;
+        for (const { path, stored } of expected) {
           if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
         }
         // why: The peer already serves the retry under a new App ID.
@@ -626,10 +643,11 @@ export const createAppClient = ({
         throw new Error('App id exists');
       }
       const key = `app-import:${id}`;
-      if (!persistInstall) await imports?.put('apps', { key, value: id });
+      const value = imports && JSON.stringify([id, details]);
+      await imports?.put('apps', { key, value: persistInstall ? value : id });
       try {
         for (const { path, stored } of writes) await opfs.write(path, stored);
-        await imports?.put('apps', { key, value: JSON.stringify([id, details]) });
+        if (!persistInstall) await imports?.put('apps', { key, value });
         const commit = await repositories.initApp?.(id, {
           message, includeIgnored: source === 'dweb' && typeof dweb?.hash === 'string' && !!dweb.hash,
         });
@@ -835,22 +853,6 @@ export const createAppClient = ({
     validateAppPath(path);
     const id = await resolveId({ sessionId, appId });
     return guardedOpfsForApp(id).readBytes(path);
-  };
-
-  /** @param {ReturnType<typeof opfsForApp>} opfs */
-  const readAppFiles = async (opfs) => {
-    const listed = await opfs.list();
-    checkCount(listed.length);
-    /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-    const files = Object.create(null);
-    let totalBytes = 0;
-    for (const file of listed) {
-      const path = validateAppPath(file.path.replace(/^\/+/, ''));
-      totalBytes += file.size;
-      checkBytes(totalBytes);
-      files[path] = await opfs.readBytes(path);
-    }
-    return { files, totalBytes };
   };
 
   /**
@@ -1207,13 +1209,7 @@ export const throwAfterForkRollback = async (appClient, fork, cause) => {
  * @param {()=>boolean} isCurrent
  */
 export const forkApp = async (appClient, repositories, record, name, field, isCurrent) => {
-  const opfs = appClient.opfsForApp(record.id);
-  /** @type {Record<string, Uint8Array>} */
-  const files = Object.create(null);
-  for (const file of await opfs.list()) {
-    const path = file.path.replace(/^\/+/, '');
-    files[path] = await opfs.readBytes(path);
-  }
+  const { files } = await readAppFiles(appClient.opfsForApp(record.id));
   if (!isCurrent()) return null;
   let fork = null;
   try {
