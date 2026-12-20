@@ -560,11 +560,9 @@ export const createAppClient = ({
   } = {}) => {
     if (typeof name !== 'string' || !name.trim()) throw new Error('name required');
     name = name.trim().slice(0, 80);
-
-    const supplied = files && typeof files === 'object' ? files
-      : typeof html === 'string' ? { 'index.html': html } : {};
-    if (!Object.keys(supplied).length) throw new AppFileContentError('files (or html) required');
-    const fileMap = Object.assign(Object.create(null), supplied);
+    const fileMap = Object.assign(Object.create(null), files && typeof files === 'object' ? files
+      : typeof html === 'string' ? { 'index.html': html } : {});
+    if (!Object.keys(fileMap).length) throw new AppFileContentError('files (or html) required');
     if (!Object.hasOwn(fileMap, 'peerd.json')) {
       const manifest = buildAppManifest({ entry: entryFile || 'index.html', dwapp: !!dweb });
       fileMap['peerd.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -606,7 +604,6 @@ export const createAppClient = ({
         if (await registry.get(pending)) return;
         if (marker !== pending && marker !== JSON.stringify([pending, details])) return;
         const opfs = guardedOpfsForApp(pending);
-        // why: An unreadable Git folder can also have no visible commit.
         const hasGit = await opfsHelpers(['peerd-git', 'app']).exists(pending);
         if (marker === pending) {
           if (persistInstall || hasGit) return;
@@ -619,12 +616,15 @@ export const createAppClient = ({
         for (const { path, stored } of expected) {
           if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
         }
-        // why: The peer already serves the retry under a new App ID.
         if (persistInstall) {
           if (await imports.get('apps', `dweb-seed:${pending}`)) return;
-          if (hasGit && (await repositories.historyApp(pending, { depth: 2 })).length !== 1) return;
+          const ref = { kind: 'app', id: pending };
+          try {
+            if (hasGit && ((await repositories.history(ref, { depth: 2 })).length !== 1
+              || !await repositories.matches(ref))) return;
+          } catch { return; }
           await beforeOpfsMutation();
-          await repositories.destroy({ kind: 'app', id: pending }, { worktree: true });
+          await repositories.destroy(ref, { worktree: true });
           return imports.del('apps', key);
         }
         if (!hasGit) await beforeOpfsMutation();
