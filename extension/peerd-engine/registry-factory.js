@@ -117,9 +117,12 @@ export const createRegistry = (config, { storage, onActorArchive }) => {
     return loadPromise;
   };
 
-  const persist = async () => {
-    try { await storage.set(storageKey, state); }
-    catch (error) {
+  /** @param {unknown} [write] */
+  const persist = async (write) => {
+    try {
+      if (typeof write === 'function') await write(storageKey, state);
+      else await storage.set(storageKey, state);
+    } catch (error) {
       // why: the next write must start from the saved catalog.
       loadPromise = null;
       throw error;
@@ -163,7 +166,7 @@ export const createRegistry = (config, { storage, onActorArchive }) => {
       ...buildExtra(id, opts),
     });
     collection()[id] = record;
-    await persist();
+    await persist(opts.persist);
     return record;
   };
 

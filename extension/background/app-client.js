@@ -495,11 +495,17 @@ export const createAppClient = ({
   /** @param {{local?:boolean, art?:unknown}|undefined} dweb the card art of a version from another maker */
   const heardArtOf = (dweb) => (dweb && dweb.local !== true ? dweb.art : undefined);
 
+  /** @param {string} id */
+  const requireApp = async (id) => {
+    const record = await registry.get(id);
+    if (!record) throw new Error(`app not found: ${id}`);
+    return record;
+  };
+
   /** @param {{ sessionId?: string, appId?: string }} [opts] @returns {Promise<string>} */
   const resolveId = async ({ sessionId, appId } = {}) => {
     if (appId) {
-      const rec = await registry.get(appId);
-      if (!rec) throw new Error(`app not found: ${appId}`);
+      await requireApp(appId);
       return appId;
     }
     if (!sessionId) throw new Error('sessionId or appId required');
@@ -529,11 +535,12 @@ export const createAppClient = ({
    * @param {{ appId?: string, name?: string, files?: Record<string, unknown>, html?: string,
    *   tags?: string[], entryFile?: string, sessionId?: string,
    *   dweb?: import('/peerd-engine/app-registry.js').AppDwebMeta, allowDweb?: boolean, source?: string,
-   *   fileKinds?: Record<string, unknown>, syncContentHash?: string }} [opts]
+   *   fileKinds?: Record<string, unknown>, syncContentHash?: string,
+   *   persistInstall?: (key: string, state: unknown) => Promise<void> }} [opts]
    */
   const create = async ({
     appId, name, files, html, tags, entryFile, sessionId, dweb, source, fileKinds, syncContentHash,
-    allowDweb = false,
+    allowDweb = false, persistInstall,
   } = {}) => {
     if (typeof name !== 'string' || !name.trim()) throw new Error('name required');
     name = name.trim().slice(0, 80);
@@ -564,7 +571,7 @@ export const createAppClient = ({
         ? { uri: null, publisher: null, hash: null, local: true } : undefined),
     };
     const save = async (/** @type {string} */ app) => {
-      const record = await registry.create({ id: app, ...details });
+      const record = await registry.create({ id: app, ...details, shared: !!persistInstall, persist: persistInstall });
       await imports?.del('apps', `app-import:${app}`).catch(() => {});
       if (sessionId) await registry.setDefaultForSession(sessionId, app);
       for (const { path, stored } of writes) fileMap[path] = stored;
@@ -614,6 +621,10 @@ export const createAppClient = ({
         const commit = await repositories.initApp?.(id, {
           message, includeIgnored: source === 'dweb' && typeof dweb?.hash === 'string' && !!dweb.hash,
         });
+        if (persistInstall) {
+          if (!commit || !dweb) throw new Error('Missing App install history');
+          details.dweb = { ...dweb, git_oid: commit, release_entry_file: entry, release_file_kinds: kinds };
+        }
         if (!imports || !commit) return await save(id);
       } catch (error) {
         return rollbackCreation(id, error, () => [opfs.nuke(), repositories.destroyApp?.(id), imports?.del('apps', key)]);
@@ -752,8 +763,7 @@ export const createAppClient = ({
   const writeFileUnlocked = async (id, path, content, signal) => {
     validateAppPath(path);
     const replacement = { path, ...normalizeFileContent(path, content) };
-    const rec = await registry.get(id);
-    if (!rec) throw new Error(`app not found: ${id}`);
+    const rec = await requireApp(id);
     if (path === rec.entryFile && replacement.kind === 'binary') {
       throw new AppFileContentError(`entryFile must be text: ${path}`);
     }
@@ -876,8 +886,7 @@ export const createAppClient = ({
     const normalized = normalizeFileMap(files, entryFile, fileKinds);
     const updated = await withMutation(id, async () => {
       const opfs = guardedOpfsForApp(id);
-      const oldRecord = await registry.get(id);
-      if (!oldRecord) throw new Error(`app not found: ${id}`);
+      const oldRecord = await requireApp(id);
       const { files: oldFiles } = await readAppFiles(opfs);
       let treeChanged = false;
       try {
@@ -930,8 +939,7 @@ export const createAppClient = ({
     const id = await resolveId({ appId });
     const normalized = normalizeFileMap(files, entryFile, fileKinds);
     const opfs = guardedOpfsForApp(id);
-    const oldRecord = await registry.get(id);
-    if (!oldRecord) throw new Error(`app not found: ${id}`);
+    const oldRecord = await requireApp(id);
     const previousOid = (await repositories.statusApp(id)).oid;
     if (typeof previousOid !== 'string') throw new Error('versioned App has no repository head');
 
@@ -1001,8 +1009,7 @@ export const createAppClient = ({
   const snapshotFiles = async ({ appId }) => {
     const id = await resolveId({ appId });
     return withWriteLock(id, async () => {
-      const record = await registry.get(id);
-      if (!record) throw new Error(`app not found: ${id}`);
+      const record = await requireApp(id);
       const { files, totalBytes } = await readAppFiles(guardedOpfsForApp(id));
       if (!Object.hasOwn(files, record.entryFile)) {
         throw new AppFileContentError(`entryFile not in files: ${record.entryFile}`);
@@ -1029,8 +1036,7 @@ export const createAppClient = ({
     if (!invalidateDweb && !APP_DATA_PATH_RE.test(path)) throw new AppFileContentError('Only runtime data can retain App consent');
     const id = await resolveId({ sessionId, appId });
     await withMutation(id, async () => {
-      const rec = await registry.get(id);
-      if (!rec) throw new Error(`app not found: ${id}`);
+      const rec = await requireApp(id);
       if (path === rec.entryFile) throw new Error(`refusing to delete entry file: ${path}`);
       const opfs = guardedOpfsForApp(id);
       const backup = await opfs.readBytes(path);
@@ -1053,8 +1059,7 @@ export const createAppClient = ({
   /** @param {{ appId?: string, sessionId?: string, focus?: boolean }} [opts] */
   const open = async ({ appId, sessionId, focus = true } = {}) => {
     const id = await resolveId({ sessionId, appId });
-    const record = await registry.get(id);
-    if (!record) throw new Error(`app not found: ${id}`);
+    const record = await requireApp(id);
     // The App tab asks the SW to attach a manifest-defined actor during boot.
     // Carry a durable, explicit owner into that handshake; actor minting must
     // never consult whichever chat happens to be active at tab-ready time.
