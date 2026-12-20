@@ -504,8 +504,7 @@ describe('home.library', () => {
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      need(root, '.library-kebab').click();
-      await flush();
+      await openManage(root);
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       const input = need(root, '.library-share input', HTMLInputElement);
@@ -515,9 +514,15 @@ describe('home.library', () => {
       clickText(root, '.library-share button', 'Share');
       await flush();
       expect(send.calls.some(call => call.type === 'dweb/base/share-app')).toBe(false);
+      m.mount(root, null);
+      m.mount(root, { view: () => m(LibrarySection, { send }) });
+      await flush();
       expect(need(root, '.library-card .library-open', HTMLButtonElement).disabled).toBe(true);
       expect(need(root, '.library-preview[aria-label="Open Snake Game"]', HTMLButtonElement).disabled).toBe(true);
-    } finally { unmount(); }
+      clickText(root, 'button', 'I checked. Allow changes');
+      await flush();
+      expect(need(root, '.library-card .library-open', HTMLButtonElement).disabled).toBe(false);
+    } finally { byText(root, 'button', 'I checked. Allow changes')?.click(); unmount(); }
   });
   it('shares an update only after a file change and keeps the original address', async () => {
     const publisher = encodeDidKey(new Uint8Array(32));
