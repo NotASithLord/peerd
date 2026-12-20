@@ -556,14 +556,14 @@ export const createAppClient = ({
     if (kind !== 'text') throw new AppFileContentError('peerd.json must be text');
     const contract = parseAppManifest(typeof manifest === 'string' ? manifest : fromUtf8(manifest));
     const { entry } = contract;
-    const normalized = normalizeFileMap(fileMap, entry, fileKinds);
-
+    const { files: writes, fileKinds: kinds } = normalizeFileMap(fileMap, entry, fileKinds);
     const id = appId ?? `app-${crypto.randomUUID()}`;
     if (typeof id !== 'string' || !/^app-[a-z0-9-]{1,92}$/.test(id)) throw new Error('invalid app id');
     const imports = source === 'imported' && appId == null ? idb : undefined;
+    const message = `create ${name}`;
     const details = {
       name, tags, source, entryFile: entry, ownerSessionId: sessionId ?? null, syncContentHash,
-      fileKinds: normalized.fileKinds,
+      fileKinds: imports ? Object.fromEntries(Object.entries(kinds).sort()) : kinds,
       dweb: dweb ?? (allowDweb && contract.capabilities.includes('dweb')
         ? { uri: null, publisher: null, hash: null, local: true } : undefined),
     };
@@ -571,6 +571,7 @@ export const createAppClient = ({
       const record = await registry.create({ id: app, ...details });
       await imports?.del('apps', `app-import:${app}`).catch(() => {});
       if (sessionId) await registry.setDefaultForSession(sessionId, app);
+      for (const { path, stored } of writes) fileMap[path] = stored;
       return await deriveAppArt(app, fileMap, heardArtOf(dweb)) ?? record;
     };
     for (const key of await imports?.getAllKeys('apps') ?? []) {
@@ -584,20 +585,23 @@ export const createAppClient = ({
         if (row !== undefined && !catalog) throw new Error('Invalid App catalog');
         if (catalog && Object.hasOwn(catalog.apps, pending)) return imports.del('apps', key);
         if (await registry.get(pending)) return;
+        if (marker !== pending && marker !== JSON.stringify([pending, details])) return;
         const opfs = guardedOpfsForApp(pending);
-        // why: Only a partial write can be removed. A saved App can have edits.
-        if (marker !== pending) {
-          if (marker !== JSON.stringify([pending, details]) || !(await repositories.statusApp(pending)).oid) return;
-          const saved = await readRollbackFiles(opfs);
-          if (Object.keys(saved).length !== normalized.files.length) return;
-          for (const { path, stored } of normalized.files) {
-            if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
-          }
-          return save(pending);
+        // why: An unreadable Git folder can also have no visible commit.
+        const hasGit = await opfsHelpers(['peerd-git', 'app']).exists(pending);
+        if (marker === pending) {
+          if (hasGit) return;
+          try { await opfs.nuke(); } catch { return; }
+          return imports.del('apps', key);
         }
-        try { await opfs.nuke(); }
-        catch { return; } // A locked file can wait for the next import.
-        await imports.del('apps', key);
+        const { files: saved } = await readAppFiles(opfs);
+        if (Object.keys(saved).length !== writes.length) return;
+        for (const { path, stored } of writes) {
+          if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
+        }
+        if (!hasGit) await beforeOpfsMutation();
+        const head = hasGit ? (await repositories.statusApp(pending)).oid : await repositories.initApp(pending, { message });
+        if (head) return save(pending);
       });
       if (recovered) return recovered;
     }
@@ -609,14 +613,10 @@ export const createAppClient = ({
       const key = `app-import:${id}`;
       await imports?.put('apps', { key, value: id });
       try {
-        for (const { path, stored } of normalized.files) {
-          fileMap[path] = stored;
-          await opfs.write(path, stored);
-        }
+        for (const { path, stored } of writes) await opfs.write(path, stored);
         await imports?.put('apps', { key, value: JSON.stringify([id, details]) });
         const commit = await repositories.initApp?.(id, {
-          message: `create ${name}`,
-          includeIgnored: source === 'dweb' && typeof dweb?.hash === 'string' && !!dweb.hash,
+          message, includeIgnored: source === 'dweb' && typeof dweb?.hash === 'string' && !!dweb.hash,
         });
         if (!imports || !commit) return await save(id);
       } catch (error) {
@@ -830,23 +830,19 @@ export const createAppClient = ({
   };
 
   /** @param {ReturnType<typeof opfsForApp>} opfs */
-  const readRollbackFiles = async (opfs) => {
+  const readAppFiles = async (opfs) => {
+    const listed = await opfs.list();
+    checkCount(listed.length);
     /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-    const oldFiles = Object.create(null);
-    const oldList = await opfs.list();
-    if (oldList.length > MAX_APP_FILES) {
-      throw new AppFileLimitError('existing App has too many files to update safely');
+    const files = Object.create(null);
+    let totalBytes = 0;
+    for (const file of listed) {
+      const path = validateAppPath(file.path.replace(/^\/+/, ''));
+      totalBytes += file.size;
+      checkBytes(totalBytes);
+      files[path] = await opfs.readBytes(path);
     }
-    let oldTotalBytes = 0;
-    for (const file of oldList) {
-      oldTotalBytes += file.size;
-      if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
-        throw new AppFileLimitError('existing App is too large to update safely');
-      }
-      const path = file.path.replace(/^\/+/, '');
-      oldFiles[path] = await opfs.readBytes(path);
-    }
-    return oldFiles;
+    return { files, totalBytes };
   };
 
   /**
@@ -862,7 +858,7 @@ export const createAppClient = ({
       const opfs = guardedOpfsForApp(id);
       const oldRecord = await registry.get(id);
       if (!oldRecord) throw new Error(`app not found: ${id}`);
-      const oldFiles = await readRollbackFiles(opfs);
+      const { files: oldFiles } = await readAppFiles(opfs);
       let treeChanged = false;
       try {
         await opfs.nuke();
@@ -919,7 +915,7 @@ export const createAppClient = ({
     const previousOid = (await repositories.statusApp(id)).oid;
     if (typeof previousOid !== 'string') throw new Error('versioned App has no repository head');
 
-    const oldFiles = await readRollbackFiles(opfs);
+    const { files: oldFiles } = await readAppFiles(opfs);
     /** @type {Record<string, string | Uint8Array<ArrayBuffer>>} */
     const nextFiles = Object.create(null);
     for (const file of normalized.files) nextFiles[file.path] = file.stored;
@@ -987,18 +983,7 @@ export const createAppClient = ({
     return withWriteLock(id, async () => {
       const record = await registry.get(id);
       if (!record) throw new Error(`app not found: ${id}`);
-      const opfs = guardedOpfsForApp(id);
-      const listed = await opfs.list();
-      checkCount(listed.length);
-      /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-      const files = Object.create(null);
-      let totalBytes = 0;
-      for (const file of listed) {
-        const path = validateAppPath(file.path.replace(/^\/+/, ''));
-        totalBytes += file.size;
-        checkBytes(totalBytes);
-        files[path] = await opfs.readBytes(path);
-      }
+      const { files, totalBytes } = await readAppFiles(guardedOpfsForApp(id));
       if (!Object.hasOwn(files, record.entryFile)) {
         throw new AppFileContentError(`entryFile not in files: ${record.entryFile}`);
       }
