@@ -58,7 +58,7 @@ export const createAppQuiescence = ({
       if (closed) {
         tracker.ensureTab(appId, {
           active: false, groupTitle: 'peerd',
-          ...(ownerSessionId ? { ownerSessionId } : {}),
+          ...(ownerSessionId ? { ownerSessionId, hashSuffix: `?owner=${encodeURIComponent(ownerSessionId)}` } : {}),
         }).catch(() => {});
       } else {
         await resumeOrReload(appId);
