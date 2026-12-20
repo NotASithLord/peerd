@@ -596,8 +596,18 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       await evalIn(page, `document.querySelector(${JSON.stringify(`${cardSelector} .library-kebab`)})?.focus()`);
       await clickAndSyncRedraw(page, `${cardSelector} .library-kebab`);
       await rec.visualPage('home-browser-menu', page);
-      // why not inside the card: the Manage dialog holds the share row.
-      await clickAndSyncRedraw(page, 'dialog.library-manage[open] [data-library-action="share"]');
+      const share = 'dialog.library-manage[open] [data-library-action="share"]';
+      if (baseHas('home/library-check.js', 'checkPrefix')) {
+        const warn = required => evalIn(ctx.page,
+          `import('/home/library-check.js').then(({ setCheck }) => setCheck(${JSON.stringify(appId)}, ${required}))`, true);
+        await warn(true);
+        await evalIn(page, `document.querySelector('${share}').click()`);
+        rec.check('Manage blocks Share after another page reports a failed restore', !!await waitFor(() =>
+          evalIn(page, `!!document.querySelector('${share}:disabled')`)));
+        await warn(false);
+        rec.check('Confirmation enables Share again', !!await waitFor(() => evalIn(page, `!!document.querySelector('${share}:enabled')`)));
+      }
+      await clickAndSyncRedraw(page, share);
       if (baseHas('home/library-section.js', 'library-publish')) await pressKey(page, 'Enter');
       rec.check('Share keeps the app name focused after Enter', await evalIn(page,
         `document.querySelector('dialog.library-share[open] input:focus')?.value === 'Versioned App'`));

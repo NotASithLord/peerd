@@ -17,7 +17,7 @@ import browser from '/shared/browser-api.js';
 import { openOptions } from '/shared/open-options.js';
 import { savedContactNames } from './discover-model.js';
 import { discoveryAddress } from './discovery-address.js';
-import { needsCheck, setCheck } from './library-check.js';
+import { checkPrefix, needsCheck, setCheck } from './library-check.js';
 import { icon } from '/shared/icons.js';
 import { primeAppArt } from '/shared/app-art-cache.js';
 import { appMark, appPicture, hasPicture } from '/shared/ui/app-mark.js';
@@ -198,22 +198,12 @@ const focusLibraryAction = (appId, action) => {
 export const LibrarySection = {
   /** @param {{ state: any, attrs: LibraryAttrs }} vnode */
   oninit(vnode) {
-    vnode.state.attrs = vnode.attrs;
-    vnode.state._lastDweb = !!vnode.attrs.dweb;
-    vnode.state._dead = false;
-    vnode.state.apps = null;        // null = loading
-    vnode.state.error = null;
-    vnode.state.warning = null;
-    vnode.state.query = '';
-    vnode.state.favOnly = false;
-    vnode.state.renamingId = null;
-    vnode.state.renameValue = '';
-    vnode.state.manageOpenId = null;   // the app whose Manage dialog is open
-    vnode.state.removeId = null;       // the app whose remove dialog is open
-    vnode.state.headerMenuOpen = false;
-    vnode.state.busyId = null;
-    vnode.state.shareEditId = null;    // the app whose share dialog is open
-    vnode.state.shareDrafts = new Map();
+    Object.assign(vnode.state, {
+      attrs: vnode.attrs, _lastDweb: !!vnode.attrs.dweb, _dead: false,
+      apps: null, error: null, warning: null, query: '', favOnly: false,
+      renamingId: null, renameValue: '', manageOpenId: null, removeId: null,
+      headerMenuOpen: false, busyId: null, shareEditId: null, shareDrafts: new Map(),
+    });
     vnode.state.serving = { running: false, announcedHashes: new Set() };
     vnode.state.servingSeq = 0;
     vnode.state.contacts = new Map();
@@ -281,20 +271,29 @@ export const LibrarySection = {
     };
     document.addEventListener('keydown', vnode.state._onSlash);
     LibrarySection.showManageTarget(vnode);
-    // A dweb install (Discover section) creates a new app in the catalog; re-fetch
-    // so it appears here at once. Decoupled page-level bus — the sections share no
-    // store.
+    // why: Another tab can fail to restore the files while a dialog is open.
+    const ui = vnode.state;
+    ui._onCheck = (/** @type {StorageEvent} */ event) => {
+      if (!event.key?.startsWith(checkPrefix)) return;
+      const id = event.key.slice(checkPrefix.length);
+      if (event.newValue) {
+        if (ui.shareEditId === id) ui.shareDrafts.set(id, { name: ui.draft.name, changes: ui.draft.changes });
+        for (const field of ['shareEditId', 'removeId', 'renamingId', 'updateConflictId', 'repositoryOpenId']) {
+          if (ui[field] === id) ui[field] = null;
+        }
+        if (ui.armedRestore?.appId === id) ui.armedRestore = null;
+        delete ui.repositories[id];
+      }
+      m.redraw();
+    };
+    window.addEventListener('storage', ui._onCheck);
     vnode.state._onInstalled = () => LibrarySection.refresh(liveNode(vnode));
     window.addEventListener('peerd:app-installed', vnode.state._onInstalled);
     // why: each update check requests manifests. Only this timer should poll for updates.
     vnode.state._updTimer = setInterval(() => {
       if (!document.hidden) LibrarySection.refreshUpdates(liveNode(vnode));
     }, 30_000);
-    // Auto-refresh the catalog itself: it changes out from under the page —
-    // the agent builds an app, a headless job finishes, another tab renames
-    // one. Poll quietly so the grid stays live without a manual ↻. Paused when
-    // the tab's hidden (pointless) and skipped mid-interaction (an open menu /
-    // live rename / share dialog / armed delete would be clobbered by a swap).
+    // why: Do not replace the list during an edit or a confirmation.
     vnode.state._listTimer = setInterval(() => {
       const s = vnode.state;
       if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
@@ -327,6 +326,7 @@ export const LibrarySection = {
     vnode.state._dead = true;
     document.removeEventListener('mousedown', vnode.state._onDocDown);
     document.removeEventListener('keydown', vnode.state._onSlash);
+    window.removeEventListener('storage', vnode.state._onCheck);
     window.removeEventListener('peerd:app-installed', vnode.state._onInstalled);
     document.removeEventListener('visibilitychange', vnode.state._onVisible);
     window.removeEventListener('focus', vnode.state._onVisible);
@@ -370,7 +370,7 @@ export const LibrarySection = {
           vnode.state.manageRequest = null;
         } else if (!req.refreshed) {
           req.refreshed = true;
-          LibrarySection.confirmManageTarget(vnode);
+          LibrarySection.refreshAppList(vnode);
         }
       }
       return;
@@ -387,12 +387,12 @@ export const LibrarySection = {
     }
     if (!req.refreshed) {
       req.refreshed = true;
-      LibrarySection.confirmManageTarget(vnode);
+      LibrarySection.refreshAppList(vnode);
     }
   },
 
   /** @param {LibraryNode} vnode */
-  confirmManageTarget(vnode) {
+  refreshAppList(vnode) {
     const current = liveNode(vnode);
     const readSeq = ++vnode.state.listReadSeq;
     current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
@@ -482,29 +482,12 @@ export const LibrarySection = {
     LibrarySection.refreshServing(vnode);
   },
 
-  // The background poll's refetch: unlike refresh(), it never blanks the grid
-  // to a spinner or clears a live mutation error — it swaps in the new list on
-  // success and stays SILENT on failure (the manual ↻ is the loud path). Skips
-  // when a manual refresh is already in flight so the two don't stack.
+  // why: Keep the list and any error visible during a background refresh.
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   quietRefresh(vnode, checkUpdates = true) {
     if (vnode.state.refreshing || vnode.state.shareEditId || vnode.state.busyId) return;
     const current = liveNode(vnode);
-    const readSeq = ++vnode.state.listReadSeq;
-    current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
-      if (!vnode.state._dead && r?.ok && Array.isArray(r.apps)) {
-        if (readSeq >= vnode.state.confirmedListRead) {
-          vnode.state.confirmedListRead = readSeq;
-          vnode.state.apps = r.apps;
-          if (vnode.state.manageOpenId && !r.apps.some((/** @type {App} */ app) => app.id === vnode.state.manageOpenId)) {
-            vnode.state.manageOpenId = null;
-          }
-          void primeAppArt(current.attrs.send, r.apps);
-        }
-        LibrarySection.showManageTarget(liveNode(vnode));
-        m.redraw();
-      }
-    }).catch(() => { /* quiet — best-effort background sync */ });
+    LibrarySection.refreshAppList(current);
     if (checkUpdates) LibrarySection.refreshUpdates(current);
     LibrarySection.refreshServing(current);
   },
@@ -578,14 +561,11 @@ export const LibrarySection = {
    * @param {App} app
    */
   async commitRename(vnode, app) {
-    // why this guard: the input commits on BOTH Enter and blur, and an
-    // Escape nulls renamingId then triggers blur. Gating on the active id
-    // means only the live rename commits, exactly once — Escape cancels
-    // (renamingId already null) and the Enter→blur pair fires only once.
+    // why: Enter and blur can both save. Escape or a warning cancels the rename.
     if (vnode.state.renamingId !== app.id) return;
     const name = vnode.state.renameValue.trim();
     vnode.state.renamingId = null;
-    if (!name || name === app.name) { m.redraw(); return; }
+    if (!name || name === app.name || needsCheck(app.id)) { m.redraw(); return; }
     vnode.state.notice = null;
     try {
       const r = await vnode.attrs.send({ type: 'apps/rename', appId: app.id, name });
@@ -601,6 +581,7 @@ export const LibrarySection = {
    * @param {App} app
    */
   async confirmDelete(vnode, app) {
+    if (needsCheck(app.id)) return;
     const currentCard = document.querySelector(appCardSelector(app.id));
     const adjacentCard = currentCard?.nextElementSibling ?? currentCard?.previousElementSibling;
     const adjacentAppId = adjacentCard instanceof HTMLElement
@@ -753,6 +734,7 @@ export const LibrarySection = {
         vnode.attrs.send({ type: 'apps/repository/status', appId: app.id }),
         vnode.attrs.send({ type: 'apps/repository/history', appId: app.id, depth: 20 }),
       ]);
+      if (ui.repositoryOpenId !== app.id) return;
       if (statusReply?.ok && historyReply?.ok) {
         ui.repositories[app.id] = {
           status: statusReply.status, remote: statusReply.remote ?? null,
@@ -778,6 +760,7 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {string} [message] */
   async checkpointRepository(vnode, app, message = 'manual checkpoint') {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     ui.error = null; ui.busyId = app.id;
     try {
@@ -819,7 +802,7 @@ export const LibrarySection = {
   async repositoryCreateBranch(vnode, app) {
     const ui = vnode.state;
     const name = ui.repositoryBranch.trim();
-    if (!name) return;
+    if (!name || needsCheck(app.id)) return;
     ui.error = null; ui.busyId = app.id;
     try {
       const r = await vnode.attrs.send({ type: 'apps/repository/branch', appId: app.id, name, checkout: true });
@@ -841,7 +824,7 @@ export const LibrarySection = {
   async repositoryCheckoutBranch(vnode, app) {
     const ui = vnode.state;
     const name = ui.repositoryCheckout;
-    if (!name || name === ui.repositories[app.id]?.status?.branch) return;
+    if (!name || name === ui.repositories[app.id]?.status?.branch || needsCheck(app.id)) return;
     ui.error = null; ui.busyId = app.id;
     try {
       const r = await vnode.attrs.send({ type: 'apps/repository/checkout', appId: app.id, name });
@@ -862,6 +845,7 @@ export const LibrarySection = {
    * @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app
    * @param {'link'|'fetch'|'push'} op */
   async repositoryRemote(vnode, app, op) {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     ui.error = null; ui.notice = null; ui.busyId = app.id;
     try {
@@ -885,6 +869,7 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {string} oid */
   async restoreRepository(vnode, app, oid) {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     const now = Date.now();
     const armed = ui.armedRestore;
@@ -993,7 +978,7 @@ export const LibrarySection = {
           return;
         }
         app.name = rename.app.name;
-        if (ui.shareEditId !== app.id) return;
+        if (ui.shareEditId !== app.id || needsCheck(app.id)) return;
       }
       action = 'share this app';
       const r = await vnode.attrs.send(request);
@@ -1460,7 +1445,7 @@ export const LibrarySection = {
       m('button.pd-menu-row', {
         type: 'button', class: danger ? 'pd-menu-row--danger' : '', disabled: busy && !enabled,
         'data-library-action': name,
-        onclick: () => { close(); action(); },
+        onclick: () => { if (enabled || !needsCheck(app.id)) { close(); action(); } },
       }, [label, next ? icon('next', 16) : null]);
     const openBeside = async () => {
       const options = {
