@@ -96,6 +96,13 @@ describe('native kernel App catalog', () => {
         set: async (_key: string, value: any) => idb.put('apps', { key: 'apps.v1', value }),
       },
     }));
+    const { put } = idb;
+    idb.put = async () => { throw new Error('write failed'); };
+    await expect(live.setDefaultForSession('chat', 'b')).rejects.toThrow('write failed');
+    await expect(catalog.remove('b')).rejects.toThrow('write failed');
+    idb.put = put;
+    expect(await live.getDefaultForSession('chat')).toBe('a');
+    expect(await live.get('b')).toEqual(idb.row.value.apps.b);
     await Promise.all([
       catalog.setFavorite('a', true),
       live.update('a', { name: 'Rich rename' }),
@@ -104,7 +111,7 @@ describe('native kernel App catalog', () => {
     expect(await catalog.get('a')).toMatchObject({ name: 'Rich rename', favorite: true });
     expect(await live.getDefaultForSession('other-chat')).toBe('b');
     expect(idb.row.value.apps.a).toMatchObject({ name: 'Rich rename', favorite: true });
-    expect(idb.row.value.sessionDefaults['other-chat']).toBe('b');
+    expect(idb.row.value.sessionDefaults).toEqual({ chat: 'a', 'other-chat': 'b' });
   });
 
   test('markOpened writes lastOpenedAt, leaves updatedAt, and works cold and live', async () => {
