@@ -1003,8 +1003,8 @@ export const LibrarySection = {
     const { name, changes, changed } = ui.draft;
     const request = shareRequest(app, name, changes, changed);
     if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
+    ui.shareDrafts.set(app.id, { name, changes });
     if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
-      ui.shareDrafts.set(app.id, { name, changes });
       ui.shareEditId = null;
       vnode.attrs.onRequireUnlock('share');
       return;
@@ -1023,6 +1023,7 @@ export const LibrarySection = {
           return;
         }
         app.name = rename.app.name;
+        if (ui.shareEditId !== app.id) return;
       }
       action = 'share this app';
       const r = await vnode.attrs.send(request);
@@ -1040,7 +1041,6 @@ export const LibrarySection = {
           ui.warning = 'The update was shared. Peerd will remove the old files the next time you share or remove this app.';
         }
       } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
-        ui.shareDrafts.set(app.id, { name, changes });
         openedUnlock = true;
         vnode.attrs.onRequireUnlock?.('share');
       } else if (r?.error === 'dweb-disabled' && !outcomeUnknown(r)) {
@@ -1056,7 +1056,6 @@ export const LibrarySection = {
     }
   },
 
-  // Pull a newer announced version of an installed app, overwriting it in place.
   /**
    * @param {{ state: any, attrs: { send: Send } }} vnode
    * @param {App} app
@@ -1069,11 +1068,11 @@ export const LibrarySection = {
     vnode.state.notice = null;
     vnode.state.warning = null;
     vnode.state.busyId = app.id;
-    let succeeded = false;
+    let updated;
     try {
       const r = await vnode.attrs.send({ type: 'dweb/base/update-app', appId: app.id, uri: up.uri, name: up.name, dwappId: up.dwapp_id, slug: up.slug, seq: up.seq, publisher: up.publisher, ...(strategy ? { strategy, conflictToken: up.conflictToken } : {}) });
       if (r?.ok) {
-        succeeded = true;
+        updated = r;
         delete vnode.state.updates[app.id];      // cleared: we're now on the new version
         if (r.app?.dweb) {
           app.dweb = r.app.dweb;
@@ -1085,7 +1084,6 @@ export const LibrarySection = {
         vnode.state.notice = r.fork
           ? `Kept your local work as “${r.fork.name}” and updated this app.`
           : 'Updated this app.';
-        if (r.fork) LibrarySection.quietRefresh(vnode);
         const warnings = new Set(Array.isArray(r.warnings) ? r.warnings : []);
         if (r.warning) warnings.add(r.warning);
         const notices = [];
@@ -1108,8 +1106,9 @@ export const LibrarySection = {
       recordMutationFailure(vnode, app, error, 'update this App', true);
     } finally {
       vnode.state.busyId = null;
+      if (updated?.fork) LibrarySection.quietRefresh(vnode);
       m.redraw();
-      focusLibraryAction(app.id, succeeded ? 'open' : 'update');
+      focusLibraryAction(app.id, updated ? 'open' : 'update');
     }
   },
 

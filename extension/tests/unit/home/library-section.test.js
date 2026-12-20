@@ -809,11 +809,13 @@ describe('home.library', () => {
       expect(root.textContent).toContain('will not overwrite');
       window.dispatchEvent(new Event('focus'));
       await flush();
+      const start = send.calls.length;
       clickText(root, 'button', 'Keep a copy and update');
       await flush();
       const calls = send.calls.filter((c) => c.type === 'dweb/base/update-app');
       expect(calls.at(-1)?.strategy).toBe('fork');
       expect(calls.at(-1)?.conflictToken).toBe(7);
+      expect(send.calls.slice(start).some(call => call.type === 'apps/list')).toBe(true);
       expect(root.textContent).toContain('Kept your local work');
     } finally { unmount(); }
   });
@@ -2075,18 +2077,18 @@ describe('home.library', () => {
     };
     /** @type {string[]} */
     const scopes = [];
-    const send = makeSend({
-      'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }),
-      'dweb/base/share-app': () => ({ ok: true, slug: 'draft', dwapp_id: 'd'.repeat(64), hash: 'h'.repeat(64), seq: 1, publisher, uri: `peerd://${publisher}/${'h'.repeat(64)}` }),
-    });
+    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }) });
     const attrs = { dweb: true, vaultLocked: true,
       onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); } };
     const { root, unmount } = await mountView(send, attrs);
-    try {
+    const openShare = async () => {
       await openManage(root, 'app-ver');
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
-      const [nameInput, noteInput] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      return /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+    };
+    try {
+      const [nameInput, noteInput] = await openShare();
       nameInput.value = 'Custom timer';
       nameInput.dispatchEvent(new Event('input'));
       noteInput.value = 'Added pause button';
@@ -2097,9 +2099,7 @@ describe('home.library', () => {
       attrs.dweb = true;
       m.redraw.sync();
       expect(root.querySelector('.library-share')).toBeFalsy();
-      await openManage(root, 'app-ver');
-      clickText(root, '.pd-menu-row', 'Share your version');
-      await flush();
+      await openShare();
       clickText(root, '.library-share button', 'Share my version');
       await flush();
       expect(scopes).toEqual(['share']);
@@ -2110,21 +2110,22 @@ describe('home.library', () => {
       m.redraw.sync();
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      await openManage(root, 'app-ver');
-      clickText(root, '.pd-menu-row', 'Share your version');
-      await flush();
-      const [restoredName, restoredNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      const [restoredName, restoredNote] = await openShare();
       expect(restoredName.value).toBe('Custom timer');
       expect(restoredNote.value).toBe('Added pause button');
 
-      // Explicit Cancel clears the saved draft.
+      clickText(root, '.library-share button', 'Share my version');
+      attrs.dweb = false;
+      m.redraw.sync();
+      await flush();
+      expect(send.calls.some(c => c.type === 'dweb/base/share-app')).toBe(false);
+      attrs.dweb = true;
+      m.redraw.sync();
+      expect((await openShare())[1].value).toBe('Added pause button');
       clickText(root, '.library-share button', 'Cancel');
       await flush();
-      await openManage(root, 'app-ver');
-      clickText(root, '.pd-menu-row', 'Share your version');
-      await flush();
-      const [freshName, freshNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
-      expect(freshName.value).toBe('Draft app');
+      const [freshName, freshNote] = await openShare();
+      expect(freshName.value).toBe('Custom timer');
       expect(freshNote.value).toBe('');
     } finally { unmount(); }
   });
