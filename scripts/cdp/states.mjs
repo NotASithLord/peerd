@@ -573,6 +573,16 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       rec.check('Start loads the imported app without the rail', !!ready);
       if (!ready) return;
       await rec.visualPage('home-browser-start', page);
+      if (baseHas('home/library-check.js')) {
+        await evalIn(page, `import('/home/library-check.js').then(({ setCheck }) => {
+          setCheck(${JSON.stringify(appId)}, true);
+          [...document.querySelectorAll('.start-tile')].find(tile => tile.textContent.includes('Versioned App')).click();
+        })`, true);
+        const warning = `${cardSelector} .library-repository-warning button`;
+        rec.check('Start returns to the Library warning', !!await waitFor(() => evalIn(page,
+          `location.hash === '#library' && !!document.querySelector(${JSON.stringify(warning)})`)));
+        await clickAndSyncRedraw(page, warning);
+      }
       await page.close();
       page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { metrics });
       const library = await waitFor(() => evalIn(page, `

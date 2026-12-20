@@ -24,6 +24,7 @@ import { peerNotifications } from '/shared/peer-notifications.js';
 import { appPicture, hasPicture } from '/shared/ui/app-mark.js';
 import { blockedSet, effectOutcome, withoutBlocked } from './blocked-makers.js';
 import { discoveryAddress } from './discovery-address.js';
+import { needsCheck, setCheck } from './library-check.js';
 import { exploreOrder, EXPLORE_WINDOW } from './explore-order.js';
 import { groupVersions, otherShared, sortFamilies } from './discover-versions.js';
 import {
@@ -1001,11 +1002,11 @@ export const DiscoverSection = (initialVnode) => {
     m.redraw();
   };
 
-  // Update an installed app in place to this newer announced version. With
-  // local edits the host answers 'local-changes' and a token; the resend
-  // carries the user's explicit strategy, as the Library does.
-  /** @param {DwebApp} app @param {string} appId @param {'fork'|'replace'} [strategy] */
-  const update = async (app, appId, strategy) => {
+  // why: The user must choose how to handle local changes before a retry.
+  /** @param {DwebApp} app @param {string} appId @param {'fork'|'replace'} [strategy] @param {string} [originKey] */
+  const update = async (app, appId, strategy, originKey) => {
+    if (needsCheck(appId)) return toLibrary();
+    if (originKey) openAppPage(app, originKey);
     const id = app.dwapp_id;
     if (!id || app.runtimeCompatibility?.status === 'unsupported' || unconfirmed.has(id)
         || ['installing', 'updating'].includes(busy[id])) return;
@@ -1033,9 +1034,7 @@ export const DiscoverSection = (initialVnode) => {
         const warnings = new Set(Array.isArray(r.warnings) ? r.warnings : []);
         if (r.warning) warnings.add(r.warning);
         const warningMessages = [];
-        // why the isolates: the fork name holds the card name a peer signed.
-        // FSI and PDI keep its direction inside the quotes, and the name loses
-        // its own bidi controls first, so none can close the isolate early.
+        // why: Remove direction controls before we isolate the name from the peer.
         const forkName = disarmText(r.fork?.name);
         if (forkName) warningMessages.push(`Kept your changed copy as “\u2068${forkName}\u2069” and updated this app.`);
         // why no plain "Updated." here: the installed line says it.
@@ -1054,6 +1053,7 @@ export const DiscoverSection = (initialVnode) => {
         conflicts.set(id, { token: r.conflictToken, versionId: app.version_id ?? null });
         delete busy[id];
       } else {
+        if (r?.performed === true && r.outcomeKnown === false) setCheck(appId, true);
         markFailure(id, 'update', app, r);
       }
     } catch { markUnknown(id, 'update', app); }
@@ -1064,6 +1064,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {string|null} appId @param {string} key */
   const openApp = async (appId, key) => {
     if (!appId) return;
+    if (needsCheck(appId)) return toLibrary();
     alertLine = null;
     try {
       const result = await attrs.send({ type: 'apps/open', appId });
@@ -1370,8 +1371,7 @@ export const DiscoverSection = (initialVnode) => {
   /** @param {DwebApp} app @param {string} [originKey] */
   const openAppPage = (app, originKey) => {
     if (!app.dwapp_id) return;
-    // Never retain an old sharing count on the fallback snapshot; if the live
-    // card disappears while details are open, the URI must be re-checked.
+    // why: Check the sharing count again if the live card disappears.
     pageApp = { ...app, peopleSharing: null };
     openPage({ page: 'app', key: app.dwapp_id }, originKey ?? app.dwapp_id);
   };
@@ -1730,7 +1730,7 @@ export const DiscoverSection = (initialVnode) => {
       action: keyedParts({ [action.kind]: actionView(action, {
         onOpen: () => { void openApp(f.localId, key); },
         onReview: onOpen,
-        onUpdate: () => { onOpen(); if (f.localId) void update(app, f.localId); },
+        onUpdate: () => { if (f.localId) void update(app, f.localId, undefined, key); },
       }) }),
       onOpen,
     };

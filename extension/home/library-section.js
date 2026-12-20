@@ -17,6 +17,7 @@ import browser from '/shared/browser-api.js';
 import { openOptions } from '/shared/open-options.js';
 import { savedContactNames } from './discover-model.js';
 import { discoveryAddress } from './discovery-address.js';
+import { needsCheck, setCheck } from './library-check.js';
 import { icon } from '/shared/icons.js';
 import { primeAppArt } from '/shared/app-art-cache.js';
 import { appMark, appPicture, hasPicture } from '/shared/ui/app-mark.js';
@@ -118,25 +119,10 @@ const mutationFailureCopy = (unknown, action) => unknown
   ? `Peerd could not confirm whether ${action} finished. Check your Library before you try again.`
   : `Peerd could not ${action}. Try again.`;
 
-// why: A catalog read cannot confirm a file restore. Only the user can clear the warning.
-const unchecked = new Set();
-/** @param {App} app */
-const checkKey = app => `peerd.library.unconfirmed.${app.id}`;
-/** @param {App} app */
-const needsCheck = app => {
-  try { if (localStorage.getItem(checkKey(app))) return true; } catch { /* Use this tab. */ }
-  return unchecked.has(app.id);
-};
-
-/**
- * @param {{state:any}} vnode @param {App} app @param {unknown} cause
- * @param {string} action @param {boolean} [transportLost]
- */
+/** @param {{state:any}} vnode @param {App} app @param {unknown} cause @param {string} action @param {boolean} [transportLost] */
 const recordMutationFailure = (vnode, app, cause, action, transportLost = false) => {
   const unknown = transportLost || outcomeUnknown(cause);
-  if (unknown) {
-    try { localStorage.setItem(checkKey(app), '1'); } catch { unchecked.add(app.id); }
-  }
+  if (unknown) setCheck(app.id, true);
   vnode.state.error = mutationFailureCopy(unknown, action);
 };
 
@@ -566,22 +552,17 @@ export const LibrarySection = {
     } finally { m.redraw(); }
   },
 
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   */
-  openApp(vnode, app) {
-    if (needsCheck(app)) return;
+  /** @param {LibraryNode} vnode @param {App} app */
+  async openApp(vnode, app) {
+    if (needsCheck(app.id)) return;
     vnode.state.error = vnode.state.notice = null;
     vnode.state.busyId = app.id;
-    vnode.attrs.send({ type: 'apps/open', appId: app.id }).then((/** @type {any} */ r) => {
+    try {
+      const r = await vnode.attrs.send({ type: 'apps/open', appId: app.id });
       if (!r?.ok) recordMutationFailure(vnode, app, r, 'open this App');
-    }).catch((cause) => {
+    } catch (cause) {
       recordMutationFailure(vnode, app, cause, 'open this App', true);
-    }).finally(() => {
-      vnode.state.busyId = null;
-      m.redraw();
-    });
+    } finally { vnode.state.busyId = null; m.redraw(); }
   },
 
   /**
@@ -939,7 +920,7 @@ export const LibrarySection = {
   /** @param {LibraryNode} vnode @param {App} app */
   async makeVersion(vnode, app) {
     const ui = vnode.state;
-    if (!vnode.attrs.dweb || !installed(app) || ui.busyId || needsCheck(app)) return;
+    if (!vnode.attrs.dweb || !installed(app) || ui.busyId || needsCheck(app.id)) return;
     ui.error = null;
     ui.notice = null;
     ui.busyId = app.id;
@@ -991,7 +972,7 @@ export const LibrarySection = {
     const ui = vnode.state;
     const { name, changes, changed } = ui.draft;
     const request = shareRequest(app, name, changes, changed);
-    if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || needsCheck(app)) return;
+    if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || needsCheck(app.id)) return;
     ui.shareDrafts.set(app.id, { name, changes });
     if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
       ui.shareEditId = null;
@@ -1045,14 +1026,10 @@ export const LibrarySection = {
     }
   },
 
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   * @param {'fork'|'replace'} [strategy]
-   */
+  /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {'fork'|'replace'} [strategy] */
   async updateApp(vnode, app, strategy) {
     const up = vnode.state.updates[app.id];
-    if (!up || !liveNode(vnode).attrs.dweb || vnode.state.busyId || needsCheck(app)) return;
+    if (!up || !liveNode(vnode).attrs.dweb || vnode.state.busyId || needsCheck(app.id)) return;
     if (strategy && (vnode.state.updateConflictId !== app.id || !Number.isSafeInteger(up.conflictToken))) return;
     vnode.state.error = vnode.state.notice = vnode.state.warning = null;
     vnode.state.updateConflictId = null;
@@ -1093,7 +1070,7 @@ export const LibrarySection = {
       recordMutationFailure(vnode, app, error, 'update this App', true);
     } finally {
       vnode.state.busyId = null;
-      if (needsCheck(app)) vnode.state.error = 'Peerd could not confirm the update.';
+      if (needsCheck(app.id)) vnode.state.error = 'Peerd could not confirm the update.';
       if (updated?.fork || strategy === 'fork') LibrarySection.quietRefresh(vnode);
       m.redraw();
       focusLibraryAction(app.id, updated ? 'open' : 'update');
@@ -1358,7 +1335,7 @@ export const LibrarySection = {
         const line = attribution(app, ui.apps, ui.contacts, ui.heard).line;
         return m('button.library-preview', {
           key: app.id, type: 'button', 'aria-label': `Open ${app.name}`,
-          disabled: !!ui.busyId || needsCheck(app),
+          disabled: !!ui.busyId || needsCheck(app.id),
           onclick: () => LibrarySection.openApp(vnode, app),
         }, [
           pictures ? appPicture(app) : null,
@@ -1368,13 +1345,10 @@ export const LibrarySection = {
     ]);
   },
 
-  /**
-   * @param {LibraryNode} vnode
-   * @param {App} app
-   */
+  /** @param {LibraryNode} vnode @param {App} app */
   card(vnode, app) {
     const ui = vnode.state;
-    const unconfirmed = needsCheck(app);
+    const unconfirmed = needsCheck(app.id);
     const busy = !!ui.busyId || unconfirmed;
     const renaming = ui.renamingId === app.id;
 
@@ -1440,11 +1414,7 @@ export const LibrarySection = {
         m('p', 'Peerd could not confirm the last change to this app. Check the app before you change it again.'),
         m('button.library-btn', {
           type: 'button', disabled: !!ui.busyId,
-          onclick: () => {
-            try { localStorage.removeItem(checkKey(app)); } catch { /* Storage is off. */ }
-            unchecked.delete(app.id);
-            ui.error = null;
-          },
+          onclick: () => { setCheck(app.id, false); ui.error = null; },
         }, 'I checked. Allow changes'),
       ]) : null,
       update?.changelog ? m('.library-changelog', update.changelog) : null,
@@ -1474,7 +1444,7 @@ export const LibrarySection = {
   manageDialog(vnode, app) {
     const ui = vnode.state;
     const { dweb, onDetails } = vnode.attrs;
-    const busy = !!ui.busyId || needsCheck(app);
+    const busy = !!ui.busyId || needsCheck(app.id);
     const info = attribution(app, ui.apps, ui.contacts, ui.heard, dweb ? ui.serving : false);
     const summary = manageSummary(info.line, validSize(app.size) ?? validSize(app.dweb?.size));
     const details = onDetails ? detailsId(app) : null;
@@ -1620,7 +1590,7 @@ export const LibrarySection = {
   repositoryPanel(vnode, app) {
     const ui = vnode.state;
     const readBusy = ui.busyId === app.id || ui.repositoryUnconfirmed.has(app.id);
-    const effectBusy = readBusy || needsCheck(app);
+    const effectBusy = readBusy || needsCheck(app.id);
     const repo = ui.repositories[app.id];
     const panelAttrs = {
       role: 'region', 'aria-label': `History and Git for ${app.name}`, tabindex: '-1',
@@ -1792,7 +1762,7 @@ export const LibrarySection = {
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
   updateConflict(vnode, app) {
     const ui = vnode.state;
-    const effectBusy = !!ui.busyId || needsCheck(app);
+    const effectBusy = !!ui.busyId || needsCheck(app.id);
     return m('.library-update-conflict', { role: 'group', 'aria-live': 'assertive', 'aria-label': `Resolve update conflict for ${app.name}` }, [
       m('strong', 'You changed this app locally.'),
       m('p', 'Peerd will not overwrite your changes without asking. Keep a separate copy or replace your files.'),
