@@ -1639,6 +1639,7 @@ describe('home.discover app page', () => {
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       view.close();
+      host.state.heard = [];
       host.state.libraryFails = true;
       const sent = host.calls.length;
       view = mount({ send: host.send, effects });
@@ -3481,6 +3482,7 @@ describe('home.discover share link', () => {
         host.state.heard = [];
         view = mount({ send: host.send, effects });
         await settle();
+        expect(tileAction(view.root, 'same')).toBe(action === 'update' ? 'Updating…' : 'Adding…');
         await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');

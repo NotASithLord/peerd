@@ -698,11 +698,9 @@ export const DiscoverSection = (initialVnode) => {
           for (const a of next) {
             if (typeof a.uri === 'string') countByUri.set(a.uri, positiveSharingCount(a.peopleSharing));
           }
-          const retained = new Map(apps.filter(app => app.dwapp_id
-            && (unconfirmed.has(app.dwapp_id) || ['installing', 'updating'].includes(busy[app.dwapp_id])))
-            .map(app => [app.dwapp_id, {
-              ...app, peopleSharing: typeof app.uri === 'string' ? countByUri.get(app.uri) ?? null : null,
-            }]));
+          const retained = new Map([...running.values(), ...unconfirmed.values()].map(({ app }) => [app.dwapp_id, {
+            ...app, peopleSharing: typeof app.uri === 'string' ? countByUri.get(app.uri) ?? null : null,
+          }]));
           // why here too: the host drops a blocked maker's cards on its own
           // policy read, which can come after this view's block.
           apps = withoutBlocked([...next.map(app => retained.get(app.dwapp_id) ?? app),
