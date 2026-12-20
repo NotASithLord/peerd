@@ -175,15 +175,16 @@ describe('repository controller cutover', () => {
       code: 'repository-import-repository-rollback-unknown', outcomeKnown: false,
     });
 
-    const catalog = repositoryLane({
-      repositories: { clone: async () => { throw new Error('known failure'); } },
-      catalog: { ...repositoryDeps().catalog, remove: async () => { throw undefined; } },
-    });
+    const catalog = repositoryLane();
+    catalog.catalog.setDefaultForSession = async () => { throw new Error('known failure'); };
+    catalog.catalog.remove = async () => { throw undefined; };
     expect(await catalog.control.routes['apps/import-git']({
       url: 'https://example.test/a.git',
     })).toMatchObject({
       code: 'repository-import-catalog-rollback-unknown', outcomeKnown: false,
     });
+    expect(catalog.calls).toEqual([]);
+    expect(catalog.records.size).toBe(2);
   });
 
   test('bounds a repository module hang before any effect', async () => {

@@ -5,15 +5,15 @@ import {
   inferAppFileKind,
   isBinaryAppFile,
   isBinaryAssetPath,
-  isLosslessUtf8Text,
   MAX_APP_FILES,
   MAX_APP_TOTAL_BYTES,
   opfsHelpers,
   buildAppManifest,
   parseAppManifest,
 } from '/peerd-engine/background.js';
-import { base64ByteLength, fromBase64, toBase64 } from '/shared/bundle/bytes.js';
+import { base64ByteLength, bytesEqual, fromBase64, fromUtf8, toBase64, utf8 } from '/shared/bundle/bytes.js';
 import { APP_DATA_PATH_RE } from '/shared/app-dweb-identity.js';
+import { KERNEL_APP_CATALOG_KEY, parseKernelAppCatalogRow } from './kernel-app-catalog.js';
 export { appReleaseDescriptorMatches } from '/shared/app-dweb-identity.js';
 
 export const APP_TAB_GROUP_TITLE = 'Peerd';
@@ -57,30 +57,6 @@ export class AppDefaultMissingError extends Error {
     this.code = 'app_default_missing';
   }
 }
-
-/**
- * @param {unknown} original
- * @param {PromiseSettledResult<unknown>[]} cleanup
- */
-const throwAppRollbackResult = (original, cleanup) => {
-  const cleanupFailures = cleanup
-    .filter((result) => result.status === 'rejected')
-    .map((result) => /** @type {PromiseRejectedResult} */ (result).reason);
-  if (!cleanupFailures.length) throw original;
-  // why: once catalog/OPFS/repository creation began, failed rollback proves
-  // durable residue may remain. Report performed custody and forbid retry.
-  const failure = new AggregateError(
-    [original, ...cleanupFailures],
-    `App creation failed and rollback was incomplete: ${String(/** @type {any} */ (original)?.message ?? original)}`,
-  );
-  Object.assign(failure, {
-    performed: true,
-    outcomeKnown: false,
-    outcomeKind: 'host-lost',
-    retryable: false,
-  });
-  throw failure;
-};
 
 /**
  * A completed rollback proves the attempted mutation left no durable change.
@@ -140,7 +116,7 @@ const requestedAppPath = (/** @type {string} */ path) =>
 const validateRuntimeData = (path, stored, kind) => {
   if (!APP_DATA_PATH_RE.test(path)) return;
   if (kind !== 'text') throw new AppFileContentError(`App runtime data must be text: ${path}`);
-  try { JSON.parse(typeof stored === 'string' ? stored : new TextDecoder().decode(stored)); }
+  try { JSON.parse(typeof stored === 'string' ? stored : fromUtf8(stored)); }
   catch { throw new AppFileContentError(`App runtime data must be valid JSON: ${path}`); }
 };
 
@@ -153,14 +129,13 @@ const normalizeFileContent = (path, value, declaredKind) => {
       throw new AppFileContentError(`binary App asset requires bytes or { base64 }: ${path}`);
     }
     validateRuntimeData(path, value, 'text');
-    return { stored: value, size: new TextEncoder().encode(value).byteLength, kind: 'text' };
+    return { stored: value, size: utf8(value).byteLength, kind: 'text' };
   }
   /** @type {Uint8Array<ArrayBuffer> | null} */
   let stored = null;
-  let transportKind = declaredKind;
+  let binary = declaredKind === 'binary';
   if (value instanceof Uint8Array) {
     stored = new Uint8Array(value);
-    if (transportKind !== 'text' && transportKind !== 'binary') transportKind = 'auto';
   } else {
     const envelope = value && typeof value === 'object'
       ? /** @type {{ base64?: unknown, kind?: unknown }} */ (value)
@@ -169,28 +144,33 @@ const normalizeFileContent = (path, value, declaredKind) => {
     if (typeof base64 !== 'string') {
       throw new AppFileContentError('App file content must be text, bytes, or { base64 }');
     }
-    let decodedUpperBound;
-    try { decodedUpperBound = base64ByteLength(base64); }
-    catch { throw new AppFileContentError('App file is not valid base64'); }
-    if (decodedUpperBound > MAX_APP_TOTAL_BYTES) {
-      throw new AppFileLimitError('encoded App file exceeds the storage limit');
+    try {
+      if (base64ByteLength(base64) > MAX_APP_TOTAL_BYTES) {
+        throw new AppFileLimitError('encoded App file exceeds the storage limit');
+      }
+      stored = fromBase64(base64);
+    } catch (error) {
+      if (error instanceof AppFileLimitError) throw error;
+      throw new AppFileContentError('App file is not valid base64');
     }
-    try { stored = fromBase64(base64); }
-    catch { throw new AppFileContentError('App file is not valid base64'); }
-    if (transportKind !== 'text' && transportKind !== 'binary') {
-      transportKind = envelope?.kind === 'auto' ? 'auto' : 'binary';
-    }
+    if (declaredKind !== 'text' && envelope?.kind !== 'auto') binary = true;
   }
-  const kind = transportKind === 'text'
-    ? 'text'
-    : transportKind === 'binary'
-      ? 'binary'
-      : inferAppFileKind(path, stored);
-  if (kind === 'text' && (isBinaryAssetPath(path) || !isLosslessUtf8Text(stored))) {
+  const kind = binary ? 'binary' : inferAppFileKind(path, stored);
+  if (declaredKind === 'text' && kind !== 'text') {
     throw new AppFileContentError(`App text file is not lossless UTF-8: ${path}`);
   }
   validateRuntimeData(path, stored, kind);
   return { stored, size: stored.byteLength, kind };
+};
+
+/** @param {number} count */
+const checkCount = (count) => {
+  if (count > MAX_APP_FILES) throw new AppFileLimitError(`App has too many files: ${count} > ${MAX_APP_FILES}`);
+};
+
+/** @param {number} bytes */
+const checkBytes = (bytes) => {
+  if (bytes > MAX_APP_TOTAL_BYTES) throw new AppFileLimitError(`App is too large: ${bytes} > ${MAX_APP_TOTAL_BYTES} bytes`);
 };
 
 /**
@@ -201,9 +181,7 @@ const normalizeFileContent = (path, value, declaredKind) => {
 const normalizeFileMap = (fileMap, entry, declaredKinds = {}) => {
   const entries = Object.entries(fileMap);
   if (!entries.length) throw new AppFileContentError('files (or html) required');
-  if (entries.length > MAX_APP_FILES) {
-    throw new AppFileLimitError(`App has too many files: ${entries.length} > ${MAX_APP_FILES}`);
-  }
+  checkCount(entries.length);
   validateAppPath(entry);
   if (!Object.hasOwn(fileMap, entry)) {
     throw new AppFileContentError(`entryFile not in files: ${entry}`);
@@ -221,9 +199,7 @@ const normalizeFileMap = (fileMap, entry, declaredKinds = {}) => {
       throw new AppFileContentError(`entryFile must be text: ${entry}`);
     }
     totalBytes += normalized.size;
-    if (totalBytes > MAX_APP_TOTAL_BYTES) {
-      throw new AppFileLimitError(`App is too large: ${totalBytes} > ${MAX_APP_TOTAL_BYTES} bytes`);
-    }
+    checkBytes(totalBytes);
     fileKinds[path] = normalized.kind;
     files.push({ path, ...normalized });
   }
@@ -243,7 +219,7 @@ const opfsForApp = (appId, beforeMutation = () => {}) =>
  * @param {(appId:string,writerSessionId?:string)=>void|Promise<void>} [deps.onManifestMutation]
  * @param {(ownerSessionId:string,record:any)=>Promise<string>} [deps.resolveOwnerRoot]
  * @param {ReturnType<typeof import('/peerd-engine/repository.js').createRepositoryService>} deps.repositories
- * @param {Pick<typeof import('/peerd-egress/background.js').idb, 'del'>} [deps.idb]
+ * @param {Pick<typeof import('/peerd-egress/background.js').idb, 'del'|'get'|'getAllKeys'|'put'>} [deps.idb]
  * @param {import('./app-art-client.js').AppArtHost} [deps.art]
  *   the art checks, the art store and the relay to the keyless decode context
  *   (background/app-art-client.js makeAppArtHost); without it no app has art
@@ -298,14 +274,10 @@ export const createAppClient = ({
   const assertReplacementFits = (current, replacements) => {
     const next = new Map(current);
     for (const { path, size } of replacements) next.set(path, size);
-    if (next.size > MAX_APP_FILES) {
-      throw new AppFileLimitError(`App has too many files: ${next.size} > ${MAX_APP_FILES}`);
-    }
+    checkCount(next.size);
     let totalBytes = 0;
     for (const size of next.values()) totalBytes += size;
-    if (totalBytes > MAX_APP_TOTAL_BYTES) {
-      throw new AppFileLimitError(`App is too large: ${totalBytes} > ${MAX_APP_TOTAL_BYTES} bytes`);
-    }
+    checkBytes(totalBytes);
   };
 
   /** @param {ReturnType<typeof opfsForApp>} opfs @param {string} path */
@@ -540,10 +512,24 @@ export const createAppClient = ({
     return defaultId;
   };
 
+  /** @param {string} id @param {unknown} original @param {() => unknown[]} removeFiles
+   * @returns {Promise<never>} */
+  const rollbackCreation = async (id, original, removeFiles) => {
+    const failures = [original];
+    try {
+      // why: if the catalog still lists the App after restart, it needs its files.
+      await registry.delete(id);
+      for (const result of await Promise.allSettled(removeFiles())) {
+        if (result.status === 'rejected') failures.push(result.reason);
+      }
+    } catch (error) { failures.push(error); }
+    if (failures.length === 1) throw original;
+    throw appRollbackIncomplete(failures,
+      `App creation failed and rollback was incomplete: ${String(/** @type {any} */ (original)?.message ?? original)}`);
+  };
+
   /**
-   * Create a new app. `files` is a path → content map; we write each
-   * to OPFS. If only `html` is passed, it becomes index.html (back-
-   * compat with the single-file model the agent used to assume).
+   * Use index.html for a single HTML string.
    * @param {{ appId?: string, name?: string, files?: Record<string, unknown>, html?: string,
    *   tags?: string[], entryFile?: string, sessionId?: string,
    *   dweb?: import('/peerd-engine/app-registry.js').AppDwebMeta, allowDweb?: boolean, source?: string,
@@ -556,65 +542,88 @@ export const createAppClient = ({
     if (typeof name !== 'string' || !name.trim()) throw new Error('name required');
     name = name.trim().slice(0, 80);
 
-    const suppliedFiles = files && typeof files === 'object'
-      ? files
-      : (typeof html === 'string' ? { 'index.html': html } : null);
-    if (!suppliedFiles || !Object.keys(suppliedFiles).length) {
-      throw new AppFileContentError('files (or html) required');
-    }
-    /** @type {Record<string, unknown>} */
-    const fileMap = Object.assign(Object.create(null), suppliedFiles);
+    const supplied = files && typeof files === 'object' ? files
+      : typeof html === 'string' ? { 'index.html': html } : {};
+    if (!Object.keys(supplied).length) throw new AppFileContentError('files (or html) required');
+    const fileMap = Object.assign(Object.create(null), supplied);
     if (!Object.hasOwn(fileMap, 'peerd.json')) {
-      fileMap['peerd.json'] = `${JSON.stringify(buildAppManifest({
-        entry: entryFile || 'index.html',
-        dwapp: !!dweb,
-      }), null, 2)}\n`;
+      const manifest = buildAppManifest({ entry: entryFile || 'index.html', dwapp: !!dweb });
+      fileMap['peerd.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
     }
     const { kind, stored: manifest } = normalizeFileContent(
-      'peerd.json',
-      fileMap['peerd.json'],
-      fileKinds?.['peerd.json'],
+      'peerd.json', fileMap['peerd.json'], fileKinds?.['peerd.json'],
     );
-    if (kind !== 'text') {
-      throw new AppFileContentError('peerd.json must be text');
-    }
-    const contract = parseAppManifest(typeof manifest === 'string' ? manifest : new TextDecoder().decode(manifest));
+    if (kind !== 'text') throw new AppFileContentError('peerd.json must be text');
+    const contract = parseAppManifest(typeof manifest === 'string' ? manifest : fromUtf8(manifest));
     const { entry } = contract;
     const normalized = normalizeFileMap(fileMap, entry, fileKinds);
 
     const id = appId ?? `app-${crypto.randomUUID()}`;
     if (typeof id !== 'string' || !/^app-[a-z0-9-]{1,92}$/.test(id)) throw new Error('invalid app id');
+    const imports = source === 'imported' && appId == null ? idb : undefined;
+    const details = {
+      name, tags, source, entryFile: entry, ownerSessionId: sessionId ?? null, syncContentHash,
+      fileKinds: normalized.fileKinds,
+      dweb: dweb ?? (allowDweb && contract.capabilities.includes('dweb')
+        ? { uri: null, publisher: null, hash: null, local: true } : undefined),
+    };
+    const save = async (/** @type {string} */ app) => {
+      const record = await registry.create({ id: app, ...details });
+      await imports?.del('apps', `app-import:${app}`).catch(() => {});
+      if (sessionId) await registry.setDefaultForSession(sessionId, app);
+      return await deriveAppArt(app, fileMap, heardArtOf(dweb)) ?? record;
+    };
+    for (const key of await imports?.getAllKeys('apps') ?? []) {
+      const pending = typeof key === 'string' && /^app-import:(app-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(key)?.[1];
+      if (!pending || !imports) continue;
+      const recovered = await withWriteLock(pending, async () => {
+        const marker = (await imports.get('apps', key))?.value;
+        if (!marker) return;
+        const row = await imports.get('apps', KERNEL_APP_CATALOG_KEY);
+        const catalog = parseKernelAppCatalogRow(row);
+        if (row !== undefined && !catalog) throw new Error('Invalid App catalog');
+        if (catalog && Object.hasOwn(catalog.apps, pending)) return imports.del('apps', key);
+        if (await registry.get(pending)) return;
+        const opfs = guardedOpfsForApp(pending);
+        // why: Only a partial write can be removed. A saved App can have edits.
+        if (marker !== pending) {
+          if (marker !== JSON.stringify([pending, details]) || !(await repositories.statusApp(pending)).oid) return;
+          const saved = await readRollbackFiles(opfs);
+          if (Object.keys(saved).length !== normalized.files.length) return;
+          for (const { path, stored } of normalized.files) {
+            if (!saved[path] || !bytesEqual(saved[path], typeof stored === 'string' ? utf8(stored) : stored)) return;
+          }
+          return save(pending);
+        }
+        try { await opfs.nuke(); }
+        catch { return; } // A locked file can wait for the next import.
+        await imports.del('apps', key);
+      });
+      if (recovered) return recovered;
+    }
     return withWriteLock(id, async () => {
       const opfs = guardedOpfsForApp(id);
       if (await registry.get(id) || (await opfs.list()).length || (await repositories.statusApp?.(id))?.oid) {
         throw new Error('App id exists');
       }
+      const key = `app-import:${id}`;
+      await imports?.put('apps', { key, value: id });
       try {
         for (const { path, stored } of normalized.files) {
           fileMap[path] = stored;
           await opfs.write(path, stored);
         }
-        await repositories.initApp?.(id, {
+        await imports?.put('apps', { key, value: JSON.stringify([id, details]) });
+        const commit = await repositories.initApp?.(id, {
           message: `create ${name}`,
           includeIgnored: source === 'dweb' && typeof dweb?.hash === 'string' && !!dweb.hash,
         });
-        // why: a catalog record must never expose incomplete files after a crash.
-        const record = await registry.create({
-          id, name, tags, source, entryFile: entry,
-          ownerSessionId: sessionId ?? null, syncContentHash, fileKinds: normalized.fileKinds,
-          dweb: dweb ?? (allowDweb && contract.capabilities.includes('dweb')
-            ? { uri: null, publisher: null, hash: null, local: true } : undefined),
-        });
-        if (sessionId) await registry.setDefaultForSession(sessionId, id);
-        return await deriveAppArt(id, fileMap, heardArtOf(dweb)) ?? record;
+        if (!imports || !commit) return await save(id);
       } catch (error) {
-        const cleanup = await Promise.allSettled([
-          opfs.nuke(),
-          repositories.destroyApp?.(id),
-          registry.delete(id),
-        ]);
-        throwAppRollbackResult(error, cleanup);
+        return rollbackCreation(id, error, () => [opfs.nuke(), repositories.destroyApp?.(id), imports?.del('apps', key)]);
       }
+      // why: A failed Library save must keep the import and its Git history for a retry.
+      return save(id);
     });
   };
 
@@ -636,9 +645,7 @@ export const createAppClient = ({
         });
         const opfs = guardedOpfsForApp(id);
         const listed = await opfs.list();
-        if (listed.length > MAX_APP_FILES) {
-          throw new AppFileLimitError(`App has too many files: ${listed.length} > ${MAX_APP_FILES}`);
-        }
+        checkCount(listed.length);
         /** @type {Record<string, 'text' | 'binary'>} */
         const fileKinds = Object.create(null);
         let totalBytes = 0;
@@ -646,9 +653,7 @@ export const createAppClient = ({
           const path = validateAppPath(file.path.replace(/^\/+/, ''));
           const bytes = await opfs.readBytes(path);
           totalBytes += bytes.byteLength;
-          if (totalBytes > MAX_APP_TOTAL_BYTES) {
-            throw new AppFileLimitError(`App is too large: ${totalBytes} > ${MAX_APP_TOTAL_BYTES} bytes`);
-          }
+          checkBytes(totalBytes);
           fileKinds[path] = inferAppFileKind(path, bytes);
         }
         let contract;
@@ -671,11 +676,9 @@ export const createAppClient = ({
         if (sessionId) await registry.setDefaultForSession(sessionId, id);
         return { record: await refreshArt(id) ?? record, repository, contract };
       } catch (error) {
-        const cleanup = await Promise.allSettled([
+        return rollbackCreation(id, error, () => [
           repositories.destroy({ kind: 'app', id }, { worktree: true }),
-          registry.delete(id),
         ]);
-        throwAppRollbackResult(error, cleanup);
       }
     });
   };
@@ -826,6 +829,26 @@ export const createAppClient = ({
     return guardedOpfsForApp(id).readBytes(path);
   };
 
+  /** @param {ReturnType<typeof opfsForApp>} opfs */
+  const readRollbackFiles = async (opfs) => {
+    /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
+    const oldFiles = Object.create(null);
+    const oldList = await opfs.list();
+    if (oldList.length > MAX_APP_FILES) {
+      throw new AppFileLimitError('existing App has too many files to update safely');
+    }
+    let oldTotalBytes = 0;
+    for (const file of oldList) {
+      oldTotalBytes += file.size;
+      if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
+        throw new AppFileLimitError('existing App is too large to update safely');
+      }
+      const path = file.path.replace(/^\/+/, '');
+      oldFiles[path] = await opfs.readBytes(path);
+    }
+    return oldFiles;
+  };
+
   /**
    * Replace an entire App tree while retaining a bounded byte snapshot for rollback.
    * @param {{ appId: string, files: Record<string, unknown>, entryFile: string,
@@ -839,21 +862,7 @@ export const createAppClient = ({
       const opfs = guardedOpfsForApp(id);
       const oldRecord = await registry.get(id);
       if (!oldRecord) throw new Error(`app not found: ${id}`);
-      /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-      const oldFiles = Object.create(null);
-      const oldList = await opfs.list();
-      if (oldList.length > MAX_APP_FILES) {
-        throw new AppFileLimitError('existing App has too many files to update safely');
-      }
-      let oldTotalBytes = 0;
-      for (const file of oldList) {
-        oldTotalBytes += file.size;
-        if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
-          throw new AppFileLimitError('existing App is too large to update safely');
-        }
-        const path = file.path.replace(/^\/+/, '');
-        oldFiles[path] = await opfs.readBytes(path);
-      }
+      const oldFiles = await readRollbackFiles(opfs);
       let treeChanged = false;
       try {
         await opfs.nuke();
@@ -910,21 +919,7 @@ export const createAppClient = ({
     const previousOid = (await repositories.statusApp(id)).oid;
     if (typeof previousOid !== 'string') throw new Error('versioned App has no repository head');
 
-    /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
-    const oldFiles = Object.create(null);
-    const oldList = await opfs.list();
-    if (oldList.length > MAX_APP_FILES) {
-      throw new AppFileLimitError('existing App has too many files to update safely');
-    }
-    let oldTotalBytes = 0;
-    for (const file of oldList) {
-      oldTotalBytes += file.size;
-      if (oldTotalBytes > MAX_APP_TOTAL_BYTES) {
-        throw new AppFileLimitError('existing App is too large to update safely');
-      }
-      const path = file.path.replace(/^\/+/, '');
-      oldFiles[path] = await opfs.readBytes(path);
-    }
+    const oldFiles = await readRollbackFiles(opfs);
     /** @type {Record<string, string | Uint8Array<ArrayBuffer>>} */
     const nextFiles = Object.create(null);
     for (const file of normalized.files) nextFiles[file.path] = file.stored;
@@ -932,12 +927,8 @@ export const createAppClient = ({
       if (APP_DATA_PATH_RE.test(path)) nextFiles[path] = bytes;
     }
     const nextEntries = Object.values(nextFiles);
-    if (nextEntries.length > MAX_APP_FILES) throw new AppFileLimitError('App has too many files including runtime data');
-    let nextTotalBytes = 0;
-    for (const value of nextEntries) {
-      nextTotalBytes += typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
-      if (nextTotalBytes > MAX_APP_TOTAL_BYTES) throw new AppFileLimitError('App is too large including runtime data');
-    }
+    checkCount(nextEntries.length);
+    checkBytes(nextEntries.reduce((sum, value) => sum + (typeof value === 'string' ? utf8(value) : value).length, 0));
 
     try {
       if (!isCurrent()) throw new Error('dweb-custody-changed');
@@ -998,18 +989,14 @@ export const createAppClient = ({
       if (!record) throw new Error(`app not found: ${id}`);
       const opfs = guardedOpfsForApp(id);
       const listed = await opfs.list();
-      if (listed.length > MAX_APP_FILES) {
-        throw new AppFileLimitError(`App has too many files: ${listed.length} > ${MAX_APP_FILES}`);
-      }
+      checkCount(listed.length);
       /** @type {Record<string, Uint8Array<ArrayBuffer>>} */
       const files = Object.create(null);
       let totalBytes = 0;
       for (const file of listed) {
         const path = validateAppPath(file.path.replace(/^\/+/, ''));
         totalBytes += file.size;
-        if (totalBytes > MAX_APP_TOTAL_BYTES) {
-          throw new AppFileLimitError(`App is too large: ${totalBytes} > ${MAX_APP_TOTAL_BYTES} bytes`);
-        }
+        checkBytes(totalBytes);
         files[path] = await opfs.readBytes(path);
       }
       if (!Object.hasOwn(files, record.entryFile)) {

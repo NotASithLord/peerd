@@ -69,12 +69,10 @@ const testRepositories = (overrides = {}) => {
 describe('App storage binary contract', () => {
   it('classifies a Git-imported working tree and keeps unknown binary assets byte-exact', async () => {
     const registry = memoryRegistry();
-    /** @type {{ client: ReturnType<typeof createAppClient> | null }} */
-    const holder = { client: null };
     const repositories = testRepositories({
       clone: async (/** @type {any} */ ref, /** @type {any} */ options) => {
-        const files = holder.client?.opfsForApp(ref.id);
-        if (!files) throw new Error('App client is unavailable');
+        expect(await registry.get(ref.id)).toBe(null);
+        const files = opfsHelpers(['peerd-apps', ref.id]);
         await files.write('peerd.json', JSON.stringify({
           schema: 1, kind: 'app', entry: 'index.html',
           agent: { kind: 'bound-app', profile: 'developer', surface: 'code' },
@@ -94,7 +92,6 @@ describe('App storage binary contract', () => {
       tracker: /** @type {any} */ ({ reloadTab: async () => {} }),
       repositories: /** @type {any} */ (repositories),
     });
-    holder.client = client;
     const result = await client.createFromGit({
       url: 'https://github.com/example/app.git', allowDweb: false,
     });
@@ -243,26 +240,31 @@ describe('App storage binary contract', () => {
     await realRepositories.destroy(ref, { worktree: true });
   });
 
-  it('removes the catalog record and partial OPFS tree when create fails', async () => {
+  it('removes partial files but keeps files for an App still in the catalog', async () => {
     const registry = memoryRegistry();
     const client = createAppClient({
       registry: /** @type {any} */ (registry),
       tracker: /** @type {any} */ ({ reloadTab: async () => {} }),
       repositories: /** @type {any} */ (testRepositories()),
     });
-    let failed = false;
-    try {
-      await client.create({
-        name: 'Rollback',
-        // The first path creates a file where the second needs a directory.
-        files: { 'index.html': '<h1>x</h1>', dir: 'file', 'dir/child.js': 'x' },
-        entryFile: 'index.html',
-      });
-    } catch { failed = true; }
-    expect(failed).toBe(true);
+    const name = 'Rollback';
+    const html = '<h1>x</h1>';
+    await expect(() => client.create({
+      name, files: { 'index.html': html, dir: 'file', 'dir/child.js': 'x' },
+    })).toThrow();
     expect(registry.records.size).toBe(0);
     expect(registry.deleted.length).toBe(1);
     expect(await opfsHelpers(['peerd-apps', registry.deleted[0]]).list()).toEqual([]);
+
+    const unavailable = async () => { throw new Error('catalog unavailable'); };
+    registry.delete = unavailable;
+    registry.setDefaultForSession = unavailable;
+    await expect(() => client.create({ name, html, sessionId: crypto.randomUUID() }))
+      .toThrow((error) => error.outcomeKnown === false && error.retryable === false);
+    const [record] = await registry.list();
+    const files = client.opfsForApp(record.id);
+    try { expect(await files.read('index.html')).toBe(html); }
+    finally { await files.nuke(); }
   });
 
   it('validates entry changes before writes and rolls bytes back on metadata failure', async () => {
