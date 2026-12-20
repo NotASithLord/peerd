@@ -536,7 +536,7 @@ export const LibrarySection = {
   refreshUpdates(vnode) {
     if (!vnode.attrs.dweb) return;
     vnode.attrs.send({ type: 'dweb/base/updates' }).then((/** @type {any} */ r) => {
-      if (r?.ok) {
+      if (r?.ok && !vnode.state.busyId) {
         const updates = r.updates ?? {};
         const id = vnode.state.updateConflictId;
         const current = vnode.state.updates[id];

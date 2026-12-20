@@ -804,6 +804,7 @@ describe('home.library', () => {
     try {
       await flush();
       expect(root.textContent).toContain('Improve sync');
+      window.dispatchEvent(new Event('focus'));
       clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('will not overwrite');
@@ -812,9 +813,8 @@ describe('home.library', () => {
       const start = send.calls.length;
       clickText(root, 'button', 'Keep a copy and update');
       await flush();
-      const calls = send.calls.filter((c) => c.type === 'dweb/base/update-app');
-      expect(calls.at(-1)?.strategy).toBe('fork');
-      expect(calls.at(-1)?.conflictToken).toBe(7);
+      const last = send.calls.filter((c) => c.type === 'dweb/base/update-app').at(-1);
+      expect([last?.strategy, last?.conflictToken]).toEqual(['fork', 7]);
       expect(send.calls.slice(start).some(call => call.type === 'apps/list')).toBe(true);
       expect(root.textContent).toContain('Kept your local work');
     } finally { unmount(); }
