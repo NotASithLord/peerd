@@ -1065,6 +1065,7 @@ export const LibrarySection = {
     if (!up || !liveNode(vnode).attrs.dweb || vnode.state.busyId || vnode.state.unconfirmedApps.has(app.id)) return;
     if (strategy && (vnode.state.updateConflictId !== app.id || !Number.isSafeInteger(up.conflictToken))) return;
     vnode.state.error = vnode.state.notice = vnode.state.warning = null;
+    vnode.state.updateConflictId = null;
     vnode.state.busyId = app.id;
     let updated;
     try {
@@ -1078,7 +1079,6 @@ export const LibrarySection = {
           if (size !== undefined) app.size = size;
           else delete app.size;
         }
-        vnode.state.updateConflictId = null;
         vnode.state.notice = r.fork
           ? `Kept your local work as “${r.fork.name}” and updated this app.`
           : 'Updated this app.';
@@ -1087,12 +1087,8 @@ export const LibrarySection = {
         const notices = [];
         if (warnings.has('audit-write-failed')) {
           notices.push('The update was installed, but its security audit entry could not be written.');
-        } else if (warnings.has('previous-version-cleanup-pending')) {
-          notices.push('The update was installed.');
-        }
-        if (warnings.has('previous-version-cleanup-pending')) {
-          notices.push('Older shared bytes will be cleaned up on the next update or delete.');
-        }
+        } else if (warnings.has('previous-version-cleanup-pending')) notices.push('The update was installed.');
+        if (warnings.has('previous-version-cleanup-pending')) notices.push('Older shared bytes will be cleaned up on the next update or delete.');
         vnode.state.warning = notices.join(' ') || null;
       } else if (r?.error === 'local-changes' && Number.isSafeInteger(r.conflictToken)) {
         up.conflictToken = r.conflictToken;
@@ -1105,7 +1101,8 @@ export const LibrarySection = {
       recordMutationFailure(vnode, app, error, 'update this App', true);
     } finally {
       vnode.state.busyId = null;
-      if (updated?.fork) LibrarySection.quietRefresh(vnode);
+      if (vnode.state.unconfirmedApps.has(app.id)) vnode.state.error = 'Peerd could not confirm the update.';
+      if (updated?.fork || strategy === 'fork') LibrarySection.quietRefresh(vnode);
       m.redraw();
       focusLibraryAction(app.id, updated ? 'open' : 'update');
     }

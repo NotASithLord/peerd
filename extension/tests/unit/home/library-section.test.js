@@ -812,6 +812,8 @@ describe('home.library', () => {
       await flush();
       const start = send.calls.length;
       clickText(root, 'button', 'Keep a copy and update');
+      m.redraw.sync();
+      expect(root.querySelector('.library-update-conflict')).toBe(null);
       await flush();
       const last = send.calls.filter((c) => c.type === 'dweb/base/update-app').at(-1);
       expect([last?.strategy, last?.conflictToken]).toEqual(['fork', 7]);
