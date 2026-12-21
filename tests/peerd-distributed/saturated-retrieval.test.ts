@@ -63,15 +63,14 @@ for(const [reserve,closeEndpoints,seeder,delayMs] of [[0,false,4,0],[2,false,4,0
    expect(rooms[b].mesh.addLink(pair[1],identities[a].did,{caps},{locallySelected:true})).toBe(true);
    await bases[a].node.dht.learn(identities[b].did);await bases[b].node.dht.learn(identities[a].did);
   }
+  // The idle check must not see the clock jump before the heartbeats arrive.
+  rooms.forEach(room=>room.mesh.stop());
   clockOffset=65_000;
-  // Age admission independently of liveness: the clock jump must not pretend
-  // that healthy carriers stopped exchanging heartbeat traffic for a minute.
   await Promise.all(rooms.flatMap(room=>room.mesh.peers().map(async peer=>
     room.mesh.send(peer.did,await room.mesh.sign(0,2,{nonce:'aged-live-link'})))));
   for(let i=0;i<100&&rooms.some(room=>room.mesh.peers().some(peer=>peer.lastSeen<now()-1000));i++)await new Promise(resolve=>setTimeout(resolve,5));
-  expect(rooms.every(room=>room.mesh.peers().every(peer=>peer.lastSeen>=now()-1000))).toBe(true);
-  // Desired recovery contract: success must preserve the existing bridge edges
-  // and signed bytes, without enlarging degree or weakening routing witnesses.
+  expect(rooms.map(room=>room.mesh.peers()).every(peers=>peers.length && peers.every(peer=>peer.lastSeen>=now()-1000))).toBe(true);
+  rooms.forEach(room=>room.mesh.start());
   const fetchTraceStart=traces.length;
   const outcome=await bases[0].fetchApp(app.uri).then(value=>({value,error:null}),error=>({value:null,error:String(error.message)}));
   console.log(JSON.stringify({agedMs:clockOffset,reserve,closeEndpoints,seeder,traces,error:sanitize(outcome.error),finalDegrees:rooms.map(room=>room.mesh.stats().totalDegree)}));
