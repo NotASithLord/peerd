@@ -8282,6 +8282,7 @@ export const STATES = [
     name: 'home-library-upload', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
+      if (absentOnBase('home/library-upload.js', null, rec)) return;
       await chooseFixtureNetwork(ctx, false);
       const folder = await mkdtemp(join(tmpdir(), 'peerd-upload-'));
       const game = join(folder, 'turtle-run');
@@ -8300,10 +8301,6 @@ export const STATES = [
         await evalIn(page, `document.querySelector('.library-more').click()`);
         await waitFor(() => evalIn(page, `!!document.querySelector('.library-menu')`), { budgetMs: 5000 });
         const offered = await evalIn(page, `!![...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a game')`);
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1' && !offered) {
-          rec.check('Merge-base Library predates Add a game', true);
-          return;
-        }
         rec.check('the preview Library offers Add a game', offered === true);
         await evalIn(page, `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a game').click()`);
         await waitFor(() => evalIn(page, `!!document.querySelector('input[aria-label="Game folder"]')`), { budgetMs: 5_000, pollMs: 50 });
