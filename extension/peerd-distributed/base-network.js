@@ -483,11 +483,9 @@ export const createBaseNetwork = async ({
     } finally { renewingProviders = false; }
   };
 
-  // why: only the closest peers receive all renewals. Spread lookups across
-  // peers and releases. Leave one tick for the last replies before five minutes.
+  // Spread lookups across peers and releases. Leave one tick for replies.
   const slots = Math.floor(PROVIDER_RENEW_INTERVAL_MS / MAINTENANCE_MS) - 1;
-  let lastTick = Math.floor(now() / MAINTENANCE_MS);
-  let refreshingClaims = false;
+  let lastTick = Math.floor(now() / MAINTENANCE_MS), refreshingClaims = false;
   const refreshProviderLists = async () => {
     if (closed || refreshingClaims || !node.dht.routingTable.size()) return;
     const tick = Math.floor(now() / MAINTENANCE_MS);
@@ -501,10 +499,12 @@ export const createBaseNetwork = async ({
     try {
       await Promise.all(Array.from({ length: Math.min(3, due.length) }, async () => {
         while (!closed && due.length) {
-          const key = /** @type {string} */ (due.pop());
-          // why: maintenance can join a read. A read must never wait for maintenance.
-          await (providerChecks.get(`${key}:${peerSetEpoch}`) ??
-            withNetworkBudget(signal => node.dht.findProviderContacts(key, { signal })).catch(() => {}));
+          const key = /** @type {string} */ (due.pop()), epoch = peerSetEpoch;
+          // Reads can retry a timeout without waiting for the next scheduled lookup.
+          await (providerChecks.get(`${key}:${epoch}`) ?? withNetworkBudget(async signal => {
+            await node.dht.findProviderContacts(key, { signal });
+            if (signal.aborted && epoch === peerSetEpoch && refreshedThisEpoch.delete(key)) readKeys.add(key);
+          }).catch(() => {}));
         }
       }));
     } finally { refreshingClaims = false; }
