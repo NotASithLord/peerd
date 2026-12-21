@@ -1,12 +1,6 @@
 #!/usr/bin/env bun
-// Packaged Preview-Chrome dweb feature-lease continuity oracle.
-//
-// This is intentionally not the raw-source two-peer harness. It loads the
-// exact staged Preview tree, proves a usable unlocked UI, then physically
-// stops the installed MV3 worker while the offscreen dweb host owns a room and
-// served App bytes. A successful result requires the successor kernel to adopt
-// the same host realm without losing either state, and requires both the dweb
-// setting and vault lock to tear the host down completely.
+// The peer network stays active when the vault locks. Turning it off
+// after lock must close the last offscreen host.
 
 import { createHash } from 'node:crypto';
 import {
@@ -98,18 +92,10 @@ const exactDwebHost = async (ctx) => {
         .endsWith('/offscreen/offscreen.html')) {
     throw new Error(`expected one exact offscreen host: ${JSON.stringify(contexts)}`);
   }
-  const status = {
-    ok: true, hostEpoch: active.lease.hostEpoch,
-    leases: [{
-      schema: active.snapshot.schema,
-      buildId: active.snapshot.buildId,
-      bootId: active.snapshot.bootId,
-      kernelEpoch: active.snapshot.kernelEpoch,
-      scope: 'dweb',
-      ...active.lease,
-    }],
-  };
-  return { contexts, status, lease: status.leases[0] };
+  const { schema, buildId, bootId, kernelEpoch, leases } = active.snapshot;
+  const lease = { schema, buildId, bootId, kernelEpoch, scope: 'dweb', ...active.lease };
+  const status = { ok: true, hostEpoch: lease.hostEpoch, leases: [lease] };
+  return { contexts, status, lease, vault: leases['vault-authority'] };
 };
 
 const closeOffscreenRenderer = async (ctx) => {
@@ -172,7 +158,7 @@ const createDwebLifecycleApp = (page) => evalIn(page, `(async () => {
 
 const waitForAppReady = (page) => waitFor(async () => {
   const ui = await readUi(page);
-  return ui.stage === 'app-ready' && ui.rootVisible && ui.appShell && !ui.gate
+  return ui.stage === 'app-ready' && ui.rootVisible && ui.appShell && ui.unlocked && !ui.gate
     && !ui.failure && !ui.spinnerTerminal ? ui : null;
 }, { budgetMs: FEATURE_LEASE_DWEB_BUDGETS.startupMs, pollMs: 25 });
 
@@ -224,8 +210,8 @@ export const assertFeatureLeaseDwebReport = (report) => {
   assert(report?.bindings?.manifest?.backgroundEntry === PRODUCTION_PREVIEW_CHROME_BACKGROUND_ENTRY,
     'production manifest background entry');
   assertLiveKernelAssembly(report?.observations?.cutover, 'preview-chrome');
-  assert(report?.observations?.ui?.before?.stage === 'app-ready'
-    && report?.observations?.ui?.after?.stage === 'app-ready', 'visible app-ready');
+  const ui = report.observations.ui;
+  assert([ui?.before, ui?.after].every(view => view?.stage === 'app-ready' && view.unlocked === true), 'visible app-ready');
   assert(report?.observations?.vault?.initialized === true
     && report?.observations?.vault?.locked === false, 'unlocked vault');
   const before = report?.observations?.continuity?.before;
@@ -252,15 +238,15 @@ export const assertFeatureLeaseDwebReport = (report) => {
   assert(renderer?.roomRejoined === true && renderer?.servedAppInstalled === true
     && renderer?.discoveryReadable === true,
   'renderer room/seed/discovery recovery');
-  assert(report?.observations?.teardown?.disabledContexts === 1
-    && report?.observations?.teardown?.disabledDwebStatus === 'revoked'
-    && report?.observations?.teardown?.disabledVaultStatus === 'active'
-    && report?.observations?.teardown?.disabledDwebHostEpoch
-      === report?.observations?.continuity?.renderer?.hostEpoch
-    && report?.observations?.teardown?.disabledVaultHostEpoch
-      === report?.observations?.continuity?.renderer?.hostEpoch
-    && report?.observations?.teardown?.lockedContexts === 0
-    && report?.observations?.teardown?.vaultLocked === true, 'disable/lock teardown');
+  const teardown = report?.observations?.teardown;
+  assert(teardown?.disabledContexts === 1
+    && teardown.disabledDwebStatus === 'revoked'
+    && teardown.disabledVaultStatus === 'active'
+    && teardown.disabledDwebHostEpoch === renderer.hostEpoch
+    && teardown.disabledVaultHostEpoch === renderer.hostEpoch
+    && teardown.lockedContexts === 1 && teardown.lockedVaultStatus === 'revoked'
+    && teardown.networkRetained === true && teardown.offContexts === 0
+    && teardown.vaultLocked === true, 'disable/lock teardown');
   assert(report?.observations?.worker?.newTarget === true
     && report?.observations?.worker?.newKernel === true
     && typeof report?.observations?.worker?.versionId === 'string'
@@ -621,24 +607,37 @@ export async function runPackagedFeatureLeaseDwebLifecycle({
     const enabled = await rpc(homePage, {
       type: 'settings/update', patch: { dwebEnabled: true },
     }, { timeoutMs: 30_000 });
-    if (!enabled?.ok || !await waitForDweb(homePage)) {
-      throw new Error(`dweb re-enable failed: ${JSON.stringify(enabled)}`);
-    }
-    await exactDwebHost(ctx);
+    const network = enabled?.ok && await waitForDweb(homePage);
+    if (!network) throw new Error(`dweb re-enable failed: ${JSON.stringify(enabled)}`);
+    const reenabled = await exactDwebHost(ctx);
     const reenabledReadyMs = sinceLaunch();
     const lockStartedMs = sinceLaunch();
     const locked = await rpc(homePage, { type: 'vault/lock' }, { timeoutMs: 30_000 });
     if (!locked?.ok) throw new Error(`vault lock failed: ${JSON.stringify(locked)}`);
-    const lockedCold = await waitFor(async () => {
+    const lockedState = await waitFor(async () => {
+      const { state } = await rpc(homePage, { type: 'state/get' }, { timeoutMs: 5_000 });
+      return state?.vault?.locked === true && state.settings?.dwebEnabled === true;
+    }, { budgetMs: FEATURE_LEASE_DWEB_BUDGETS.teardownMs, pollMs: 50 });
+    if (!lockedState) throw new Error('Lock did not keep the network enabled');
+    // Read the leases before a status request can start the network.
+    const retained = await waitFor(async () => {
+      const host = await exactDwebHost(ctx);
+      return host.vault.status === 'revoked' && host.vault.durable === false ? host : null;
+    }, { budgetMs: FEATURE_LEASE_DWEB_BUDGETS.teardownMs, pollMs: 50 });
+    if (!retained) throw new Error('The vault lease stayed active after lock');
+    const status = await rpc(homePage, { type: 'dweb/base/status' });
+    const networkRetained = retained.contexts[0].contextId === reenabled.contexts[0].contextId
+      && retained.lease.leaseId === reenabled.lease.leaseId && retained.lease.durable === true
+      && retained.status.hostEpoch === reenabled.status.hostEpoch
+      && status?.ok === true && status.running === true && status.did === network.did
+      && status.meshGeneration === network.meshGeneration;
+    const off = await rpc(homePage, { type: 'settings/update', patch: { dwebEnabled: false } });
+    if (!off?.ok) throw new Error('Could not turn off the network while locked');
+    const offContexts = await waitFor(async () => {
       const contexts = await offscreenContexts(ctx.page);
       return contexts.length === 0 ? contexts : null;
     }, { budgetMs: FEATURE_LEASE_DWEB_BUDGETS.teardownMs, pollMs: 50 });
-    if (!lockedCold) throw new Error('vault lock left an offscreen context alive');
-    const lockedState = await waitFor(async () => {
-      const reply = await rpc(homePage, { type: 'state/get' }, { timeoutMs: 5_000 });
-      return reply?.state?.vault?.locked === true ? reply.state.vault : null;
-    }, { budgetMs: FEATURE_LEASE_DWEB_BUDGETS.teardownMs, pollMs: 50 });
-    if (!lockedState) throw new Error('vault lock did not reach authoritative state');
+    if (!offContexts) throw new Error('Network shutdown left an offscreen host after lock');
     const lockColdMs = sinceLaunch();
 
     const afterInputs = {
@@ -715,8 +714,8 @@ export async function runPackagedFeatureLeaseDwebLifecycle({
           disabledDwebHostEpoch: disabledOwned.dwebLease.hostEpoch,
           disabledVaultStatus: disabledOwned.vaultLease.status,
           disabledVaultHostEpoch: disabledOwned.vaultLease.hostEpoch,
-          lockedContexts: lockedCold.length,
-          vaultLocked: lockedState.locked === true,
+          lockedContexts: retained.contexts.length, lockedVaultStatus: retained.vault.status,
+          vaultLocked: lockedState, networkRetained, offContexts: offContexts.length,
         },
         inputsImmutable: immutableInputs(beforeInputs, afterInputs),
       },

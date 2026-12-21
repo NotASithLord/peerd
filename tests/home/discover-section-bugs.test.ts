@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import m from '../../extension/vendor/mithril/mithril.js';
 import { encodeDidKey } from '../../extension/shared/address/did.js';
-import { createEffects, shortKey } from '../../extension/home/discover-model.js';
+import { createEffects } from '../../extension/home/discover-model.js';
 import { DiscoverSection } from '../../extension/home/discover-section.js';
 import type { HeardApp } from '../../extension/home/discover-versions.js';
 
@@ -877,7 +877,7 @@ describe('B07-B11: Discover offline origin, removal sync, missing alert, locked 
         findVnodes(tree, (vn) => vn.tag === 'button' && vn.attrs?.className?.includes('disc-back'))[0].attrs.onclick();
         tree = mounted.render();
         findVnodes(tree, (vn) => vn.tag === 'button' && vn.attrs?.['data-paste-link'] !== undefined)[0].attrs.onclick();
-        tree = mounted.render();
+        mounted.render();
         rendezvous = 'down';
         linkedCount = 0;
         triggerFocus();

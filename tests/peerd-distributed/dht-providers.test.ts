@@ -329,7 +329,6 @@ describe('provider claim 15-minute expiry and signed-ts age bound', () => {
     const holder = await generateIdentity();
     const importer1 = await generateIdentity();
     const importer2 = await generateIdentity();
-    const replayImporter = await generateIdentity();
 
     const holderStore = createProviderStore({ now: () => clock });
     const importer1Store = createProviderStore({ now: () => clock });
