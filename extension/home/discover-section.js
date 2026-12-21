@@ -2261,7 +2261,7 @@ export const DiscoverSection = (initialVnode) => {
         })
           : transferPanel({
             state, name, fresh: fresh.has(f.id), updated: updatedNow.has(f.id), changed: changed === true, action: effect,
-            send: attrs.send, receipt: link ?? request,
+            send: attrs.send, receipt: attrs.enabled ? link ?? request : null,
             target: link ? { address: link.address, kind: 'address' }
               : address && request && request.app.uri === app.uri ? { address, kind: effect, ...(request.appId ? { appId: request.appId } : {}) } : null,
             reconcile: async (cancelled) => {
