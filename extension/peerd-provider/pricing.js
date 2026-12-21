@@ -38,6 +38,7 @@ const PER_MILLION = 1_000_000;
 
 /** Zero rates — local inference, and the fallback for unknown ids. */
 const ZERO_RATES = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+const HAIKU_4_5 = Object.freeze({ input: 1,   output: 5,   cacheRead: 0.1,   cacheWrite: 1.25  });
 
 // Built-in defaults. Keyed by the exact model id the adapters send on the
 // wire (Anthropic short ids; OpenRouter `vendor/model` ids). Frozen so a
@@ -57,10 +58,8 @@ export const DEFAULT_PRICING = Object.freeze({
   'claude-opus-4-8':            Object.freeze({ input: 5,   output: 25,  cacheRead: 0.5,   cacheWrite: 6.25  }),
   'claude-opus-4-6':            Object.freeze({ input: 5,   output: 25,  cacheRead: 0.5,   cacheWrite: 6.25  }),
   'claude-sonnet-4-6':          Object.freeze({ input: 3,   output: 15,  cacheRead: 0.3,   cacheWrite: 3.75  }),
-  'claude-haiku-4-5-20251001':  Object.freeze({ input: 1,   output: 5,   cacheRead: 0.1,   cacheWrite: 1.25  }),
-  // Bare alias for the same model — covers custom Settings entries that
-  // use the undated id.
-  'claude-haiku-4-5':           Object.freeze({ input: 1,   output: 5,   cacheRead: 0.1,   cacheWrite: 1.25  }),
+  'claude-haiku-4-5-20251001':  HAIKU_4_5,
+  'claude-haiku-4-5':           HAIKU_4_5,
 
   // ---- OpenRouter (`vendor/model`) ----
   'openai/gpt-4o-mini': Object.freeze({ input: 0.15, output: 0.6,  cacheRead: 0.075, cacheWrite: 0 }),
