@@ -168,12 +168,10 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
   const settleAdmissions = async () => {
     const deadlineAt = Date.now() + 3_000;
     await new Promise<void>(resolve => setImmediate(resolve));
-    while (true) {
+    while (!teardown) {
       const changed = admissionChanged.promise;
       const stats = [...busyGovernors].map(g => g.stats()).filter(s => s.active || s.queued);
-      // Unaccepted offers legitimately remain until protocol deadlines. Wait
-      // only for accepted-channel crypto to settle; tests advance the real
-      // injected deadlines separately and assert those old offers retire.
+      // Unaccepted offers can wait for their protocol deadlines.
       const idle = stats.length === 0;
       const awaitingDeadline = pending.size > 0 && stats.every(s => !s.inbound && !s.queued)
         && stats.reduce((n, s) => n + s.active, 0) === pending.size;
@@ -186,17 +184,14 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
       const remaining = deadlineAt - Date.now();
       if (remaining <= 0) throw new Error('fixture admission did not settle');
       await deadline(changed, () => `admission did not settle ${JSON.stringify(stats)} pending:${JSON.stringify([...pending.keys()].map(key => ({ key, ...offerTrace.get(key) })))}`, remaining);
-      // Keep the original phase boundary: drain dial/roster continuations before
-      // deciding it is safe to advance the injected clock.
+      // Let the dial and roster tasks finish before advancing the clock.
       await new Promise<void>(resolve => setImmediate(resolve));
     }
   };
   const advance = async (ms: number) => {
     const target = now + ms;
-    // why: jumping straight to target collapses distinct reconnect jitter and
-    // maintenance deadlines into one artificial burst. Preserve timer order
-    // and settle native crypto at each simulated timestamp instead.
-    while (true) {
+    // Keep reconnect and maintenance timers in order until the test ends.
+    while (!teardown) {
       let nextAt = target;
       if (now < target) for (const task of tasks.values()) nextAt = Math.min(nextAt, task.at);
       tick(Math.max(0, nextAt - now));
@@ -214,8 +209,7 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
     close() {
       try { for (const room of rooms) room.leave(); for (const node of nodes) node.close(); }
       finally {
-        // Capture production ownership before fallback cleanup. The safety net
-        // must not make a leaked carrier look like successful room teardown.
+        // Record leaks before cleanup closes the remaining channels.
         teardown = { carriers: liveCarriers, pending: pending.size, timers: tasks.size, sockets: sockets.size,
           admission: governors.map(governor => governor.stats()) };
         for (const channel of carriers) channel.close();
@@ -311,8 +305,9 @@ test('old-server reconnect disables sampling but preserves established public re
 
 for (const count of [100, 1000]) test(`${count} clients use production bootstrap, bounded resources and recover from churn/outage`, async () => {
   const f = fixture(); const started = performance.now();
-  // A timeout can leave the spies active when the next test starts.
-  onTestFinished(() => { if (!f.teardown()) f.close(); });
+  // Bun can end the test while a delivery or a timer is still pending.
+  let stopDelivery: (() => void) | undefined;
+  onTestFinished(() => { stopDelivery?.(); if (!f.teardown()) f.close(); });
   const bounds = () => {
     for (const room of f.rooms) expect(room.peers().length).toBeLessThanOrEqual(16);
     expect(f.observedPeaks.active).toBeLessThanOrEqual(8); expect(f.observedPeaks.queued).toBeLessThanOrEqual(64);
@@ -323,29 +318,34 @@ for (const count of [100, 1000]) test(`${count} clients use production bootstrap
   };
   const deliver = async (topic: string) => {
     const received = new Set<string>(); const all = Promise.withResolvers<void>();
+    stopDelivery = all.resolve;
     const off = f.nodes.slice(1).map(node => node.gossip.subscribe(topic, () => { received.add(node.did); if (received.size === count - 1) all.resolve(); }));
     off.push(f.nodes[0]!.gossip.subscribe(topic, () => {}));
     try { await f.nodes[0]!.gossip.publish(topic, { count }); await deadline(all.promise, 'scaled multi-hop delivery', 20_000); }
     finally { for (const unsubscribe of off) unsubscribe(); }
+    if (f.teardown()) return;
     expect(received.size).toBe(count - 1);
   };
   try {
-    for (let index = 0; index < count; index++) {
-      await f.add();
-      if (f.teardown()) return;
-    }
+    for (let index = 0; index < count && !f.teardown(); index++) await f.add();
+    if (f.teardown()) return;
     expect(f.membership()).toBe(count);
     for (let round = 0; round < 6 && f.rooms.some(room => room.peers().length === 0); round++) await f.advance(20_000);
+    if (f.teardown()) return;
     for (const room of f.rooms) expect(room.peers().length).toBeGreaterThan(0);
     bounds(); await deliver('scale-initial');
+    if (f.teardown()) return;
     const isolated = f.rooms[count - 1]!;
     for (const peer of isolated.peers()) isolated.mesh.removeLink(peer.did);
     await f.advance(0); await f.advance(20_000);
     for (let round = 0; round < 5 && !isolated.peers().length; round++) await f.advance(20_000);
+    if (f.teardown()) return;
     expect(isolated.peers().length).toBeGreaterThan(0); bounds();
     f.outage(); expect(f.rooms.some(room => room.peers().length > 0)).toBe(true);
     f.restore(); await f.advance(30_000);
+    if (f.teardown()) return;
     expect(f.membership()).toBe(count); bounds(); await deliver('scale-recovered');
+    if (f.teardown()) return;
     console.log(`sparse production path: ${count} clients, ${Math.round(performance.now() - started)}ms, observed peaks ${JSON.stringify(f.observedPeaks)}`);
   } finally { if (!f.teardown()) f.close(); }
   assertTeardown(f);
