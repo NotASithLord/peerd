@@ -116,10 +116,14 @@
   },
   "overrides": {
     "adm-zip": "0.6.1",
+    "cross-spawn": "7.1.1",
+    "css-what": "8.1.0",
     "fast-uri": "3.1.9",
     "image-size": "2.0.4",
     "js-yaml": "4.3.2",
-    "node-forge": "1.4.3",
-    "shell-quote": "1.11.0"
+    "node-forge": "1.4.4",
+    "semver": "7.8.6",
+    "shell-quote": "1.11.0",
+    "ws": "8.23.0"
   }
 }
