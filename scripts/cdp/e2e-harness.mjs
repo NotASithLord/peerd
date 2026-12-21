@@ -562,6 +562,7 @@ export async function waitFor(fn, { budgetMs = READY_BUDGET_MS, pollMs = POLL_MS
 // ---- CDP HTTP endpoints -----------------------------------------------------
 const cdpList = (port) => fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
 
+let standaloneDetails = '';
 export function chromeDiagnostics(binary, version, stderr) {
   // why: Chrome can stop before it serves /json/version.
   if (!version && binary) {
@@ -570,6 +571,29 @@ export function chromeDiagnostics(binary, version, stderr) {
     } catch { /* Keep the original failure. */ }
   }
   console.error(`Chrome version: ${version || 'unavailable'}\nChrome stderr tail:\n${stderr || '(empty)'}`);
+  if (standaloneDetails) console.error(standaloneDetails);
+}
+
+function chromeMainThread(profile, chrome) {
+  if (process.platform !== 'darwin') return '';
+  try {
+    const options = { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', stdio: 'pipe' };
+    // why: The standalone launchers pass only the profile. Match one direct child.
+    const pid = chrome ? String(chrome.pid) : execFileSync('/usr/bin/pgrep', [
+      '-P', String(process.pid), '-f', ` --user-data-dir=${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`,
+    ], options).trim();
+    if (!/^[1-9]\d*$/.test(pid) || chrome?.exitCode != null || chrome?.signalCode != null) return 'Chrome sample failed - no unique live child';
+    const file = join(profile, 'startup.sample');
+    execFileSync('/usr/bin/sample', [pid, '2', '10', '-file', file], options);
+    const lines = readFileSync(file, 'utf8').split('\n');
+    const start = lines.findIndex(line => /^\s*\d+ Thread_.*(?:com\.apple\.main-thread|CrBrowserMain|Main Thread)/.test(line));
+    if (start < 0) return 'Chrome sample failed - main thread missing';
+    let end = start + 1;
+    while (end < start + 60 && /^\s+(?:\+|\d+ (?!Thread_))/.test(lines[end])) end++;
+    return end > start + 1 ? lines.slice(start, end).join('\n') : 'Chrome sample failed - no stack';
+  } catch (error) {
+    return `Chrome sample failed - ${error.code || error.signal || error.status || 'unavailable'}`;
+  }
 }
 
 export async function cdpJson(port, path, method = 'GET', timeoutMs = 30_000) {
@@ -583,9 +607,9 @@ export async function cdpJson(port, path, method = 'GET', timeoutMs = 30_000) {
   }
 }
 
-export async function waitForCdpPort(profile) {
+export async function waitForCdpPort(profile, chrome) {
   const deadline = Date.now() + 90_000;
-  let port, remaining;
+  let port, remaining, timeout;
   while (Date.now() < deadline) {
     try {
       port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').match(/^(\d{1,5})\r?\n/)?.[1]);
@@ -595,10 +619,24 @@ export async function waitForCdpPort(profile) {
         if (!version?.webSocketDebuggerUrl) throw new Error('Missing webSocketDebuggerUrl in /json/version');
         if (Date.now() < deadline) return { port, version };
       }
-    } catch (error) { if (error.code !== 'ENOENT' && error.cause?.code !== 'ECONNREFUSED') throw error; }
+    } catch (error) {
+      if (error.cause?.name === 'TimeoutError') { timeout = error; break; }
+      if (error.code !== 'ENOENT' && error.cause?.code !== 'ECONNREFUSED') throw error;
+    }
     if ((remaining = deadline - Date.now()) > 0) await sleep(Math.min(POLL_MS, remaining));
   }
-  throw new Error(`CDP startup timed out: ${port > 0 && port <= 65535 ? '/json/version' : 'DevToolsActivePort'}`);
+  const hasPort = port > 0 && port <= 65535;
+  const error = timeout ?? new Error(`CDP startup timed out: ${hasPort ? '/json/version' : 'DevToolsActivePort'}`);
+  let late = 'no answer';
+  if (hasPort) try {
+    const options = { keepalive: false, redirect: 'manual', signal: AbortSignal.timeout(5000) };
+    await fetch(`http://127.0.0.1:${port}/json/version`, options).then(reply => reply.text());
+    late = 'answered';
+  } catch { /* Keep the startup error. */ }
+  const details = [`Late version request: ${late}`, chromeMainThread(profile, chrome)].filter(Boolean).join('\n');
+  if (!chrome) standaloneDetails = details;
+  else error.message += `\n${details}`;
+  throw error;
 }
 
 export const PEERD_BACKGROUND_ENTRIES = Object.freeze([
@@ -770,7 +808,7 @@ export async function launchPeerd({
 
   let port, version;
   try {
-    ({ port, version } = await waitForCdpPort(profile));
+    ({ port, version } = await waitForCdpPort(profile, chrome));
   } catch (error) {
     cleanup();
     const diagnostics = chromeErr.trim();
