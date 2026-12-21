@@ -17,14 +17,14 @@ const source = await mkdtemp(join(tmpdir(), 'peerd-pod-firefox-'));
 let firefoxProcess;
 let profile;
 let rdpClient;
-let finish;
-const result = new Promise((resolve) => { finish = resolve; });
+const { promise: result, resolve: finish } = Promise.withResolvers();
+const listening = Promise.withResolvers();
 const server = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/pod-phase') {
-      await request.text();
+      if (await request.text() === 'listening') listening.resolve();
       return new Response('ok', { headers: { 'access-control-allow-origin': '*' } });
     }
     if (url.pathname !== '/pod-report') return new Response('not found', { status: 404 });
@@ -93,7 +93,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       .catch((error) => ({ ok: false, error: error?.message ?? String(error) }));
   }
   return false;
-});\n`);
+});
+void fetch('${origin}/pod-phase', { method: 'POST', body: 'listening' });\n`);
 
   manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace(
     /connect-src ([^;]+)/, (_match, sources) => `connect-src ${sources} ${origin}`);
@@ -118,9 +119,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   // page under test is the extension's real Pod URL, not a web facsimile.
   setTimeout(async () => {
     try {
-      // Firefox can publish its debugger port before the RDP listener accepts
-      // connections on a cold start. Retry the bounded local handshake instead
-      // of turning that ordinary startup race into a 60-second false timeout.
+      // Firefox can publish the port before the RDP listener accepts connections.
       const client = await connectRdp(running.debuggerPort);
       rdpClient = client;
       // Firefox sends forwardingCancelled when navigation replaces the old
@@ -146,6 +145,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       if (!tab) throw new Error('Firefox created no disposable tab');
       const target = await client.request({ to: tab.actor, type: 'getTarget' });
       const targetActor = target.frame?.actor ?? target.target?.actor ?? target.actor;
+      await listening.promise;
       await client.request({ to: targetActor, type: 'navigateTo', url: podUrl });
     } catch (error) {
       console.log(`FIREFOX POD RDP ${error?.message ?? String(error)}`);
