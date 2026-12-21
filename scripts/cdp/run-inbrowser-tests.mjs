@@ -17,12 +17,13 @@
 //         which is what packaging/gen-inbrowser-test-badge.ts badges.
 // Exit:   0 if all in-browser tests pass, 1 otherwise.
 
+import { attach, cdpJson, chromeDiagnostics, sleep, waitForCdpPort } from './e2e-harness.mjs';
 import { sandboxLaunchArgs } from './sandbox-launch.mjs';
 import { resolve, join, dirname, extname, delimiter, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // why fileURLToPath: this repo lives under a path with SPACES (iCloud
@@ -47,8 +48,6 @@ const CHROME = process.env.CHROME_PATH || process.env.CHROME
 const RESULT_BUDGET_MS = 180_000;
 const POLL_INTERVAL_MS = 500;
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 // --- static file server rooted at extension/ ------------------------------
 // Absolute module specifiers like /peerd-egress/index.js resolve here.
 // Ephemeral port (listen(0)) — never collides with another dev process.
@@ -69,54 +68,19 @@ const server = createServer((req, res) => {
 
 // --- chrome + CDP ---------------------------------------------------------
 let chrome, profile;
-const cleanup = () => {
+let chromeVersion, chromeStderr = '';
+const cleanup = (code) => {
+  if (code && chrome) chromeDiagnostics(CHROME, chromeVersion, chromeStderr);
   try { chrome?.kill('SIGKILL'); } catch { /* */ }
   try { server.close(); } catch { /* */ }
   try { if (profile) rmSync(profile, { recursive: true, force: true }); } catch { /* */ }
 };
 process.on('exit', cleanup);
-process.on('SIGINT', () => { cleanup(); process.exit(130); });
-
-// --remote-debugging-port=0 lets Chrome pick an ephemeral port; it writes
-// the chosen one to <profile>/DevToolsActivePort. Poll for that file.
-const waitForCdpPort = async () => {
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 120; i++) {
-    try {
-      const port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10);
-      if (port > 0) {
-        const r = await fetch(`http://127.0.0.1:${port}/json/version`);
-        if (r.ok) return port;
-      }
-    } catch { /* not up yet */ }
-    await sleep(250);
-  }
-  throw new Error('CDP endpoint never came up');
-};
-
-const attach = async (wsUrl) => {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-  let id = 0; const pending = new Map(); const events = [];
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
-    if (m.method === 'Runtime.exceptionThrown') events.push('EXC ' + (m.params?.exceptionDetails?.exception?.description || m.params?.exceptionDetails?.text));
-    if (m.method === 'Runtime.consoleAPICalled' && m.params?.type === 'error') events.push('ERR ' + (m.params.args || []).map((a) => a.value || a.description || a.type).join(' '));
-  };
-  const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
-  return { send, close: () => ws.close(), events };
-};
+process.on('SIGINT', () => process.exit(130));
 
 const main = async () => {
-  if (typeof WebSocket !== 'function') {
-    console.error('this harness needs a global WebSocket — run with Node >= 22 (or Bun).');
-    process.exit(1);
-  }
-  if (!CHROME) {
-    console.error('no Chrome/Chromium binary found — set CHROME_PATH (or CHROME) to one.');
-    process.exit(1);
-  }
+  if (typeof WebSocket !== 'function') throw new Error('Run with Bun or Node >= 22 for WebSocket support.');
+  if (!CHROME) throw new Error('Set CHROME_PATH or CHROME to a Chrome or Chromium binary.');
 
   await new Promise((res) => server.listen(0, '127.0.0.1', res));
   const httpPort = server.address().port;
@@ -124,12 +88,15 @@ const main = async () => {
   profile = mkdtempSync(join(tmpdir(), 'peerd-prof-'));
   chrome = spawn(CHROME, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     // Native qualification requires the sandbox; ordinary container CI keeps
     // its explicit unsandboxed launch mode. See sandbox-launch.mjs.
     '--disable-gpu', ...sandboxLaunchArgs(),
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank',
-  ], { stdio: 'ignore' });
-  const cdpPort = await waitForCdpPort();
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  chrome.stderr.on('data', (data) => { chromeStderr = (chromeStderr + String(data)).slice(-16_384); });
+  const { port: cdpPort, version } = await waitForCdpPort(profile);
+  chromeVersion = version.Browser;
 
   // why ?ci=1: the runner only writes the __TEST_RESULT__ marker we poll
   // for in CI mode (extension/tests/runner.js) — without it this harness
@@ -146,27 +113,15 @@ const main = async () => {
   // Create a blank target first and enable Runtime BEFORE navigating, so
   // load-time exceptions (broken imports, top-level throws) are captured
   // instead of silently producing a blank "no result marker" failure.
-  const created = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
-  const { send, close, events } = await attach(created.webSocketDebuggerUrl);
+  const created = await cdpJson(cdpPort, 'new?about:blank', 'PUT');
+  const { send, close, events } = await attach(created.webSocketDebuggerUrl, undefined, { commandTimeoutMs: 60_000 });
   await send('Runtime.enable');
   await send('Page.enable');
 
-  // --- WebAuthn virtual authenticators --------------------------------
-  // Two deliberately different personalities so the suite can exercise
-  // both enrollment flavors AND the PRF-honesty failure path:
-  //   - 'internal' + hasPrf  → a platform authenticator (Touch ID-like);
-  //     attachment 'platform' ceremonies land here.
-  //   - 'usb' WITHOUT hasPrf → an old security key; attachment
-  //     'cross-platform' ceremonies land here and must FAIL enrollment
-  //     (prf.enabled comes back false).
-  // The injected flag tells the suite the authenticators exist — the
-  // WebAuthn ceremony tests register only under this harness (a manually
-  // opened runner.html has no virtual authenticators to ceremony
-  // against). Failure is non-fatal: an older Chrome without the WebAuthn
-  // domain just runs the suite without the flag.
+  // The platform authenticator supports PRF. The USB key must fail PRF enrollment.
+  // The runner registers ceremony tests only after both authenticators are ready.
   try {
-    const en = await send('WebAuthn.enable');
-    if (en.error) throw new Error(en.error.message);
+    await send('WebAuthn.enable');
     const common = {
       protocol: 'ctap2', ctap2Version: 'ctap2_1',
       hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
@@ -176,29 +131,30 @@ const main = async () => {
       { ...common, transport: 'internal', hasPrf: true },
       { ...common, transport: 'usb', hasPrf: false },
     ]) {
-      const r = await send('WebAuthn.addVirtualAuthenticator', { options: opts });
-      if (r.error) throw new Error(r.error.message);
+      await send('WebAuthn.addVirtualAuthenticator', { options: opts });
     }
     await send('Page.addScriptToEvaluateOnNewDocument', {
       source: 'window.__PEERD_VIRTUAL_AUTHENTICATOR__ = true;',
     });
   } catch (e) {
-    console.error('WebAuthn virtual authenticators unavailable — ceremony tests will not register:', e?.message ?? e);
+    if (e.code !== -32601 || !e.method?.startsWith('WebAuthn.')) throw e;
+    console.error('WebAuthn command missing - skipping ceremony tests', e.message);
   }
 
-  await send('Page.navigate', { url });
+  const navigation = await send('Page.navigate', { url });
+  if (navigation.errorText) throw new Error('Runner navigation failed: ' + navigation.errorText);
 
   let result = null;
   const deadline = Date.now() + RESULT_BUDGET_MS;
   while (Date.now() < deadline) {
     const r = await send('Runtime.evaluate', { expression: "document.getElementById('ci-marker')?.textContent || ''", returnByValue: true });
-    const txt = r.result?.result?.value || '';
+    const txt = r.result?.value || '';
     if (txt.startsWith('__TEST_RESULT__')) { result = JSON.parse(txt.slice('__TEST_RESULT__'.length).trim()); break; }
     await sleep(POLL_INTERVAL_MS);
   }
   if (!result) {
     const body = await send('Runtime.evaluate', { expression: "document.getElementById('summary')?.textContent || document.body?.innerText?.slice(0,400) || '(none)'", returnByValue: true });
-    console.error('IN-BROWSER: no result marker.  summary:', body.result?.result?.value);
+    console.error('IN-BROWSER: no result marker.  summary:', body.result?.value);
     if (events.length) console.error('  page errors:\n   ' + events.slice(0, 12).join('\n   '));
     else console.error('  (no console errors/exceptions captured)');
     close(); process.exit(1);
@@ -215,7 +171,7 @@ const main = async () => {
       }).join('\\n')`,
       returnByValue: true,
     });
-    const lines = (fails.result?.result?.value || '').split('\n').filter(Boolean);
+    const lines = (fails.result?.value || '').split('\n').filter(Boolean);
     if (lines.length) console.error('FAILING:\n  ' + lines.join('\n  '));
     if (events.length) console.error('  page errors:\n   ' + events.slice(0, 12).join('\n   '));
   }
