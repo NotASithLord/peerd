@@ -1,4 +1,4 @@
-import { expect, test, spyOn } from 'bun:test';
+import { expect, test, spyOn, onTestFinished } from 'bun:test';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { signalingStep, initialSignalingState } from '../../extension/peerd-distributed/transport/signaling.js';
 import { SPARSE_PUBLIC_PROFILE, PUBLIC_ROOM } from '../../extension/peerd-distributed/transport/rendezvous-profile.js';
@@ -101,9 +101,7 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
     admissionChanged = Promise.withResolvers<void>();
     previous.resolve();
   };
-  // Native crypto is the only external asynchronous work in this memory-wire
-  // fixture. Observe completion, without replacing results, before advancing
-  // protocol timers: an admission may itself be awaiting a paced control frame.
+  // Wait for native operations before advancing the protocol timers.
   let pendingCrypto=0;
   const cryptoSpies=(['sign','verify','digest','importKey','exportKey','generateKey'] as const).map(name=>{
     const original=(crypto.subtle[name] as (...args:any[])=>Promise<any>).bind(crypto.subtle);
@@ -180,10 +178,7 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
         if (actual.length !== stats.length) throw new Error('fixture admission tracking drift');
         break;
       }
-      // A quiescent admission can now wait on protocol timers (paced path
-      // RPC or its deadline). Leave those owners live; advance() alone moves
-      // time to its requested boundary. Draining all future admissions here
-      // would recursively run maintenance forever and jump past that boundary.
+      // Only advance() moves time. Future tasks can repeat forever.
       if(!pendingCrypto && tasks.size){
         const actual=governors.map(g=>g.stats()).filter(s=>s.active||s.queued);
         if(actual.length!==stats.length)throw new Error('fixture admission tracking drift');
@@ -314,9 +309,10 @@ test('old-server reconnect disables sampling but preserves established public re
   expect(f.tasks.size).toBe(0);
 });
 
-
 for (const count of [100, 1000]) test(`${count} clients use production bootstrap, bounded resources and recover from churn/outage`, async () => {
   const f = fixture(); const started = performance.now();
+  // A timeout can leave the spies active when the next test starts.
+  onTestFinished(() => { if (!f.teardown()) f.close(); });
   const bounds = () => {
     for (const room of f.rooms) expect(room.peers().length).toBeLessThanOrEqual(16);
     expect(f.observedPeaks.active).toBeLessThanOrEqual(8); expect(f.observedPeaks.queued).toBeLessThanOrEqual(64);
@@ -334,7 +330,10 @@ for (const count of [100, 1000]) test(`${count} clients use production bootstrap
     expect(received.size).toBe(count - 1);
   };
   try {
-    for (let index = 0; index < count; index++) await f.add();
+    for (let index = 0; index < count; index++) {
+      await f.add();
+      if (f.teardown()) return;
+    }
     expect(f.membership()).toBe(count);
     for (let round = 0; round < 6 && f.rooms.some(room => room.peers().length === 0); round++) await f.advance(20_000);
     for (const room of f.rooms) expect(room.peers().length).toBeGreaterThan(0);
@@ -348,7 +347,7 @@ for (const count of [100, 1000]) test(`${count} clients use production bootstrap
     f.restore(); await f.advance(30_000);
     expect(f.membership()).toBe(count); bounds(); await deliver('scale-recovered');
     console.log(`sparse production path: ${count} clients, ${Math.round(performance.now() - started)}ms, observed peaks ${JSON.stringify(f.observedPeaks)}`);
-  } finally { f.close(); }
+  } finally { if (!f.teardown()) f.close(); }
   assertTeardown(f);
   expect(f.tasks.size).toBe(0); expect(f.pending.size).toBe(0); expect(f.sockets.size).toBe(0); expect(f.liveCarriers()).toBe(0);
   for (const governor of f.governors) expect(governor.stats()).toEqual({ active: 0, inbound: 0, queued: 0 });
