@@ -15,13 +15,14 @@
 // Env:    CHROME_PATH or CHROME — explicit Chrome/Chromium binary.
 // Exit:   0 if both peers link AND each hears the other's gossip; 1 otherwise.
 
+import { attach, cdpJson, chromeDiagnostics, sleep, waitForCdpPort } from './e2e-harness.mjs';
 import { sandboxLaunchArgs } from './sandbox-launch.mjs';
 import { installPeerTransportDiagnostics } from './peer-transport-diagnostics.mjs';
 import { resolve, join, dirname, extname, delimiter, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +42,6 @@ const CHROME = process.env.CHROME_PATH || process.env.CHROME
 // A later passing attempt does not establish that the failure has been fixed.
 const RESULT_BUDGET_MS = 30_000;
 const POLL_INTERVAL_MS = 500;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- static file server rooted at extension/ (same as the in-browser harness) -
 const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.txt': 'text/plain' };
@@ -59,43 +59,22 @@ const server = createServer((req, res) => {
 });
 
 let chrome, profile, signaling;
-let chromeStderr = '';
-const chromeDiagnostics = () => {
-  if (chromeStderr) console.error('[twopeer] Chrome stderr tail:\n' + chromeStderr);
-};
-const cleanup = () => {
+let chromeVersion, chromeStderr = '';
+const cleanup = (code) => {
+  if (code && chrome) chromeDiagnostics(CHROME, chromeVersion, chromeStderr);
   try { chrome?.kill('SIGKILL'); } catch { /* */ }
   try { signaling?.kill('SIGKILL'); } catch { /* */ }
   try { server.close(); } catch { /* */ }
   try { if (profile) rmSync(profile, { recursive: true, force: true }); } catch { /* */ }
 };
 process.on('exit', cleanup);
-process.on('SIGINT', () => { cleanup(); process.exit(130); });
+process.on('SIGINT', () => process.exit(130));
 
-const waitForCdpPort = async () => {
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 120; i++) {
-    try {
-      const port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10);
-      if (port > 0) {
-        const r = await fetch(`http://127.0.0.1:${port}/json/version`);
-        if (r.ok) return port;
-      }
-    } catch { /* not up yet */ }
-    await sleep(250);
-  }
-  throw new Error('CDP endpoint never came up');
-};
-
-const attach = async (wsUrl) => {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-  let id = 0; const pending = new Map(); const events = [];
+const attachPeer = async (wsUrl) => {
+  const events = [];
   const requests = new Map();
   const record = (event) => { events.push({ at: Date.now(), event }); if (events.length > 64) events.shift(); };
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
+  const { send } = await attach(wsUrl, (_method, _params, m) => {
     if (m.method === 'Runtime.exceptionThrown') record('EXC ' + (m.params?.exceptionDetails?.exception?.description || m.params?.exceptionDetails?.text));
     if (m.method === 'Runtime.consoleAPICalled') record('CONSOLE ' + m.params?.type + ' ' + (m.params.args || []).map((a) => a.value || a.description || a.type).join(' ').slice(0, 2000));
     if (m.method === 'Network.requestWillBeSent') {
@@ -115,25 +94,24 @@ const attach = async (wsUrl) => {
     if (m.method === 'Network.webSocketHandshakeResponseReceived') record('WEBSOCKET HANDSHAKE ' + m.params.response.status);
     if (m.method === 'Network.webSocketFrameError') record('WEBSOCKET ERROR ' + m.params.errorMessage);
     if (m.method === 'Network.webSocketClosed') record('WEBSOCKET CLOSED ' + m.params.requestId);
-  };
-  const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+  }, { commandTimeoutMs: 60_000 });
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    return r.result?.result?.value;
+    return r.result?.value;
   };
   const diagnostics = async () => ({
     page: await evaluate(`({ url: location.href, readyState: document.readyState,
       boot: window.__DWEB_BOOT__ ?? null, transport: window.__DWEB_TRANSPORT__ ?? [], title: document.title })`),
     requests: [...requests.values()], events,
   });
-  return { send, evaluate, close: () => ws.close(), events, diagnostics };
+  return { send, evaluate, diagnostics };
 };
 
 // Open a fresh tab pointed at `url`, with Runtime/Page enabled before nav so
 // load-time import errors surface instead of a silent blank.
 const openPeer = async (cdpPort, url) => {
-  const created = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
-  const peer = await attach(created.webSocketDebuggerUrl);
+  const created = await cdpJson(cdpPort, 'new?about:blank', 'PUT');
+  const peer = await attachPeer(created.webSocketDebuggerUrl);
   await peer.send('Runtime.enable');
   await peer.send('Page.enable');
   await peer.send('Network.enable');
@@ -143,15 +121,13 @@ const openPeer = async (cdpPort, url) => {
       + `(${installPeerTransportDiagnostics.toString()})();`,
   });
   const navigation = await peer.send('Page.navigate', { url });
-  if (navigation.error || navigation.result?.errorText) {
-    throw new Error('peer navigation failed: ' + JSON.stringify(navigation.error ?? navigation.result));
-  }
+  if (navigation.errorText) throw new Error('peer navigation failed: ' + navigation.errorText);
   return peer;
 };
 
 const main = async () => {
-  if (typeof WebSocket !== 'function') { console.error('needs a global WebSocket — run with Bun or Node >= 22.'); process.exit(1); }
-  if (!CHROME) { console.error('no Chrome/Chromium binary found — set CHROME_PATH (or CHROME).'); process.exit(1); }
+  if (typeof WebSocket !== 'function') throw new Error('Run with Bun or Node >= 22 for WebSocket support.');
+  if (!CHROME) throw new Error('Set CHROME_PATH or CHROME to a Chrome or Chromium binary.');
 
   // 1. local signaling node on an ephemeral port. PORT=0 → it binds an OS-chosen
   // port and prints the real one; read it back (no probe-then-bind TOCTOU race).
@@ -184,12 +160,14 @@ const main = async () => {
   profile = mkdtempSync(join(tmpdir(), 'peerd-dweb-'));
   chrome = spawn(CHROME, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     '--disable-gpu', ...sandboxLaunchArgs(),
     '--disable-features=WebRtcHideLocalIpsWithMdns',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   chrome.stderr.on('data', (data) => { chromeStderr = (chromeStderr + String(data)).slice(-16_384); });
-  const cdpPort = await waitForCdpPort();
+  const { port: cdpPort, version } = await waitForCdpPort(profile);
+  chromeVersion = version.Browser;
 
   // 4. two peers in the same room. A2A=1 adds the live ask/reply round-trip on
   // top of the gossip check (the page wires the production a2a correlation to the
@@ -220,7 +198,6 @@ const main = async () => {
     if (done(a) && done(b)) {
       const a2aNote = (a2a || conv) ? ` · ${conv ? 'standing conversation' : 'a2a ask/reply'} ✓ (alice⇐"${a.askReply}", bob⇐"${b.askReply}")` : '';
       console.log(`[twopeer] ✅ PASS — alice⇄bob meshed (alice linked ${a.linked}/heard ${a.heard}, bob linked ${b.linked}/heard ${b.heard})${a2aNote}`);
-      cleanup();
       process.exit(0);
     }
     await sleep(POLL_INTERVAL_MS);
@@ -234,9 +211,7 @@ const main = async () => {
     const details = await Promise.race([peer.diagnostics(), sleep(1000).then(() => timeout)]);
     console.error(`  ${who} diagnostics:`, details === timeout ? 'CDP diagnostic timed out' : JSON.stringify(details));
   }
-  chromeDiagnostics();
-  cleanup();
   process.exit(1);
 };
 
-main().catch((e) => { console.error('[twopeer] FATAL', e); chromeDiagnostics(); cleanup(); process.exit(1); });
+main().catch((e) => { console.error('[twopeer] FATAL', e); process.exit(1); });
