@@ -9,9 +9,11 @@ import { memoryPair } from '../../extension/peerd-distributed/transport/channel.
 import { ROUTING_WITNESS } from '../../extension/peerd-distributed/transport/capabilities.js';
 import { createPeerNode } from '../../extension/peerd-distributed/peer-node.js';
 
-const deadline = async <T>(promise: Promise<T>, stage: string, ms = 10_000): Promise<T> => {
+const deadline = async <T>(promise: Promise<T>, stage: string | (() => string), ms = 10_000): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
-  try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`fixture ${stage} deadline`)), ms); })]); }
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`fixture ${typeof stage === 'string' ? stage : stage()} deadline`)), ms);
+  })]); }
   finally { clearTimeout(timer!); }
 };
 
@@ -154,7 +156,11 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
   };
   const tick = (ms: number) => {
     now += ms;
-    for (const [id, task] of [...tasks]) if (task.at <= now && tasks.has(id)) {
+    // Run timers added by callbacks on the next tick.
+    const last = nextTimer;
+    for (const [id, task] of tasks) {
+      if (id > last) break;
+      if (task.at > now) continue;
       if (task.interval) task.at = now + task.interval; else tasks.delete(id);
       task.fn();
     }
@@ -171,22 +177,15 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
       const idle = stats.length === 0;
       const awaitingDeadline = pending.size > 0 && stats.every(s => !s.inbound && !s.queued)
         && stats.reduce((n, s) => n + s.active, 0) === pending.size;
-      if (idle || awaitingDeadline) {
-        // The optimization must never skip an unobserved production admission.
-        // Cross-check every governor at each boundary, not on every busy poll.
+      if (idle || awaitingDeadline || (!pendingCrypto && tasks.size)) {
+        // Check every governor before the clock advances.
         const actual = governors.map(g => g.stats()).filter(s => s.active || s.queued);
         if (actual.length !== stats.length) throw new Error('fixture admission tracking drift');
         break;
       }
-      // Only advance() moves time. Future tasks can repeat forever.
-      if(!pendingCrypto && tasks.size){
-        const actual=governors.map(g=>g.stats()).filter(s=>s.active||s.queued);
-        if(actual.length!==stats.length)throw new Error('fixture admission tracking drift');
-        break;
-      }
       const remaining = deadlineAt - Date.now();
       if (remaining <= 0) throw new Error('fixture admission did not settle');
-      await deadline(changed, `admission did not settle ${JSON.stringify(stats)} pending:${JSON.stringify([...pending.keys()].map(key => ({ key, ...offerTrace.get(key) })))}`, remaining);
+      await deadline(changed, () => `admission did not settle ${JSON.stringify(stats)} pending:${JSON.stringify([...pending.keys()].map(key => ({ key, ...offerTrace.get(key) })))}`, remaining);
       // Keep the original phase boundary: drain dial/roster continuations before
       // deciding it is safe to advance the injected clock.
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -198,10 +197,11 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
     // maintenance deadlines into one artificial burst. Preserve timer order
     // and settle native crypto at each simulated timestamp instead.
     while (true) {
-      const nextAt = Math.min(target, ...[...tasks.values()].map(task => task.at));
+      let nextAt = target;
+      if (now < target) for (const task of tasks.values()) nextAt = Math.min(nextAt, task.at);
       tick(Math.max(0, nextAt - now));
       await settleAdmissions();
-      if (now >= target && ![...tasks.values()].some(task => task.at <= target)) return;
+      if (now >= target && !tasks.values().some(task => task.at <= target)) return;
     }
   };
   const outage = () => { online = false; for (const ws of [...sockets.values()]) ws.close(); };
