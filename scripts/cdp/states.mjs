@@ -574,10 +574,10 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       if (!ready) return;
       await rec.visualPage('home-browser-start', page);
       if (baseHas('home/library-check.js')) {
-        await evalIn(page, `import('/home/library-check.js').then(({ setCheck }) => {
-          setCheck(${JSON.stringify(appId)}, true);
+        await invoke(page, `async function(id) {
+          (await import('/home/library-check.js')).setCheck(id, true);
           [...document.querySelectorAll('.start-tile')].find(tile => tile.textContent.includes('Versioned App')).click();
-        })`, true);
+        }`, [appId]);
         const warning = `${cardSelector} .library-repository-warning button`;
         rec.check('Start returns to the Library warning', !!await waitFor(() => evalIn(page,
           `location.hash === '#library' && !!document.querySelector(${JSON.stringify(warning)})`)));
@@ -598,8 +598,8 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       await rec.visualPage('home-browser-menu', page);
       const share = 'dialog.library-manage[open] [data-library-action="share"]';
       if (baseHas('home/library-check.js', 'checkPrefix')) {
-        const warn = required => evalIn(ctx.page,
-          `import('/home/library-check.js').then(({ setCheck }) => setCheck(${JSON.stringify(appId)}, ${required}))`, true);
+        const warn = required => invoke(ctx.page,
+          `async function(id, value) { (await import('/home/library-check.js')).setCheck(id, value); }`, [appId, required]);
         await warn(true);
         await evalIn(page, `document.querySelector('${share}').click()`);
         rec.check('Manage blocks Share after another page reports a failed restore', !!await waitFor(() =>
