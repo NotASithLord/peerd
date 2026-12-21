@@ -11075,8 +11075,8 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           return document.hasFocus() && document.activeElement === button;
         })()`);
         if (!focusedForReentry) throw new Error('The Full screen button could not receive keyboard focus');
-        // Enter activates native buttons through a carriage-return keypress;
-        // use the shared keyboard path, which includes that character stage.
+        // The panel can still own the window after the button gets focus.
+        await app.send('Page.bringToFront');
         await pressKey(app, 'Enter');
         if (!await waitFor(() => evalIn(app, `window.__fullScreenReentry.some(event => event.type === 'click' && event.trusted && event.target === 'fullscreen-btn')`), { budgetMs: 5_000, pollMs: 50 })) {
           const evidence = await evalIn(app, `({ events: window.__fullScreenReentry,
@@ -11987,20 +11987,20 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
     },
     async run(ctx, rec) {
       scriptFanState = { scripts: 0, seen: [] };
-      // Capture transient live-feed DOM before the turn starts. A loaded full
-      // run can finish between CDP polls even when the actor response is held;
-      // the page-side observer makes "was rendered" durable for this state.
+      // Check the pending card on each poll. The observer can miss a redraw
+      // after a Notebook reload. Keep it for changes between polls.
       await evalIn(ctx.page, `(() => {
         globalThis.__peerdScriptFanObserver?.disconnect();
-        const state = globalThis.__peerdScriptFanE2e = {
+        const state = {
           opsSeen: false, finalSeen: false, cardOk: false,
         };
-        const sample = () => {
-          state.opsSeen ||= !!document.querySelector('.tool-call .script-ops .script-op');
+        const sample = globalThis.__peerdScriptFanE2e = () => {
+          state.opsSeen ||= !!document.querySelector('.tool-call.tool-pending .script-ops .script-op');
           state.finalSeen ||= [...document.querySelectorAll('.message-assistant .bubble')]
             .some((bubble) => bubble.textContent.trim() === 'SCRIPT-FAN-DONE');
           state.cardOk ||= [...document.querySelectorAll('.tool-call.tool-ok')]
             .some((card) => card.querySelector('.tool-name')?.textContent === 'script');
+          return state;
         };
         globalThis.__peerdScriptFanObserver = new MutationObserver(sample);
         globalThis.__peerdScriptFanObserver.observe(document.body, { childList: true, subtree: true });
@@ -12011,8 +12011,8 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       // The live delegation feed appears on the pending script card.
       const liveState = await waitFor(
         () => evalIn(ctx.page, `(() => {
-          const state = globalThis.__peerdScriptFanE2e;
-          return state?.opsSeen || state?.finalSeen ? state : null;
+          const state = globalThis.__peerdScriptFanE2e();
+          return state.opsSeen || state.finalSeen ? state : null;
         })()`),
         { budgetMs: 90_000, pollMs: 100 });
       const opsSeen = liveState?.opsSeen === true;
@@ -12020,7 +12020,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       let out = {};
       await waitFor(async () => {
         out = await evalIn(ctx.page, `(() => {
-          const tracked = globalThis.__peerdScriptFanE2e ?? {};
+          const tracked = globalThis.__peerdScriptFanE2e();
           const bubbles = [...document.querySelectorAll('.message-assistant .bubble')].map((b) => b.textContent.trim());
           const busy = !!document.querySelector('form.input-bar button.stop');
           const results = [...document.querySelectorAll('.tool-call .tool-result')].map((r) => r.textContent || '');
