@@ -158,6 +158,8 @@ describe('app art derivation', () => {
       expect(w.sanitized.length).toBe(before);
       await w.client.writeFile({ appId: record.id, path: 'art/icon.png', content: png(32, 32) });
       expect(w.sanitized.length).toBe(before + 1);
+      await w.client.writeFiles({ appId: record.id, files: [{ path: 'art/icon.png', bytes: ICON }] });
+      expect(w.sanitized.length).toBe(before + 2);
       await w.client.deleteFile({ appId: record.id, path: 'art/icon.png' });
       expect((await w.registry.get(record.id))?.art).toBeUndefined();
       expect(await w.art(record.id)).toBeUndefined();

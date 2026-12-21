@@ -790,10 +790,7 @@ export const createAppClient = ({
     return result;
   };
 
-  /**
-   * Write several exact byte buffers as one App transaction. The manifest,
-   * the entry file and runtime data are refused inside the lane, so a
-   * concurrent entry change cannot slip a protected path through.
+  /** Check protected paths inside the transaction. The entry file can change.
    * @param {{ appId: string, files: Array<{ path: string, bytes: Uint8Array }>,
    *   signal?: AbortSignal, reload?: boolean }} args */
   const writeFiles = async ({ appId, files, signal, reload = true }) => {
@@ -819,6 +816,7 @@ export const createAppClient = ({
       }
       return replacements.map(({ path, size, kind }) => ({ path, bytes: size, kind }));
     });
+    for (const { path } of result) await refreshArtAfterWrite(id, path);
     if (reload) await tracker.reloadTab(id).catch(() => {});
     return result;
   };
