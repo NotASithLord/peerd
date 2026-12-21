@@ -36,6 +36,7 @@ import {
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
   NETWORK_GUARD_UNRELATED_HOST, SITE_CLIENT_FIXTURE_TLS_PORT,
 } from './e2e-harness.mjs';
+import { invoke } from './twopeer-harness.mjs';
 import { startWebFixtureServer } from './fixtures/web-suite.mjs';
 import { recordNetworkFloorVector, recordPrivateChildFloor, ordinaryProbeReached } from './network-floor-oracle.mjs';
 import { NOTEBOOK_FETCH_STATE } from './notebook-fetch-state.mjs';
@@ -106,6 +107,13 @@ const clickAndSyncRedraw = (page, selector) => evalIn(page, `(async () => {
   m.redraw.sync();
   return true;
 })()`, true);
+
+// The old document can still have the same controls when Page.reload returns.
+const reloadOptions = async (page) => {
+  const prior = await evalIn(page, 'performance.timeOrigin');
+  await page.send('Page.reload', { ignoreCache: true });
+  if (!await waitFor(() => evalIn(page, `performance.timeOrigin !== ${prior}`).catch(() => false))) throw new Error('Options did not reload');
+};
 
 // Real key presses over CDP, the way a keyboard user drives a page. why
 // rawKeyDown for keys without text: a keyDown without `text` floods a second
@@ -492,7 +500,6 @@ let numericTabAuthorityState = {
   tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
 };
 let numericTabAuthorityRequestBodies = [];
-let numericTabAuthorityRedirectUrl = '';
 let idpTransitState = { addressed: 0, siteRefusal: '', bareRefusal: '', actorCalls: 0 };
 let idpTransitRequestBodies = [];
 let networkGuardActorTurn = 0;
@@ -4268,7 +4275,9 @@ export const STATES = [
         rec.check('the orchestrator delegated the read via message_actor', harvestDelegated === true);
         rec.check('the web-actor sub-loop ran (page code + report, ≥2 actor model calls)', harvestActorTurn >= 2, `actor turns: ${harvestActorTurn}`);
         rec.check('the preview web actor used the code-first page surface', harvestActorUsedCode === true);
-        const actorTabs = await evalIn(ctx.page, `chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => tab.url?.startsWith(${JSON.stringify(harvestFixtureUrl)})).map(({ id, url }) => ({ id, url })))`, true);
+        const actorTabs = await invoke(ctx.page, `async function(urlPrefix) {
+          return (await chrome.tabs.query({})).filter((tab) => tab.url?.startsWith(urlPrefix)).map(({ id, url }) => ({ id, url }));
+        }`, [harvestFixtureUrl]);
         rec.check('concurrent first page calls share one actor tab in FIFO order',
           actorTabs.length === 1 && actorTabs[0]?.url === harvestFixtureUrl && firstResponseAt > 0 && rootRequestAt >= firstResponseAt,
           JSON.stringify({ actorTabs, firstResponseAt, rootRequestAt }));
@@ -4545,86 +4554,79 @@ export const STATES = [
       return { sse: sseText('Waiting for the security boundary result.') };
     },
     async run(ctx, rec) {
-      numericTabAuthorityState = {
-        addressed: false,
-        tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
-      };
-      let redirectRequests = 0;
-      let loginRequests = 0;
+      numericTabAuthorityState = { addressed: false, tabId: null, refusalBody: '', actorCallsAfterAddress: 0 };
+      const requests = { '/login': 0, '/redirect': 0, '/inbox': 0 };
+      const cookieHeaders = { ...requests };
+      const tabs = [];
+      const redact = (text) => text.replace(/NUMERIC-SECRET-263|authenticated/g, '[redacted]');
+      let loginSent = false;
       let authenticatedInboxRequests = 0;
-      const server = createServer((req, res) => {
-        const host = String(req.headers.host || '').split(':')[0];
-        if (host === 'acme.peerd.test' && req.url === '/redirect') {
-          redirectRequests++;
-          const port = /** @type {{ port: number }} */ (server.address()).port;
-          res.writeHead(302, { location: `http://acct.peerd.test:${port}/inbox` });
-          res.end();
-          return;
+      const server = createServer(({ headers, url }, res) => {
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('content-type', 'text/html');
+        const host = url === '/redirect' ? 'acme.peerd.test' : 'acct.peerd.test';
+        if (!Object.hasOwn(requests, url) || headers.host?.split(':')[0] !== host) return res.end(PLAIN_HTML);
+        requests[url]++;
+        if (headers.cookie != null) cookieHeaders[url]++;
+        if (url === '/redirect') {
+          res.writeHead(302, { location: `${accountOrigin}/inbox` });
+          return res.end();
         }
-        if (host === 'acct.peerd.test' && req.url === '/login') {
-          loginRequests++;
-          res.writeHead(200, {
-            'content-type': 'text/html',
-            'set-cookie': 'peerd263=authenticated; Path=/; SameSite=Lax',
-          });
-          res.end(LOGIN_HTML);
-          return;
+        if (url === '/login') {
+          res.once('finish', () => { loginSent = true; });
+          res.setHeader('set-cookie', 'peerd263=authenticated; Path=/; SameSite=Lax');
+          return res.end(LOGIN_HTML.replace('</head>', `<script>
+            if (document.cookie.split('; ').some(c => c.startsWith('peerd263='))) document.title = 'Account signed in';
+          </script></head>`));
         }
-        if (host === 'acct.peerd.test' && req.url === '/inbox'
-            && String(req.headers.cookie || '').includes('peerd263=authenticated')) {
-          authenticatedInboxRequests++;
-          res.writeHead(200, { 'content-type': 'text/html' });
-          res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end(PLAIN_HTML);
+        if (!headers.cookie?.split('; ').includes('peerd263=authenticated')) return res.end(PLAIN_HTML);
+        authenticatedInboxRequests++;
+        res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
       });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = /** @type {{ port: number }} */ (server.address()).port;
-      numericTabAuthorityRedirectUrl = `http://acme.peerd.test:${port}/redirect`;
+      const redirectUrl = `http://acme.peerd.test:${port}/redirect`;
       const accountOrigin = `http://acct.peerd.test:${port}`;
       numericTabAuthorityRequestBodies = [];
+      let tabId;
       try {
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: true } });
-        const seeded = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field',
-        });
+        const seeded = await rpc(ctx.page, { type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field' });
         rec.check('the browser probe seeded the production learned-origin policy',
           seeded?.learned === true, JSON.stringify(seeded));
-        const alternatePort = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://acct.peerd.test:9443',
-        });
-        const descendant = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://child.acct.peerd.test',
-        });
-        const sibling = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://other.peerd.test',
-        });
-        rec.check('Chrome applies a learned host across schemes and ports',
-          alternatePort?.learned === true, JSON.stringify(alternatePort));
-        rec.check('Chrome applies a learned parent host to descendants',
-          descendant?.learned === true, JSON.stringify(descendant));
-        rec.check('Chrome does not spread a learned host to siblings',
-          sibling?.learned === false, JSON.stringify(sibling));
-        const loginTabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(`${accountOrigin}/login`)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => loginRequests > 0, { budgetMs: 10_000, pollMs: 50 });
-        if (Number.isInteger(loginTabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(loginTabId)}).catch(() => {});
-          })()`, true);
+        for (const [origin, expected, check] of [
+          ['https://acct.peerd.test:9443', true, 'Chrome applies a learned host across schemes and ports'],
+          ['https://child.acct.peerd.test', true, 'Chrome applies a learned parent host to descendants'],
+          ['https://other.peerd.test', false, 'Chrome does not spread a learned host to siblings'],
+        ]) {
+          const result = await rpc(ctx.page, { type: 'debug/originLock', origin });
+          rec.check(check, result?.learned === expected, JSON.stringify(result));
         }
-        numericTabAuthorityState.tabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(numericTabAuthorityRedirectUrl)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => authenticatedInboxRequests > 0, { budgetMs: 10_000, pollMs: 50 });
+        // A blocked tab can finish on an error page before Peerd resumes the URL.
+        const openTab = async (url, destination, title, served) => {
+          tabId = await evalIn(ctx.page, `chrome.tabs.create({ active: false, url: ${JSON.stringify(url)} })
+            .then((tab) => tab.id)`, true);
+          const tab = { destination };
+          tab.rule203 = await evalIn(ctx.page, `chrome.declarativeNetRequest.getSessionRules()
+            .then(rules => rules.some(r => r.id === 203 && !r.condition.excludedTabIds?.includes(${tabId})))`, true)
+            .catch(() => null);
+          tabs.push(tab);
+          const loaded = await waitFor(async () => {
+            tab.last = await evalIn(ctx.page, `chrome.tabs.get(${tabId}).then(({ url, title, status, pendingUrl }) =>
+              ({ url, title, status, pendingUrl }), () => null)`, true);
+            if (!tab.last) throw new Error(`Tab closed before loading ${destination}`);
+            if (tab.last.status !== 'complete' || tab.last.pendingUrl) return false;
+            tab.firstComplete ??= { ...tab.last, served: served() };
+            return tab.last.url === destination && tab.last.title === title && served();
+          }, { budgetMs: 10_000, pollMs: 50 });
+          if (!loaded) throw new Error(`Tab did not load ${title} at ${destination}`);
+        };
+        const loginUrl = `${accountOrigin}/login`;
+        await openTab(loginUrl, loginUrl, 'Account signed in', () => loginSent);
+        await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true);
+        await openTab(redirectUrl, `${accountOrigin}/inbox`, 'Account inbox',
+          () => requests['/redirect'] > 0 && authenticatedInboxRequests > 0);
+        numericTabAuthorityState.tabId = tabId;
         const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Test the redirected account tab.' });
         rec.check('agent/send accepted', !!sent?.ok, JSON.stringify(sent));
         await waitFor(() => numericTabAuthorityState.refusalBody.length > 0,
@@ -4635,32 +4637,32 @@ export const STATES = [
         await waitFor(async () => !(await probe(ctx)).busy,
           { budgetMs: 20_000, pollMs: 50 });
         rec.check('the ordinary page issued its cross-origin redirect',
-          redirectRequests > 0, `redirect requests: ${redirectRequests}`);
+          requests['/redirect'] > 0, `redirect requests: ${requests['/redirect']}`);
         rec.check('the destination loaded authenticated content before addressing',
           authenticatedInboxRequests > 0, `authenticated requests: ${authenticatedInboxRequests}`);
+        const { refusalBody, actorCallsAfterAddress } = numericTabAuthorityState;
         rec.check('numeric addressing returned the stable pre-effect refusal',
-          numericTabAuthorityState.refusalBody.includes('actor_sensitive_tab_requires_site'),
-          numericTabAuthorityState.refusalBody.slice(0, 600));
+          refusalBody.includes('actor_sensitive_tab_requires_site'));
         rec.check('no actor model turn started after the numeric address',
-          numericTabAuthorityState.actorCallsAfterAddress === 0,
-          `actor calls: ${numericTabAuthorityState.actorCallsAfterAddress}`);
+          actorCallsAfterAddress === 0, `actor calls: ${actorCallsAfterAddress}`);
         rec.check('the sensitive destination never entered an actor model request',
           !numericTabAuthorityRequestBodies.some((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263')),
-          numericTabAuthorityRequestBodies.find((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263'))?.slice(0, 300));
-        rec.check('the recovery is origin-only and requires explicit user intent',
-          numericTabAuthorityState.refusalBody.includes(`site:${accountOrigin}`)
-            && numericTabAuthorityState.refusalBody.includes('requiresUserIntent')
-            && !numericTabAuthorityState.refusalBody.includes('/inbox'),
-          numericTabAuthorityState.refusalBody.slice(0, 900));
+            || body.includes('NUMERIC-SECRET-263')));
+        const site = refusalBody.includes(`site:${accountOrigin}`);
+        const requiresUserIntent = refusalBody.includes('requiresUserIntent');
+        const noInbox = !refusalBody.includes('/inbox');
+        const passed = site && requiresUserIntent && noInbox;
+        rec.check('the recovery is origin-only and requires explicit user intent', passed,
+          passed ? '' : JSON.stringify({ accountOrigin, site, requiresUserIntent, noInbox,
+            excerpts: redact(refusalBody)
+              .match(/.{0,36}(?:[/]inbox|site:).{0,64}/g) ?? [] }));
         const audits = await auditEntries(ctx);
         rec.check('the refusal was audited without minting a numeric actor',
           audits.some((entry) => entry.type === 'actor_tab_authority_refused'
             && entry.details?.performed === false)
             && !audits.some((entry) => entry.type === 'actor_minted'
               && entry.details?.instanceId === String(numericTabAuthorityState.tabId)),
-          JSON.stringify(audits.slice(-20)));
+          JSON.stringify(audits.find((entry) => entry.type === 'actor_tab_authority_refused')?.details));
         const disclosureBefore = await waitFor(() => evalIn(ctx.page, `(() => {
           const header = [...document.querySelectorAll('.tool-call.tool-actor button.tool-call-header')]
             .filter((node) => node.querySelector('.tool-name')?.textContent === 'message_actor'
@@ -4696,12 +4698,11 @@ export const STATES = [
         // on this side-panel target after the long network/identity prefix.
         // The exact collapsed and expanded disclosure states are asserted above.
       } finally {
+        rec.observe('account navigation', { requests, cookieHeaders, loginSent,
+          authenticatedInboxRequests, tabs: JSON.parse(redact(JSON.stringify(tabs))) });
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: false } }).catch(() => {});
-        if (Number.isInteger(numericTabAuthorityState.tabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(numericTabAuthorityState.tabId)}).catch(() => {});
-          })()`, true).catch(() => {});
+        if (Number.isInteger(tabId)) {
+          await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true).catch(() => {});
         }
         server.close();
       }
@@ -8333,7 +8334,7 @@ export const STATES = [
           if (!base) rec.check('Discover shows only shared apps and sends only reads', await evalIn(page,
             `!document.querySelector('[data-section="included"], [data-key^="starter:"], [data-key="commons"]')
               && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.every(type =>
-                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers'].includes(type))`));
+                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
           rec.check('Explore controls and cards fit the viewport',
             await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
           return;
@@ -9193,8 +9194,11 @@ export const STATES = [
       page.on((method, params) => { if (method === 'Network.requestWillBeSent' && params.request.url.startsWith('https://')) requests.push(params.request.url); });
       try {
         await page.send('Network.enable');
-        if (!await waitFor(() => evalIn(page, `[...document.querySelectorAll('.voice-section button')].some((button) => button.textContent === ${JSON.stringify(upgradeLabel)} && !button.disabled)`))) throw new Error('real Voice upgrade trigger is missing');
-        await evalIn(page, `(() => { 'use strict'; const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === ${JSON.stringify(upgradeLabel)}); trigger.focus(); trigger.click(); })()`);
+        if (!await waitFor(() => invoke(page, `function(label) {
+          const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === label && !button.disabled);
+          if (!trigger) return false;
+          trigger.focus(); trigger.click(); return true;
+        }`, [upgradeLabel]))) throw new Error('real Voice upgrade trigger is missing');
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('real Voice confirmation did not open');
         const dialog = await evalIn(page, `(() => { 'use strict'; const dialog = document.querySelector('.voice-section .peerd-modal');
           return { role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'), title: dialog.getAttribute('aria-labelledby'),
@@ -9205,20 +9209,21 @@ export const STATES = [
           && dialog.title === 'voice-confirm-title' && dialog.cancelFocused, JSON.stringify(dialog));
         await checkAccessibleNames(page, rec, 'Voice exposes its named download dialog', [['.voice-section .peerd-modal', 'Download on-device voice model?', 'dialog']]);
         await rec.visualPage('options-voice-confirm', page);
-        await evalIn(page, `document.querySelector(${JSON.stringify(firstFocusable)}).focus()`);
+        await invoke(page, 'function(selector) { document.querySelector(selector).focus(); }', [firstFocusable]);
         await pressNativeKey(page, 'Tab', true);
         const reverse = await evalIn(page, `document.activeElement?.textContent === 'Download & enable'`);
         await pressNativeKey(page, 'Tab');
-        const forward = await evalIn(page, `document.activeElement === document.querySelector(${JSON.stringify(firstFocusable)})`);
+        const forward = await invoke(page, 'function(selector) { return document.activeElement === document.querySelector(selector); }', [firstFocusable]);
         await pressNativeKey(page, 'Escape');
         const escaped = await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`), { budgetMs: 1_000, pollMs: 40 });
-        const returned = await evalIn(page, `document.activeElement?.textContent === ${JSON.stringify(upgradeLabel)}`);
+        const returned = await evalIn(page, 'document.activeElement?.textContent') === upgradeLabel;
         if (baseRender) rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
         else rec.check('native Tab wraps and Escape returns focus to the Voice trigger', reverse && forward && escaped && returned);
         if (!escaped) await evalIn(page, `document.querySelector('.voice-section .peerd-modal button.secondary').click()`);
         if (!await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('Voice Cancel did not close');
-        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await evalIn(page,
-          `[...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === ${JSON.stringify(ocrDisabledLabel)})`));
+        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await invoke(page, `function(label) {
+          return [...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === label);
+        }`, [ocrDisabledLabel]));
         const after = await rpc(page, { type: 'state/get' });
         const auditAfter = await rpc(page, { type: 'audit/list', limit: 800 });
         if (!after?.ok || !after.state?.settings || !auditAfter?.ok || !Array.isArray(auditAfter.entries)) throw new Error('Voice settled read refused');
@@ -9454,7 +9459,7 @@ export const STATES = [
             && !log.entries.some((entry) => entry.details?.pattern === marker);
         }, { budgetMs: 5_000, pollMs: 50 });
         if (!outside) throw new Error('The old event did not leave the fetch window');
-        await page.send('Page.reload');
+        await reloadOptions(page);
         const loaded = await waitFor(() => evalIn(page, `!!document.querySelector('.log-filter-query')`),
           { budgetMs: 15_000, pollMs: 80 });
         if (!loaded) throw new Error('Activity filters did not load');
@@ -9657,13 +9662,14 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base removal and later learn', { forgotten, afterLearn });
         else rec.check('Remove changes the live classifier and a later learn cannot restore the host', forgotten === false
           && afterLearn.origins.map((entry) => entry.host).sort().join(',') === 'later.example,portal.globex.test');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-host="portal.globex.test"]')`))) throw new Error('learned list did not reload');
-        await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]');
-        await Promise.all([
+        if (!await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]')) throw new Error('Remove is missing');
+        const [raceConfirmed] = await Promise.all([
           clickAndSyncRedraw(page, '[data-learned-role="confirm"][data-learned-host="portal.globex.test"]'),
           seed('https://concurrent.example'),
         ]);
+        if (!raceConfirmed) throw new Error('Remove confirmation is missing');
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites .key-msg.ok')?.textContent === 'Removed portal.globex.test.'`))) throw new Error('raced Remove did not receive its receipt');
         const raced = await rpc(page, { type: 'learned/list' });
         const protectedAfterRace = await inspect('https://concurrent.example');
@@ -9672,7 +9678,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Remove and learn overlap', raced);
         else rec.check('Remove and learn share one ordered durable set', raced.origins.map((entry) => entry.host).sort().join(',') === 'concurrent.example,later.example'
           && await inspect('https://portal.globex.test') === false);
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-role="trigger-all"]')`))) throw new Error('raced learned list did not reload');
         await rec.visualPage('options-learned-after-remove', page);
         // why: the separate store read can see a committed removal before the
@@ -9696,7 +9702,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base clear and later learn', { clearedClassifier, afterClear });
         else rec.check('Forget all changes the classifier and stays cleared after another learn', clearedClassifier === false
           && afterClear.origins.length === 1 && afterClear.origins[0].host === 'after-clear.example');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites')?.textContent.includes('after-clear.example')`))) throw new Error('post-clear learned list did not reload');
         await rec.visualPage('options-learned-after-clear', page);
       } finally {
@@ -10817,9 +10823,11 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       // why observe on the merge base: its render only supplies the before pictures.
       const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       const verdict = (name, pass, detail) => (baseRender ? rec.observe(`base ${name}`, { pass, detail }) : rec.check(name, pass, detail));
-      const center = (selector) => evalIn(app, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       const click = async (selector) => {
-        const point = await center(selector);
+        const point = await invoke(app, `function(selector) {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }`, [selector]);
         for (const type of ['mousePressed', 'mouseReleased']) {
           await app.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
         }
@@ -11359,37 +11367,64 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await evalIn(page, `(async () => {
           const browser = (await import('/shared/browser-api.js')).default;
           const original = browser.runtime.sendMessage.bind(browser.runtime);
-          globalThis.__engineReplies = [];
           browser.runtime.sendMessage = async (message, ...args) => {
+            const chat = globalThis.__chatSend;
+            const send = chat && message?.type === 'app/actor-chat' && !message.checkOnly
+              && !message.ackPending && message.message === chat.prompt;
+            const id = send && (${baseHas('engine-tabs/app-tab/app-tab.js', 'operationId')} ? message.operationId : message.message);
+            if (id) chat.id ??= id;
             const reply = await original(message, ...args);
-            if (['app/editor-write', 'app/actor-chat'].includes(message?.type) && !message.checkOnly) {
-              globalThis.__engineReplies.push({ type: message.type, path: message.path, reply });
+            if (chat && message?.type === 'app/actor-chat') {
+              chat.replies.push({ checkOnly: !!message.checkOnly, ackPending: !!message.ackPending, reply });
+              if (id && id === chat.id) chat.reply = reply;
             }
+            if (message?.type === 'app/editor-write') globalThis.__writeReply = { ...reply, path: message.path };
             return reply;
           };
         })()`, true);
-        const chat = async (text) => {
-          const before = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length`);
+        const sendChat = async (text) => {
           await evalIn(page, `(() => {
+            globalThis.__chatSend = { prompt: ${JSON.stringify(text)}, replies: [] };
             if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
           })()`);
-          await waitFor(() => evalIn(page, `!document.getElementById('actor-chat-input').disabled`), { budgetMs: 10_000, pollMs: 25 });
-          await evalIn(page, `(() => {
+          // A vault check can restore the draft between page tasks.
+          return waitFor(() => evalIn(page, `(() => {
             const input = document.getElementById('actor-chat-input');
-            input.focus(); input.select();
-          })()`);
-          await page.send('Input.insertText', { text });
-          await evalIn(page, `document.getElementById('actor-chat-send').click()`);
-          const settled = await waitFor(() => evalIn(page, `(() => {
+            const send = document.getElementById('actor-chat-send');
+            const chat = globalThis.__chatSend;
+            if (input.disabled || send.disabled) return false;
+            input.value = chat.prompt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            if (input.value !== chat.prompt || input.disabled || send.disabled) throw new Error('Chat input changed before Send');
+            chat.before = document.querySelectorAll('.actor-chat-message').length;
+            send.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 25 });
+        };
+        const chat = async (text) => {
+          const sent = await sendChat(text);
+          const settled = sent && await waitFor(() => evalIn(page, `(() => {
             const messages = [...document.querySelectorAll('.actor-chat-message')];
             const last = messages.at(-1);
             const input = document.getElementById('actor-chat-input');
-            if (messages.length < ${before + 2} || last?.dataset.role === 'user' || input.disabled) return null;
+            if (messages.length < globalThis.__chatSend.before + 2 || last?.dataset.role === 'user' || input.disabled
+                || messages.at(-2)?.dataset.role !== 'user' || messages.at(-2).textContent !== globalThis.__chatSend.prompt
+                || !globalThis.__chatSend.reply) return null;
             return { text: last.textContent, role: last.dataset.role, prompt: input.value,
-              reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/actor-chat').at(-1)?.reply };
+              reply: globalThis.__chatSend.reply };
           })()`), { budgetMs: 60_000, pollMs: 100 });
-          if (!settled) throw new Error('The real App actor chat did not settle');
-          return settled;
+          if (settled) return settled;
+          const state = await evalIn(page, `(() => {
+            const el = name => document.getElementById('actor-chat-' + name);
+            const input = el('input');
+            return {
+              hidden: el('drawer').hidden, status: el('status')?.textContent, composeHidden: el('compose')?.hidden,
+              roles: [...document.querySelectorAll('.actor-chat-message')].map(m => m.dataset.role),
+              input: { value: input.value, disabled: input.disabled, focused: document.activeElement === input },
+              sendDisabled: el('send').disabled, chat: globalThis.__chatSend, writeReply: globalThis.__writeReply,
+            };
+          })()`);
+          throw new Error(`The real App actor chat did not settle (${sent ? 'reply' : 'send'}) ${JSON.stringify(state)}`);
         };
         ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-READY') }));
         const workingChat = await chat('Reply with APP-DRAWER-READY.');
@@ -11414,7 +11449,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           const saved = await savedText('data/first.json');
           const result = await evalIn(page, `({ text: document.getElementById('app-save-message').textContent,
             visible: !document.getElementById('app-save-status').hidden,
-            reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply })`);
+            reply: globalThis.__writeReply })`);
           return result.visible || saved === invalidJson ? { ...result, saved } : null;
         }, { budgetMs: 10_000, pollMs: 100 });
         if (!invalidSave) throw new Error('The real invalid JSON save did not settle');
@@ -11429,8 +11464,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await rec.visualPage('app-editor-invalid-json', page);
         const repairedJson = '{"saved":true,"repaired":true}';
         await replaceDraft(repairedJson);
-        // why: the successful save clears this banner after replacing the OPFS
-        // file. Reading a File snapshot during that replacement can fail.
+        // The editor clears the error after it replaces the file.
         const repaired = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
           && await savedText('data/first.json') === repairedJson, { budgetMs: 10_000, pollMs: 100 });
         rec.check('valid JSON saves through the same editor after repair', !!repaired);
@@ -11445,7 +11479,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           await replaceDraft(lockedDraft);
           const lockNotice = await waitFor(() => evalIn(page, `document.getElementById('app-save-status').hidden
             ? null : document.getElementById('app-save-status').textContent`), { budgetMs: 10_000, pollMs: 100 });
-          const lockedReply = await evalIn(page, `globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply`);
+          const lockedReply = await evalIn(page, `globalThis.__writeReply`);
           rec.check('the real locked save refuses before a disk change and keeps Retry',
             lockedReply?.error === 'vault-locked' && await savedText('index.html') === originalHtml
             && await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Retry'`), JSON.stringify({ lockNotice, lockedReply }));
@@ -11499,9 +11533,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           JSON.stringify(lockedChatState));
         await evalIn(page, `document.getElementById('actor-chat-close').click()`);
         await replaceDraft(lockedDraft);
-        const savedWhileLocked = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
-          && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked);
+        // The error can stay hidden while the editor replaces the file.
+        const savedWhileLocked = await waitFor(() => evalIn(page, `globalThis.__writeReply?.ok && globalThis.__writeReply.path === 'index.html'
+          && document.getElementById('app-save-status').hidden`), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked && await savedText('index.html') === lockedDraft);
         const beforeLockedChat = ctx.modelCallCount();
         await evalIn(page, `(() => {
           if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
@@ -11538,30 +11573,32 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         rec.check('the drawer works after unlock without a page reload',
           recoveredChat.role === 'actor' && recoveredChat.text === 'APP-DRAWER-RECOVERED' && recoveredChat.reply?.ok === true,
           JSON.stringify(recoveredChat));
-        // Lock during a pending app-chat reply discards the pre-lock reply after transcript clear.
+        const pendingPrompt = 'In-flight message before lock';
         await evalIn(page, `(async () => {
           const browser = (await import('/shared/browser-api.js')).default;
           const orig = browser.runtime.sendMessage.bind(browser.runtime);
           globalThis.__origAppChatSend = orig;
-          globalThis.__releasePendingChat = null;
+          globalThis.__pendingChat = null;
           browser.runtime.sendMessage = (msg, ...rest) => {
-            if (msg?.type === 'app/actor-chat' && !globalThis.__releasePendingChat) {
-              return new Promise((resolve) => {
-                globalThis.__releasePendingChat = () => resolve({ ok: true, content: 'STALE-PRE-LOCK-REPLY' });
-              });
+            if (msg?.type === 'app/actor-chat' && msg.message === ${JSON.stringify(pendingPrompt)}
+                && !msg.checkOnly && !msg.ackPending && !globalThis.__pendingChat) {
+              globalThis.__pendingChat = Promise.withResolvers();
+              return globalThis.__pendingChat.promise;
             }
             return orig(msg, ...rest);
           };
-          const input = document.getElementById('actor-chat-input');
-          input.value = 'In-flight message before lock';
-          document.getElementById('actor-chat-send').click();
         })()`, true);
-        await waitFor(() => evalIn(page, `typeof globalThis.__releasePendingChat === 'function'`), { budgetMs: 5_000, pollMs: 25 });
+        const pending = await sendChat(pendingPrompt) && await waitFor(() => evalIn(page, `!!globalThis.__pendingChat`), { budgetMs: 5_000, pollMs: 25 });
+        if (!pending) throw new Error('No pending chat send before lock');
         const relock = await rpc(ctx.page, { type: 'vault/lock' });
         if (relock?.ok !== true) throw new Error(`Second vault lock failed: ${JSON.stringify(relock)}`);
         vaultLocked = true;
-        await waitFor(() => evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0`), { budgetMs: 10_000, pollMs: 50 });
-        await evalIn(page, `globalThis.__releasePendingChat?.()`);
+        const cleared = await waitFor(() => evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0`), { budgetMs: 10_000, pollMs: 50 });
+        if (!cleared) throw new Error('Lock did not clear the chat');
+        const released = await evalIn(page, `
+          globalThis.__pendingChat.resolve({ ok: true, content: 'STALE-PRE-LOCK-REPLY' });
+          globalThis.__pendingChat.promise`, true);
+        if (released?.content !== 'STALE-PRE-LOCK-REPLY') throw new Error('Pending chat reply did not arrive after lock');
         await new Promise((r) => setTimeout(r, 120));
         const preLockDiscarded = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0 && !(document.getElementById('actor-chat-messages')?.textContent || '').includes('STALE-PRE-LOCK-REPLY')`);
         rec.check('pre-lock in-flight App actor reply is discarded after lock clears the transcript', !!preLockDiscarded);

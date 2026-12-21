@@ -86,6 +86,7 @@ const launch = async ({ chrome, mdns = true, allInterfaces = false, resourceMetr
   } });
   profile = mkdtempSync(join(tmpdir(), 'peerd-cluster-'));
   browser = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     '--disable-background-networking', '--disable-component-update',
     ...(allInterfaces ? ['--use-fake-device-for-media-stream'] : []),
     ...(!mdns ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
