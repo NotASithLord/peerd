@@ -15,6 +15,7 @@
 // Env:    CHROME_PATH or CHROME — explicit Chrome/Chromium binary.
 // Exit:   0 if both peers link AND each hears the other's gossip; 1 otherwise.
 
+import { attach, evalIn } from './e2e-harness.mjs';
 import { sandboxLaunchArgs } from './sandbox-launch.mjs';
 import { installPeerTransportDiagnostics } from './peer-transport-diagnostics.mjs';
 import { resolve, join, dirname, extname, delimiter, sep } from 'node:path';
@@ -74,11 +75,12 @@ process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
 const waitForCdpPort = async () => {
   const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 120; i++) {
+  const signal = AbortSignal.timeout(RESULT_BUDGET_MS);
+  while (!signal.aborted) {
     try {
       const port = parseInt(readFileSync(portFile, 'utf8').split('\n')[0], 10);
       if (port > 0) {
-        const r = await fetch(`http://127.0.0.1:${port}/json/version`);
+        const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal });
         if (r.ok) return port;
       }
     } catch { /* not up yet */ }
@@ -87,15 +89,12 @@ const waitForCdpPort = async () => {
   throw new Error('CDP endpoint never came up');
 };
 
-const attach = async (wsUrl) => {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-  let id = 0; const pending = new Map(); const events = [];
+const connectPeer = async (wsUrl) => {
+  const events = [];
   const requests = new Map();
   const record = (event) => { events.push({ at: Date.now(), event }); if (events.length > 64) events.shift(); };
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
+  // A closed tab must fail the test even if Chrome never sends a reply.
+  const connection = await attach(wsUrl, (_method, _params, m) => {
     if (m.method === 'Runtime.exceptionThrown') record('EXC ' + (m.params?.exceptionDetails?.exception?.description || m.params?.exceptionDetails?.text));
     if (m.method === 'Runtime.consoleAPICalled') record('CONSOLE ' + m.params?.type + ' ' + (m.params.args || []).map((a) => a.value || a.description || a.type).join(' ').slice(0, 2000));
     if (m.method === 'Network.requestWillBeSent') {
@@ -115,25 +114,21 @@ const attach = async (wsUrl) => {
     if (m.method === 'Network.webSocketHandshakeResponseReceived') record('WEBSOCKET HANDSHAKE ' + m.params.response.status);
     if (m.method === 'Network.webSocketFrameError') record('WEBSOCKET ERROR ' + m.params.errorMessage);
     if (m.method === 'Network.webSocketClosed') record('WEBSOCKET CLOSED ' + m.params.requestId);
-  };
-  const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
-  const evaluate = async (expression) => {
-    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    return r.result?.result?.value;
-  };
+  }, { commandTimeoutMs: RESULT_BUDGET_MS });
+  const evaluate = (expression) => evalIn(connection, expression, true);
   const diagnostics = async () => ({
     page: await evaluate(`({ url: location.href, readyState: document.readyState,
       boot: window.__DWEB_BOOT__ ?? null, transport: window.__DWEB_TRANSPORT__ ?? [], title: document.title })`),
     requests: [...requests.values()], events,
   });
-  return { send, evaluate, close: () => ws.close(), events, diagnostics };
+  return { send: connection.send, evaluate, close: connection.close, events, diagnostics };
 };
 
 // Open a fresh tab pointed at `url`, with Runtime/Page enabled before nav so
 // load-time import errors surface instead of a silent blank.
 const openPeer = async (cdpPort, url) => {
-  const created = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
-  const peer = await attach(created.webSocketDebuggerUrl);
+  const created = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(RESULT_BUDGET_MS) })).json();
+  const peer = await connectPeer(created.webSocketDebuggerUrl);
   await peer.send('Runtime.enable');
   await peer.send('Page.enable');
   await peer.send('Network.enable');
@@ -143,8 +138,8 @@ const openPeer = async (cdpPort, url) => {
       + `(${installPeerTransportDiagnostics.toString()})();`,
   });
   const navigation = await peer.send('Page.navigate', { url });
-  if (navigation.error || navigation.result?.errorText) {
-    throw new Error('peer navigation failed: ' + JSON.stringify(navigation.error ?? navigation.result));
+  if (navigation.errorText) {
+    throw new Error('peer navigation failed: ' + JSON.stringify(navigation));
   }
   return peer;
 };
@@ -216,7 +211,7 @@ const main = async () => {
     const [ja, jb] = await Promise.all([alice.evaluate(reportExpr), bob.evaluate(reportExpr)]);
     a = ja ? JSON.parse(ja) : a;
     b = jb ? JSON.parse(jb) : b;
-    if (a?.error || b?.error) break;
+    if (a?.error || b?.error || Date.now() >= deadline) break;
     if (done(a) && done(b)) {
       const a2aNote = (a2a || conv) ? ` · ${conv ? 'standing conversation' : 'a2a ask/reply'} ✓ (alice⇐"${a.askReply}", bob⇐"${b.askReply}")` : '';
       console.log(`[twopeer] ✅ PASS — alice⇄bob meshed (alice linked ${a.linked}/heard ${a.heard}, bob linked ${b.linked}/heard ${b.heard})${a2aNote}`);

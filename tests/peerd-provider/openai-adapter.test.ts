@@ -4,6 +4,7 @@
 
 import { describe, test, expect } from 'bun:test';
 import { callOpenAi, openaiAdapter, DEFAULT_MODEL } from '../../extension/peerd-provider/adapters/openai.js';
+import { providerMetadata } from '../../extension/peerd-provider/metadata.js';
 import { ProviderHttpError, ProviderKeyMissingError, ProviderUsageLimitError } from '../../extension/peerd-provider/errors.js';
 import { makeModelEgress } from './model-egress-fixture';
 
@@ -46,6 +47,8 @@ describe('the adapter descriptor', () => {
     expect('vaultSecretName' in openaiAdapter).toBe(false);
     expect('endpoint' in openaiAdapter).toBe(false);
     expect(openaiAdapter.defaultModel).toBe(DEFAULT_MODEL);
+    expect(openaiAdapter.defaultRunnerModel).toBe('gpt-5.4-mini');
+    expect(providerMetadata('openai')?.defaultRunnerModel).toBe(openaiAdapter.defaultRunnerModel);
     expect(typeof openaiAdapter.call).toBe('function');
   });
 });
