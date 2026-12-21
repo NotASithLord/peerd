@@ -8339,31 +8339,27 @@ export const STATES = [
         appId = created?.id ?? null;
         rec.check('one click adds the game as an imported App named from its title',
           created?.name === 'Turtle Run' && created?.source === 'imported', JSON.stringify(created));
-        const stored = appId ? await evalIn(page, `(async () => {
+        // The import removes its temporary files before it opens the App tab.
+        const appTab = await waitFor(async () => (await (await fetch(`http://127.0.0.1:${ctx.port}/json`)).json())
+          .find((target) => target.url.includes('engine-tabs/app-tab') && appId && target.url.includes(appId)) ?? null,
+        { budgetMs: 15_000, pollMs: 100 });
+        rec.check('the add opens the new App in its own tab', !!appTab);
+        const stored = appId && appTab ? await evalIn(page, `(async () => {
           const { opfsHelpers } = await import('/peerd-engine/opfs.js');
           const files = opfsHelpers(['peerd-apps', ${JSON.stringify(appId)}]);
-          const read = async (path) => [...await files.readBytes(path)];
           return {
-            wasm: await read('game.wasm'),
-            manifest: JSON.parse(new TextDecoder().decode(new Uint8Array(await read('peerd.json')))),
+            wasm: [...await files.readBytes('game.wasm')],
+            manifest: JSON.parse(new TextDecoder().decode(await files.readBytes('peerd.json'))),
+            staged: (await opfsHelpers(['peerd-app-uploads']).list()).length,
             git: await files.readBytes('.git/config').then(() => true, () => false),
           };
         })()`, true) : null;
-        // why wait: the catalog row appears before the route removes the staging folder.
-        const staging = await waitFor(() => evalIn(page, `import('/peerd-engine/opfs.js')
-          .then(({ opfsHelpers }) => opfsHelpers(['peerd-app-uploads']).list())
-          .then((files) => files.length === 0 ? 'empty' : null)`, true), { budgetMs: 20_000, pollMs: 100 });
-        if (stored) stored.staging = staging;
         rec.check('the App keeps the exact WebAssembly bytes and declares wasm-core',
           JSON.stringify(stored?.wasm) === JSON.stringify([...wasm])
             && JSON.stringify(stored?.manifest?.runtime) === JSON.stringify({ schema: 1, target: 'browser-app', requires: ['wasm-core'] }),
           JSON.stringify(stored));
         rec.check('the picked .git folder stays out and the staging folder is gone',
-          stored?.git === false && stored?.staging === 'empty', JSON.stringify(stored));
-        const appTab = await waitFor(async () => (await (await fetch(`http://127.0.0.1:${ctx.port}/json`)).json())
-          .find((target) => target.url.includes('engine-tabs/app-tab') && target.url.includes(appId ?? '-')) ?? null,
-        { budgetMs: 15_000, pollMs: 100 });
-        rec.check('the add opens the new App in its own tab', !!appTab);
+          stored?.git === false && stored?.staged === 0, JSON.stringify(stored));
         await page.send('Page.bringToFront');
         const notice = await waitFor(() => evalIn(page, `document.querySelector('.library-notice')?.textContent ?? null`),
           { budgetMs: 10_000, pollMs: 80 });
