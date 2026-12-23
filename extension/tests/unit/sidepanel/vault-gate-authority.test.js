@@ -107,7 +107,13 @@ describe('sidepanel.vault-gate look and copy', () => {
         expect(root.querySelector('h2')?.textContent).toBe('Set up Peerd');
         expect(root.textContent).toContain('Create a vault with a passkey or a security key. '
           + 'It encrypts your keys and secrets on this computer. There is no passphrase to remember.');
-        expect(root.querySelector('.auth-actions button')?.classList.contains('primary')).toBe(true);
+        const primary = /** @type {HTMLButtonElement | null} */ (root.querySelector('.auth-actions button'));
+        const passphraseLink = /** @type {HTMLButtonElement | undefined} */ (
+          [...root.querySelectorAll('button')].find((button) => button.textContent === 'Use a passphrase instead'));
+        expect(primary?.classList.contains('primary')).toBe(true);
+        expect(primary?.disabled).toBe(true);
+        expect(primary?.textContent).toBe('Preparing secure setup…');
+        expect(passphraseLink?.disabled).toBe(false);
       }
       openPassphraseSetup(root);
       noOldBrand(root);
@@ -520,7 +526,10 @@ if (HAVE_VIRTUAL_AUTHENTICATOR) describe('sidepanel.vault-gate post-credential a
         button.textContent?.includes('this device')
         || button.textContent?.includes('Touch ID')
         || button.textContent?.includes('Windows Hello'));
-      await waitFor(() => platformButton() !== undefined);
+      await waitFor(() => {
+        const b = /** @type {HTMLButtonElement | undefined} */ (platformButton());
+        return !!b && !b.disabled;
+      });
       /** @type {HTMLButtonElement} */ (platformButton()).click();
 
       await waitFor(() => root.textContent?.includes(
@@ -640,7 +649,9 @@ describe('B41-B43: vault gate copy, enrollment errors, and prompt spacing', () =
     const origPlatform = pkc.isUserVerifyingPlatformAuthenticatorAvailable;
     const origCaps = pkc.getClientCapabilities;
     const origCreate = navigator.credentials.create;
-    pkc.isUserVerifyingPlatformAuthenticatorAvailable = async () => true;
+    /** @type {(v: boolean) => void} */ let resolveProbe = () => {};
+    const probePromise = new Promise((resolve) => { resolveProbe = resolve; });
+    pkc.isUserVerifyingPlatformAuthenticatorAvailable = () => probePromise;
     pkc.getClientCapabilities = async () => ({ 'extension:prf': true, userVerifyingPlatformAuthenticator: true });
     const fakeCred = () => ({
       rawId: new Uint8Array(16).fill(7).buffer,
@@ -653,6 +664,13 @@ describe('B41-B43: vault gate copy, enrollment errors, and prompt spacing', () =
     /** @type {(v: any) => void} */ let resolveCreate = () => {};
     /** @type {(e: any) => void} */ let rejectCreate = () => {};
     /** @type {(v: any) => void} */ let resolveInit = () => {};
+    navigator.credentials.create = () => {
+      createCalls += 1;
+      return new Promise((resolve, reject) => {
+        resolveCreate = resolve;
+        rejectCreate = reject;
+      });
+    };
     const send = async (/** @type {Message} */ message) => {
       if (message.type === 'vault/initializeWithPasskey') {
         return new Promise((resolve) => { resolveInit = resolve; });
@@ -664,16 +682,15 @@ describe('B41-B43: vault gate copy, enrollment errors, and prompt spacing', () =
       const findBtn = (/** @type {(t: string) => boolean} */ match) =>
         /** @type {HTMLButtonElement | undefined} */ ([...root.querySelectorAll('button')]
           .find((b) => match(b.textContent ?? '')));
-      await waitFor(() => !!findBtn((t) => t === 'Use a security key'));
+      const pendingBtn = /** @type {HTMLButtonElement | null} */ (root.querySelector('button.primary'));
+      expect(pendingBtn?.disabled).toBe(true);
+      pendingBtn?.click();
+      m.redraw.sync();
+      expect(createCalls).toBe(0);
+      resolveProbe(true);
+      await waitFor(() => findBtn((t) => t === 'Use a security key')?.disabled === false);
 
       // 1. Choose security key -> ceremony, finishing, and cancel all say security key.
-      navigator.credentials.create = () => {
-        createCalls += 1;
-        return new Promise((resolve, reject) => {
-          resolveCreate = resolve;
-          rejectCreate = reject;
-        });
-      };
       findBtn((t) => t === 'Use a security key')?.click();
       m.redraw.sync();
       expect(root.textContent).toContain('Waiting for security key…');

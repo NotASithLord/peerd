@@ -157,7 +157,7 @@ const needsSetupStatusRecheck = (reply) => {
  * @property {'idle'|'ceremony'|'finishing'} passkeyStage
  * @property {boolean} showPassphrase
  * @property {boolean} forcePassphrase
- * @property {boolean} probeStarted
+ * @property {'idle'|'running'|'done'} probeStage
  * @property {CapabilityProbe|null} probe
  * @property {boolean} needsStatusRecheck
  * @property {boolean} checkingStatus
@@ -188,11 +188,9 @@ export const VaultGate = {
     // PrfNotSupported result so the user is never stranded.
     vnode.state.forcePassphrase = false;
     // Capability probe → enrollment plan (pure planEnrollment). null
-    // while the async probes run (they resolve in milliseconds — well
-    // before a human can click); the UI renders the generic single
-    // passkey button meanwhile, which is the legacy behavior.
+    // until the async probe finishes; passkey setup waits for 'done'.
     vnode.state.probe = null;
-    vnode.state.probeStarted = false;
+    vnode.state.probeStage = 'idle';
     vnode.state.needsStatusRecheck = false;
     vnode.state.checkingStatus = false;
     vnode.state.confirmedVault = null;
@@ -255,20 +253,20 @@ export const VaultGate = {
     // vault snapshot; otherwise the post-credential request can appear stuck
     // behind a cold service-worker module graph.
     const backendReady = state.hydrated === true;
-    if (backendReady && !ui.probeStarted) {
-      ui.probeStarted = true;
+    if (backendReady && ui.probeStage === 'idle') {
+      ui.probeStage = 'running';
       loadVaultUi().then(({ probeWebAuthnCapabilities }) => probeWebAuthnCapabilities())
-        .then((probe) => { ui.probe = probe; m.redraw(); })
-        .catch(() => { /* keep the generic passkey path */ });
+        .then((probe) => { ui.probe = probe; }, () => { /* keep the generic passkey path */ })
+        .finally(() => { ui.probeStage = 'done'; m.redraw(); });
     }
     const backendWait = () => (!backendReady ? m('p.muted', {
       role: 'status',
       'aria-live': 'polite',
     }, 'Starting the secure vault service. This may take a moment on first launch…') : null);
     const webauthnAvailable = isWebAuthnAvailable();
-    // What this machine offers, per the capability probe. null while the
-    // probe is in flight → the generic single passkey button (legacy).
+    // Enrollment plan from the capability probe; null if pending or failed.
     const plan = ui.probe ? planEnrollment(ui.probe) : null;
+    const probePending = ui.probeStage !== 'done';
     // Definite client-level "no PRF" (getClientCapabilities) — no
     // authenticator could ever produce the vault KEK through this
     // browser, so sign-up routes straight to the passphrase with honest
@@ -345,7 +343,7 @@ export const VaultGate = {
     // flavor: 'platform' | 'security-key' | undefined (browser's picker).
     /** @param {EnrollFlavor} [flavor] */
     const setupWithPasskey = async (flavor) => {
-      if (isSetupBlocked()) return;
+      if (isSetupBlocked() || ui.probeStage !== 'done') return;
       const usingSecurityKey = flavor === 'security-key';
       ui.error = null;
       ui.errorKind = 'neutral';
@@ -619,9 +617,8 @@ export const VaultGate = {
       const selectedSecurityKey = ui.activeFlavor === 'security-key'
         || (!ui.activeFlavor && securityKeyOnly);
       if (usePasskeySignup) {
-        // Ordered choices from the pure plan. Probe still in flight (or
-        // failed) → [undefined] = one generic button driving the
-        // browser's full picker, exactly the pre-probe behavior.
+        // Ordered choices from the pure plan; probe failure falls back
+        // to [undefined] (one generic button). While probing, it stays disabled.
         const passkeyBusyLabel = ui.passkeyStage === 'finishing'
           ? 'Finishing setup…'
           : selectedSecurityKey ? 'Waiting for security key…' : 'Waiting for passkey…';
@@ -652,9 +649,9 @@ export const VaultGate = {
           m('.auth-actions', [
             ...paths.map((flavor, i) => m(i === 0 ? 'button.primary' : 'button.secondary', {
               type: 'button',
-              disabled: setupBlocked,
+              disabled: setupBlocked || probePending,
               onclick: () => setupWithPasskey(flavor),
-            }, !backendReady ? 'Preparing secure setup…'
+            }, (!backendReady || probePending) ? 'Preparing secure setup…'
               : (ui.busy && (ui.activeFlavor === flavor || paths.length === 1))
                 ? passkeyBusyLabel
                 : buttonLabel(flavor, i === 0))),
