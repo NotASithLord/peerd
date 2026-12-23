@@ -3,6 +3,8 @@
 // keep request/response semantics in this heap; the service worker owns the
 // fixed destination, credential, transport limits, and response stream.
 
+import { withDeadline } from '/shared/cold-util.js';
+
 const failureFrom = (/** @type {any} */ result, /** @type {string} */ fallback) => {
   const error = result?.code === 'model-egress-connect-failed'
     ? new TypeError(result?.error ?? result.code)
@@ -24,9 +26,10 @@ const failureFrom = (/** @type {any} */ result, /** @type {string} */ fallback) 
  * @param {(request:{streamId:string})=>Promise<any>} [deps.readLocalGeneration]
  * @param {(request:{streamId:string})=>Promise<any>} [deps.cancelLocalGeneration]
  * @param {(request:{providerId:string,modelId:string})=>Promise<any>} [deps.readModelContext]
+ * @param {number} [deps.drainMs]
  */
 export const createActorModelEgress = ({
-  openInference, readInferenceChunk, cancelInference,
+  openInference, readInferenceChunk, cancelInference, drainMs = 5_000,
   openLocalGeneration, readLocalGeneration, cancelLocalGeneration,
   readModelContext = async () => ({
     ok: false, code: 'actor-model-context-unavailable', outcomeKnown: true,
@@ -38,8 +41,15 @@ export const createActorModelEgress = ({
     return result.value;
   };
 
+  /** @type {ReadableStream<Uint8Array>|null} */
+  let previousBody = null;
   return Object.freeze({
     openInference: async (/** @type {any} */ request) => {
+      // why: a parser can stop at [DONE] before the worker frees the model slot at EOF.
+      const prior = previousBody;
+      if (prior && !prior.locked) {
+        await withDeadline(() => prior.pipeTo(new WritableStream()), drainMs, () => null).catch(() => {});
+      }
       const opened = await checked(openInference({
         providerId: request.providerId,
         modelId: request.modelId,
@@ -85,6 +95,7 @@ export const createActorModelEgress = ({
         cancel: close,
       }) : null;
       if (!body) void close();
+      previousBody = body;
       return new Response(body, {
         status: Number(opened.status),
         statusText: typeof opened.statusText === 'string' ? opened.statusText : '',

@@ -108,6 +108,10 @@ const validateAppPath = (path) => {
   return path;
 };
 
+// why: listFiles adds one slash. File maps use relative paths.
+const requestedAppPath = (/** @type {string} */ path) =>
+  validateAppPath(typeof path === 'string' && path.startsWith('/') ? path.slice(1) : path);
+
 /** @param {string} path @param {string|Uint8Array<ArrayBuffer>} stored @param {'text'|'binary'} kind */
 const validateRuntimeData = (path, stored, kind) => {
   if (!APP_DATA_PATH_RE.test(path)) return;
@@ -228,7 +232,7 @@ const readAppFiles = async (opfs) => {
  * @param {ReturnType<typeof import('./app-tab-tracker.js').createAppTabTracker>} deps.tracker
  * @param {() => void | Promise<void>} [deps.beforeOpfsMutation]
  * @param {typeof opfsForApp} [deps.opfsForApp]
- * @param {(appId:string)=>void|Promise<void>} [deps.onManifestMutation]
+ * @param {(appId:string,writerSessionId?:string)=>void|Promise<void>} [deps.onManifestMutation]
  * @param {(ownerSessionId:string,record:any)=>Promise<string>} [deps.resolveOwnerRoot]
  * @param {ReturnType<typeof import('/peerd-engine/repository.js').createRepositoryService>} deps.repositories
  * @param {Pick<typeof import('/peerd-egress/background.js').idb, 'del'|'get'|'getAllKeys'|'put'>} [deps.idb]
@@ -485,9 +489,9 @@ export const createAppClient = ({
     return run;
   };
 
-  /** Derive again when a write changed peerd.json or a declared art file.
-   * @param {string} appId @param {string} path */
-  const refreshArtAfterWrite = async (appId, path) => {
+  /** @param {string} appId @param {string} path @param {string} [sessionId] */
+  const afterFileChange = async (appId, path, sessionId) => {
+    if (path === 'peerd.json') await onManifestMutation(appId, sessionId);
     if (!artHost) return;
     if (path !== 'peerd.json') {
       if (APP_DATA_PATH_RE.test(path)) return;
@@ -707,10 +711,7 @@ export const createAppClient = ({
     });
   };
 
-  /**
-   * Update an existing app. `html` is the convenience for editing the
-   * entry file; `path`+`content` updates an arbitrary file. The tab
-   * reloads either way so the user sees the result.
+  /** Update the entry or one other App file.
    * @param {{ appId?: string, name?: string, html?: string, path?: string,
    *   content?: unknown, tags?: string[], entryFile?: string, sessionId?: string,
    *   signal?: AbortSignal }} [opts]
@@ -739,14 +740,9 @@ export const createAppClient = ({
       if (!entryReplacement && !(await currentFileSizes(opfs)).has(nextEntry)) {
         throw new AppFileContentError(`entryFile not in files: ${nextEntry}`);
       }
-      if (entryReplacement?.kind === 'binary') {
+      if (entryReplacement ? entryReplacement.kind === 'binary'
+        : isBinaryAppFile(nextEntry, await opfs.readBytes(nextEntry), rec.fileKinds?.[nextEntry])) {
         throw new AppFileContentError(`entryFile must be text: ${nextEntry}`);
-      }
-      if (!entryReplacement) {
-        const entryBytes = await opfs.readBytes(nextEntry);
-        if (isBinaryAppFile(nextEntry, entryBytes, rec.fileKinds?.[nextEntry])) {
-          throw new AppFileContentError(`entryFile must be text: ${nextEntry}`);
-        }
       }
 
       const nextKinds = { ...(rec.fileKinds ?? {}) };
@@ -770,15 +766,13 @@ export const createAppClient = ({
 
     if (!updated) return null;
     if (sessionId) await registry.setDefaultForSession(sessionId, id);
-    if (path === 'peerd.json') await onManifestMutation(id);
-    if (typeof path === 'string' && content !== undefined) await refreshArtAfterWrite(id, path);
+    if (typeof path === 'string' && content !== undefined) await afterFileChange(id, path, sessionId);
     await tracker.reloadTab(id).catch(() => {});
     return updated;
   };
 
   /** @param {string} id @param {string} path @param {unknown} content @param {AbortSignal} [signal] */
   const writeFileUnlocked = async (id, path, content, signal) => {
-    validateAppPath(path);
     const replacement = { path, ...normalizeFileContent(path, content) };
     const rec = await requireApp(id);
     if (path === rec.entryFile && replacement.kind === 'binary') {
@@ -799,42 +793,30 @@ export const createAppClient = ({
   /** Write a single file in the app's OPFS subdir.
    * @param {{ appId?: string, path: string, content: unknown, sessionId?: string,
    *   reload?: boolean, signal?: AbortSignal, invalidateDweb?: boolean }} args */
-  const writeFile = async ({ appId, path, content, sessionId, reload = true, signal, invalidateDweb = true }) => {
-    validateAppPath(path);
+  const writeFile = async ({ appId, path: requested, content, sessionId, reload = true, signal, invalidateDweb = true }) => {
+    const path = requestedAppPath(requested);
     normalizeFileContent(path, content);
     if (!invalidateDweb && !APP_DATA_PATH_RE.test(path)) throw new AppFileContentError('Only runtime data can retain App consent');
     const id = await resolveId({ sessionId, appId });
     const result = await withMutation(id, () => writeFileUnlocked(id, path, content, signal), invalidateDweb);
-    if (path === 'peerd.json') await onManifestMutation(id);
-    await refreshArtAfterWrite(id, path);
-    // why: a following actor write must not invalidate a document still
-    // reloading. Wait outside the consent/repository lanes so attach can finish.
+    await afterFileChange(id, path, sessionId);
+    // why: release both locks before the tab attaches.
     if (reload) await tracker.reloadTab(id).catch(() => {});
     return result;
   };
 
-  /**
-   * Compare and write under the App/repository transaction lane.
-   * @param {{appId?:string,path:string,content:string,sessionId?:string,
-   *   expectedExists:boolean,expectedContent:string,signal?:AbortSignal,reload?:boolean}} args
-   */
+  /** @param {{appId?:string,path:string,content:string,sessionId?:string,
+   *   expectedExists:boolean,expectedContent:string,signal?:AbortSignal,reload?:boolean}} args */
   const compareAndWriteFile = async ({
-    appId, path, content, sessionId, expectedExists, expectedContent, signal, reload = true,
+    appId, path: requested, content, sessionId, expectedExists, expectedContent, signal, reload = true,
   }) => {
+    const path = requestedAppPath(requested);
     const id = await resolveId({ sessionId, appId });
     const result = await withMutation(id, async () => {
-      validateAppPath(path);
       let exists = true;
       let source = '';
-      try {
-        const rec = await registry.get(id);
-        if (!rec) throw new Error(`app not found: ${id}`);
-        const bytes = await guardedOpfsForApp(id).readBytes(path);
-        if (isBinaryAppFile(path, bytes, rec.fileKinds?.[path])) {
-          throw new AppBinaryFileError(path);
-        }
-        source = new TextDecoder().decode(bytes);
-      } catch (cause) {
+      try { source = await readFile({ appId: id, path }); }
+      catch (cause) {
         if (/** @type {{name?:string}} */ (cause)?.name !== 'NotFoundError') throw cause;
         exists = false;
       }
@@ -850,17 +832,15 @@ export const createAppClient = ({
       return { ok: true, value: await writeFileUnlocked(id, path, content, signal) };
     });
     if (result.ok) {
-      if (path === 'peerd.json') await onManifestMutation(id);
-      await refreshArtAfterWrite(id, path);
-      // why: preserve the same settled reload boundary as an ordinary write.
+      await afterFileChange(id, path, sessionId);
       if (reload) await tracker.reloadTab(id).catch(() => {});
     }
     return result;
   };
 
   /** @param {{ appId?: string, path: string, sessionId?: string }} args */
-  const readFile = async ({ appId, path, sessionId }) => {
-    validateAppPath(path);
+  const readFile = async ({ appId, path: requested, sessionId }) => {
+    const path = requestedAppPath(requested);
     const id = appId || await resolveId({ sessionId });
     const rec = await requireApp(id);
     const bytes = await guardedOpfsForApp(id).readBytes(path);
@@ -1031,8 +1011,8 @@ export const createAppClient = ({
 
   /** @param {{ appId?: string, path: string, sessionId?: string, reload?: boolean,
    *   signal?: AbortSignal, invalidateDweb?: boolean }} args */
-  const deleteFile = async ({ appId, path, sessionId, reload = true, signal, invalidateDweb = true }) => {
-    validateAppPath(path);
+  const deleteFile = async ({ appId, path: requested, sessionId, reload = true, signal, invalidateDweb = true }) => {
+    const path = requestedAppPath(requested);
     if (!invalidateDweb && !APP_DATA_PATH_RE.test(path)) throw new AppFileContentError('Only runtime data can retain App consent');
     const id = await resolveId({ sessionId, appId });
     await withMutation(id, async () => {
@@ -1051,8 +1031,7 @@ export const createAppClient = ({
         return rollbackMutation(error, () => opfs.write(path, backup), id, rec);
       }
     }, invalidateDweb);
-    if (path === 'peerd.json') await onManifestMutation(id);
-    await refreshArtAfterWrite(id, path);
+    await afterFileChange(id, path, sessionId);
     if (reload) await tracker.reloadTab(id).catch(() => {});
   };
 

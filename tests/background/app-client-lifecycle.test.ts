@@ -326,15 +326,14 @@ describe('App OPFS lifecycle posture', () => {
 
 describe('App executable identity mutations', () => {
   const fixture = (trackerOverrides: Record<string, any> = {}) => {
-    const events: string[] = [];
-    let record: any = { id: 'app-1', entryFile: 'index.html', fileKinds: {
-      'index.html': 'text', 'data/state.json': 'text',
-    } };
+    const events: (string | undefined)[] = [];
+    let record: any = { id: 'app-1', entryFile: 'index.html', fileKinds: { 'index.html': 'text', 'data/state.json': 'text' } };
     const files = new Map<string, Uint8Array>([
       ['index.html', new TextEncoder().encode('old')],
       ['data/state.json', new TextEncoder().encode('{"local":true}')],
     ]);
     const client = createAppClient({
+      onManifestMutation: (id, writer) => { events.push(id, writer); },
       registry: { get: async () => record, update: async (_id: string, patch: any) => {
         record = { ...record, ...patch }; return record;
       } } as any,
@@ -425,21 +424,23 @@ describe('App executable identity mutations', () => {
 
   test.each(['write', 'compare-and-write'] as const)(
     '%s retains a committed byte receipt if the subsequent reload fails', async (method) => {
-      const { client, files } = fixture({ reloadTab: async () => { throw new Error('tab closed'); } });
-      const result = method === 'write'
-        ? await client.writeFile({ appId: 'app-1', path: 'index.html', content: 'written' })
-        : await client.compareAndWriteFile({ appId: 'app-1', path: 'index.html', content: 'written',
-          expectedExists: true, expectedContent: 'old' });
+      const { client, files, events } = fixture({ reloadTab: async () => { throw new Error('tab closed'); } });
+      const file = { appId: 'app-1', path: '/index.html', content: 'written' };
+      const result = method === 'write' ? await client.writeFile(file)
+        : await client.compareAndWriteFile({ ...file, expectedExists: true, expectedContent: 'old' });
       expect(result).toEqual(method === 'write'
         ? { bytesWritten: 7, kind: 'text' } : { ok: true, value: { bytesWritten: 7, kind: 'text' } });
       expect(new TextDecoder().decode(files.get('index.html'))).toBe('written');
+      expect(events).toEqual(['rotate', 'repository']);
+      expect(await client.readFile(file)).toBe('written');
+      await expect(client.readFile({ ...file, path: '//index.html' })).rejects.toThrow('app file path');
     },
   );
 
-  test('executable writes rotate before acquiring the repository lane', async () => {
+  test('manifest writes rotate before the repository lock and identify the writer', async () => {
     const { client, events } = fixture();
-    await client.writeFile({ appId: 'app-1', path: 'index.html', content: 'new', reload: false });
-    expect(events).toEqual(['rotate', 'repository']);
+    await client.writeFile({ appId: 'app-1', path: '/peerd.json', content: '{}', sessionId: 'actor-1', reload: false });
+    expect(events).toEqual(['rotate', 'repository', 'app-1', 'actor-1']);
   });
 
   test('only exact valid runtime JSON may retain consent, never executable bytes', async () => {
