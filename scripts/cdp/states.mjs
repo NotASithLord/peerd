@@ -11362,7 +11362,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
               chat.replies.push({ checkOnly: !!message.checkOnly, ackPending: !!message.ackPending, reply });
               if (id && id === chat.id) chat.reply = reply;
             }
-            if (message?.type === 'app/editor-write') globalThis.__writeReply = reply;
+            if (message?.type === 'app/editor-write') globalThis.__writeReply = { ...reply, path: message.path };
             return reply;
           };
         })()`, true);
@@ -11448,8 +11448,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await rec.visualPage('app-editor-invalid-json', page);
         const repairedJson = '{"saved":true,"repaired":true}';
         await replaceDraft(repairedJson);
-        // why: the successful save clears this banner after replacing the OPFS
-        // file. Reading a File snapshot during that replacement can fail.
+        // The editor clears the error after it replaces the file.
         const repaired = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
           && await savedText('data/first.json') === repairedJson, { budgetMs: 10_000, pollMs: 100 });
         rec.check('valid JSON saves through the same editor after repair', !!repaired);
@@ -11518,9 +11517,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           JSON.stringify(lockedChatState));
         await evalIn(page, `document.getElementById('actor-chat-close').click()`);
         await replaceDraft(lockedDraft);
-        const savedWhileLocked = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
-          && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked);
+        // The error can stay hidden while the editor replaces the file.
+        const savedWhileLocked = await waitFor(() => evalIn(page, `globalThis.__writeReply?.ok && globalThis.__writeReply.path === 'index.html'
+          && document.getElementById('app-save-status').hidden`), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked && await savedText('index.html') === lockedDraft);
         const beforeLockedChat = ctx.modelCallCount();
         await evalIn(page, `(() => {
           if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();

@@ -39,7 +39,7 @@ import {
 import { structuredClonePayloadBytes } from '/shared/structured-clone-size.js';
 import { ACTOR_LOOP_EVENT_BYTES } from '/shared/actor-channel-protocol.js';
 import { normalizeApiOrigin } from '/shared/api-origin.js';
-import { parsePodShell, podGitRemoteIntents } from '/peerd-engine/authority.js';
+import { podCommandForCall } from '/peerd-engine/authority.js';
 import { bindRepositoryToolAuthority } from './repository-tool-authority.js';
 import { bindVmToolAuthority } from './vm-tool-authority.js';
 import { bindNotebookToolAuthority } from './notebook-tool-authority.js';
@@ -2027,17 +2027,16 @@ export const makeOffscreenActorClient = ({
       /** @type {any} */ boundGrant = null,
     ) => {
       const grant = grantFor(msg, sender, boundGrant);
-      const entry = await domainEntry(grant, msg, 'pod', [
-        'podId', ...(typeof msg.command === 'string' ? ['command'] : []),
-      ]);
-      const boundPodId = entry?.ctx?.actorType === 'pod'
-        ? entry.ctx.actorInstanceId : null;
-      if (!entry || boundPodId && msg.podId !== undefined && msg.podId !== boundPodId
+      const entry = await domainEntry(grant, msg, 'pod', ['podId'], ['command']);
+      const boundPodId = entry?.ctx?.actorType === 'pod' ? entry.ctx.actorInstanceId : null;
+      const pod = entry && podCommandForCall(msg.command);
+      if (!pod || entry.domainState.pod || boundPodId && msg.podId !== undefined && msg.podId !== boundPodId
           || !boundPodId && msg.podId !== entry.args?.podId) {
         return refuseClaimedEntry(entry, {
           ok: false, error: 'pod/resolve: authority mismatch', outcomeKnown: true,
         });
       }
+      entry.domainState.pod = pod;
       const resolve = entry.ctx?.podClient?.resolveId;
       if (typeof resolve !== 'function') {
         return refuseClaimedEntry(entry, {
@@ -2048,10 +2047,7 @@ export const makeOffscreenActorClient = ({
         sessionId: entry.ctx.session?.sessionId, podId: boundPodId ?? msg.podId,
       })));
       const resolvedPodId = exactAuthorityValue(result);
-      if (typeof resolvedPodId === 'string') {
-        entry.domainState.podId = resolvedPodId;
-        if (typeof msg.command === 'string') entry.domainState.command = msg.command;
-      }
+      if (typeof resolvedPodId === 'string') entry.domainState.podId = resolvedPodId;
       return result;
     },
     'pod/read-remote': async (
@@ -2060,7 +2056,7 @@ export const makeOffscreenActorClient = ({
     ) => {
       const grant = grantFor(msg, sender, boundGrant);
       const entry = await domainEntry(grant, msg, 'pod', ['podId']);
-      const intent = entry ? podGitRemoteIntents(entry.domainState.command ?? '')[0] : null;
+      const intent = entry?.domainState.pod?.intent;
       if (!entry || typeof msg.podId !== 'string' || msg.podId !== entry.domainState.podId
           || !intent || intent.url) {
         return refuseClaimedEntry(entry, {
@@ -2081,8 +2077,7 @@ export const makeOffscreenActorClient = ({
     ) => {
       const grant = grantFor(msg, sender, boundGrant);
       const entry = await domainEntry(grant, msg, 'pod', ['op']);
-      const intents = entry ? podGitRemoteIntents(entry.domainState.command ?? '') : [];
-      const intent = intents.length === 1 ? intents[0] : null;
+      const intent = entry?.domainState.pod?.intent;
       const target = intent?.url ?? entry?.domainState?.remote?.url;
       if (!entry || typeof entry.domainState.podId !== 'string'
           || !intent || msg.op !== intent.op || typeof target !== 'string') {
@@ -2124,22 +2119,12 @@ export const makeOffscreenActorClient = ({
         'command', 'podId', 'timeoutMs', 'background', 'remoteGitGrant',
       ]);
       const args = entry?.args;
-      let program;
-      let intents;
-      try {
-        program = parsePodShell(args?.command ?? '');
-        intents = podGitRemoteIntents(args?.command ?? '');
-      } catch {
-        return refuseClaimedEntry(entry, {
-          ok: false, error: 'pod/exec: invalid admitted command', outcomeKnown: true,
-        });
-      }
+      const pod = entry?.domainState.pod;
       const expectedTimeout = Math.min(300_000, Math.max(1, Number(args?.timeoutMs) || 30_000));
-      const expectedBackground = args?.background === true || program.background;
-      const expectedGrant = intents.length === 1
-        ? entry?.domainState?.remoteGitGrant ?? null : null;
-      if (!entry || intents.length > 1 || typeof entry.domainState.podId !== 'string'
-          || msg.command !== args?.command || msg.podId !== entry.domainState.podId
+      const expectedBackground = args?.background === true || pod?.background;
+      const expectedGrant = pod?.intent ? entry.domainState.remoteGitGrant : null;
+      if (!pod?.command || pod.intent && !expectedGrant || typeof entry.domainState.podId !== 'string'
+          || msg.command !== pod.command || msg.podId !== entry.domainState.podId
           || msg.timeoutMs !== expectedTimeout || msg.background !== expectedBackground
           || !sameCanonicalStructuredClone(msg.remoteGitGrant, expectedGrant)) {
         return refuseClaimedEntry(entry, {
