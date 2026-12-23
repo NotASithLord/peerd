@@ -204,7 +204,7 @@ export const makeOriginStateStore = ({ save, onError }) => {
       const error = Object.assign(new Error('origin_state_persistence_failed'), {
         cause,
         endTurn: true,
-        content: "peerd could not safely save this helper's browser authority, so it stopped. Review the open tab, then tell peerd what to do next.",
+        content: "Peerd could not safely save this helper's browser authority, so it stopped. Review the open tab, then tell Peerd what to do next.",
       });
       throw error;
     });

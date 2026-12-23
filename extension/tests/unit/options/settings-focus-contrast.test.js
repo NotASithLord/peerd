@@ -1,10 +1,11 @@
 // @ts-check
 // Settings CSS: a visible keyboard focus ring, and text in the -ink tokens.
 //
-// The toggle, select and "why" button drew focus as a box-shadow in --border
+// The select and "why" button drew focus as a box-shadow in --border
 // (about 1.2:1 against the page: invisible, and none at all in forced-colors
 // mode), and result lines used the fill tokens --ok and --danger (2.3:1 and
-// 3.8:1 on the light theme). The two stylesheets are loaded into the runner
+// 3.8:1 on the light theme). The switch is the shared .pd-switch, so its ring
+// is the shared focus rule. The two stylesheets are loaded into the runner
 // for the duration of a test and removed again.
 
 import { describe, it, expect } from '../../framework.js';
@@ -35,13 +36,32 @@ const ruleFor = (sheet, selector) => {
 };
 
 describe('options.settings-focus-contrast', () => {
-  it('toggle, select and the why-button draw focus as a 2px solid outline', async () => {
+  it('select and the why-button draw focus as a 2px solid outline in the focus token', async () => {
     await withSheets(([, options]) => {
-      for (const selector of ['.set-toggle:focus-visible', '.set-select:focus-visible', '.set-why:focus-visible']) {
+      for (const selector of ['.set-select:focus-visible', '.set-why:focus-visible']) {
         const rule = ruleFor(options, selector);
         expect(rule.style.outline).toContain('2px solid');
+        expect(rule.style.outline).toContain('var(--focus)');
         expect(rule.style.outlineOffset).toBe('2px');
       }
+    });
+  });
+
+  it('the switch takes its focus ring from the shared sheet, with no local rule', async () => {
+    await withSheets(async ([, options]) => {
+      expect([...options.cssRules].some((rule) => rule instanceof CSSStyleRule
+        && rule.selectorText.includes('.set-toggle') && rule.selectorText.includes(':focus'))).toBe(false);
+      const coop = /** @type {HTMLLinkElement} */ (await loadSheet('/shared/coop.css'));
+      try {
+        const rules = [.../** @type {CSSStyleSheet} */ (coop.sheet).cssRules]
+          .filter((rule) => rule instanceof CSSStyleRule);
+        const ring = rules.find((rule) => rule.selectorText.includes('[role="switch"]')
+          && rule.selectorText.endsWith(':focus-visible') && rule.style.outline !== '');
+        expect(ring?.style.outline).toContain('2px solid');
+        expect(ring?.style.outline).toContain('var(--focus)');
+        expect(ruleFor(/** @type {CSSStyleSheet} */ (coop.sheet), 'button.pd-switch[role="switch"]:focus-visible')
+          .style.outlineOffset).toBe('3px');
+      } finally { coop.remove(); }
     });
   });
 

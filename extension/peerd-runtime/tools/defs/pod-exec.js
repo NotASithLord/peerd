@@ -55,7 +55,7 @@ export const podExecTool = composeTool("pod_exec", {
           origins: [new URL(target).origin],
           summary: remoteIntent.op === 'push'
             ? `Allow this one Pod job to push code and commit history to ${target}?`
-            : `Allow this one Pod job to ${remoteIntent.op} ${target} through peerd's audited Git transport?`,
+            : `Allow this one Pod job to ${remoteIntent.op} ${target} through Peerd's audited Git transport?`,
         });
         if (answer !== true && answer !== 'yes_once' && answer !== 'yes_session') {
           return { ok: false, error: `git_${remoteIntent.op}_declined` };

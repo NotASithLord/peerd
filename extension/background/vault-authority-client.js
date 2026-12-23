@@ -51,6 +51,7 @@ const sameLease = (/** @type {any} */ left, /** @type {any} */ right) => !!left 
  * @param {()=>string} [deps.newId]
  * @param {number} [deps.timeoutMs]
  * @param {Record<string,new (...args:any[])=>Error>} [deps.errorTypes]
+ * @param {() => void} [deps.onRevoke]
  */
 export const makeVaultAuthorityClient = ({
   offscreen,
@@ -70,6 +71,7 @@ export const makeVaultAuthorityClient = ({
   newId = () => crypto.randomUUID(),
   timeoutMs = 10 * 60_000,
   errorTypes = {},
+  onRevoke = undefined,
 }) => {
   if (typeof withHost !== 'function' || !kv || !idb || !sessionCache
       || typeof offscreenUrl !== 'string' || typeof workerUrl !== 'string'
@@ -96,7 +98,11 @@ export const makeVaultAuthorityClient = ({
     unlockedAt: 0,
     lockReason: /** @type {'idle'|'manual'|null} */ (null),
   };
-  const snapshot = () => Object.freeze({ ...cached });
+  const snapshot = () => Object.freeze(
+    requestAuthorityRevoked && !cached.locked
+      ? { ...cached, locked: true, unlockedAt: 0 }
+      : { ...cached },
+  );
   // why: advisory status can lag a lock or key mutation behind worker/storage
   // IO. Prepared network headers need a synchronous, host-only revocation
   // fence that cannot become valid again after unlock or host replacement.
@@ -104,8 +110,12 @@ export const makeVaultAuthorityClient = ({
   let requestAuthorityChanges = 0;
   let requestAuthorityRevoked = true;
   const revokeRequestAuthority = () => {
+    const wasRevoked = requestAuthorityRevoked;
     requestAuthorityEpoch += 1;
     requestAuthorityRevoked = true;
+    if (!wasRevoked && typeof onRevoke === 'function') {
+      try { onRevoke(); } catch { /* advisory */ }
+    }
   };
   /** @template T @param {()=>Promise<T>} operation */
   const changeRequestAuthority = async (operation) => {
@@ -234,7 +244,7 @@ export const makeVaultAuthorityClient = ({
     }
     const attempt = (async () => {
       // why: A new heap needs the saved policy before it restores the key.
-      const resumeSuccessor = cached.locked === false;
+      const resumeSuccessor = cached.locked === false && !requestAuthorityRevoked;
       const channelId = `vault-${newId()}`;
       const offer = {
         type: VAULT_AUTHORITY_OFFER,
@@ -500,9 +510,9 @@ export const makeVaultAuthorityClient = ({
       autoLockMs = value;
       if (active || connecting) await invokeAndRefresh('setAutoLockMs', value);
     },
-    isLocked: () => cached.locked,
+    isLocked: () => cached.locked || requestAuthorityRevoked,
     isInitialized: () => cached.initialized,
-    unlockedAt: () => cached.unlockedAt,
+    unlockedAt: () => (requestAuthorityRevoked ? 0 : cached.unlockedAt),
     lockReason: () => cached.lockReason,
     hasRecoveryPassphrase: async () => (await refreshStatus()).hasRecovery,
     subscribe,

@@ -148,6 +148,13 @@ describe('kernel semantic runtime', () => {
     }
     expect(state.controllerCalls()).toBe(2);
     expect(state.controllerCreates()).toBe(1);
+
+    const lockedState = makeRuntime(true);
+    for (const route of ['contacts/set', 'contacts/forget']) {
+      await expect(lockedState.runtime.routes[route]({ did: 'did:key:z1', name: 'X' }, {}))
+        .resolves.toEqual({ ok: false, error: 'vault-locked' });
+    }
+    expect(lockedState.controllerCalls()).toBe(0);
   });
 
   test('Options consent crosses the sealed controller into only the exact journal authority', async () => {
@@ -307,12 +314,10 @@ describe('kernel semantic runtime', () => {
     }
   });
 
-  test('the vault gate precedes storage access for private direct routes', async () => {
+  test('the vault gate precedes storage access for private direct routes while app and contact routes stay open', async () => {
     const state = makeRuntime(true);
     for (const route of [
-      'contacts/list', 'contacts/set', 'contacts/forget', 'memory/export',
-      'apps/list', 'apps/favorite', 'apps/open', 'apps/rename',
-      'skills/list', 'skills/setEnabled', 'skills/remove',
+      'memory/export', 'skills/list', 'skills/setEnabled', 'skills/remove',
     ]) {
       expect(await state.runtime.routes[route]({}, {}))
         .toEqual({ ok: false, error: 'vault-locked' });
@@ -320,6 +325,8 @@ describe('kernel semantic runtime', () => {
     expect(state.io()).toBe(0);
     expect(state.controllerCalls()).toBe(0);
     expect(state.controllerCreates()).toBe(0);
+    expect(await state.runtime.routes['contacts/list']({}, {})).toEqual({ ok: true, contacts: [] });
+    expect(await state.runtime.routes['apps/list']({}, {})).toMatchObject({ ok: true });
   });
 
   test('returns an export above the controller limit without touching the controller', async () => {

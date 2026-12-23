@@ -40,14 +40,15 @@ const STYLE = `
   display: flex;
   flex-direction: row;
   overflow: hidden;
-  --pe-accent: var(--accent, #34d399);
-  --pe-bg: var(--bg, #101112);
-  --pe-bg-elev: var(--bg-elev, #151617);
-  --pe-bg-editor: var(--bg-editor, #080909);
-  --pe-fg: var(--fg, #F3F3EF);
-  --pe-fg-muted: var(--fg-muted, #ABABA6);
-  --pe-border: var(--border, #25272A);
-  --pe-fail: var(--fail, #c43030);
+  --pe-accent: var(--accent, #91A5FF);
+  --pe-bg: var(--bg, #191A23);
+  --pe-bg-elev: var(--bg-elev, #10111A);
+  --pe-bg-editor: var(--bg-editor, #191A23);
+  --pe-fg: var(--fg, #F7F8FC);
+  --pe-fg-muted: var(--fg-muted, #B6B9C9);
+  --pe-border: var(--border, #373947);
+  --pe-fail: var(--fail, #ffa899);
+  --pe-select: var(--tint, #262F54);
 }
 .pe-tree {
   flex: 0 0 180px;
@@ -146,6 +147,12 @@ const STYLE = `
 .pe-host .cm-content { padding: 8px 0; caret-color: var(--pe-accent); }
 .pe-host .cm-gutters { background: var(--pe-bg-editor); border-right: 1px solid color-mix(in srgb, var(--pe-border) 60%, transparent); color: var(--pe-fg-muted); }
 .pe-host .cm-activeLine, .pe-host .cm-activeLineGutter { background: color-mix(in srgb, var(--pe-accent) 5%, transparent); }
+/* why the long selectors: the vendored dark theme sets the selection color
+   with five classes. These rules must outrank it. */
+.pe-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.pe-host .cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.pe-host .cm-editor .cm-content ::selection { background: var(--pe-select); }
+.pe-host .cm-editor .cm-cursor { border-left-color: var(--pe-accent); }
 `;
 
 const injectStyle = () => {

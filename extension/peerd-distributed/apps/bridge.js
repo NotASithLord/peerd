@@ -398,7 +398,7 @@ export const createDwebBridge = ({
       if (typeof rid !== 'string' || !rid.trim()) throw new Error('roomId required');
       const id = rid.trim();
       if (id.length > 64) throw new Error('room name too long (max 64 chars)');
-      if (id === '__proto__' || id === 'constructor' || id === 'toString') throw new Error('reserved room name');
+      if (id === '__proto__' || id === 'constructor' || id === 'toString' || id === 'peerd-agent') throw new Error('reserved room name');
       await reconcileCompensation();
       if (!(await consent(id, request))) throw new Error('denied');
       if (isCancelled(request)) throw new Error('cancelled');
@@ -489,6 +489,7 @@ export const createDwebBridge = ({
     retain: async ({ topic } = {}) => {
       if (!roomId) throw new Error('not in a room');
       const retained = String(topic);
+      if (roomId === 'peerd-agent' && retained === '~card') throw new Error('reserved topic');
       await room('retain', { topic: retained });
       retainedTopics.add(retained);
       return { ok: true };
@@ -498,6 +499,7 @@ export const createDwebBridge = ({
     publish: async ({ topic, data, retain = false } = {}) => {
       if (!roomId) throw new Error('not in a room');
       const publishedTopic = String(topic);
+      if (roomId === 'peerd-agent' && publishedTopic === '~card') throw new Error('reserved topic');
       const r = await room('publish', { topic: publishedTopic, data, retain: !!retain });
       if (retain) retainedTopics.add(publishedTopic);
       return { id: r.id, ts: r.ts };

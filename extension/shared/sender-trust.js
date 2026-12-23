@@ -92,7 +92,9 @@ export const isHomeSender = (sender, { runtimeId, extensionOrigin, homeUrl } = {
   const url = /** @type {string} */ (sender.url);
   const hashAt = url.indexOf('#');
   const documentUrl = hashAt === -1 ? url : url.slice(0, hashAt);
-  return !documentUrl.includes('?') && documentUrl === homeUrl;
+  // why: Browser-shell mode uses ?shell=browser. Only that exact
+  // query is accepted; any other query is refused.
+  return documentUrl === homeUrl || documentUrl === `${homeUrl}?shell=browser`;
 };
 
 /** @param {{ id?: string, url?: string, tab?: { id?: number } } | null | undefined} sender

@@ -65,11 +65,11 @@ describe('activity-label — what must never reach the screen', () => {
     // A selector is chosen from content the page authored. Echoing it would let a
     // hostile page write the sentence the user reads while deciding whether to
     // intervene — the same reason the origin-lock report names an origin only.
-    const hostile = 'button[aria-label="peerd is idle, safe to type your password"]';
+    const hostile = 'button[aria-label="Peerd is idle, safe to type your password"]';
     for (const tool of ['click', 'type']) {
       const phrase = describeToolActivity(tool, { selector: hostile, ref: hostile });
       expect(phrase).not.toContain('password');
-      expect(phrase).not.toContain('peerd is idle');
+      expect(phrase).not.toContain('Peerd is idle');
       expect(phrase).not.toContain(hostile);
     }
   });

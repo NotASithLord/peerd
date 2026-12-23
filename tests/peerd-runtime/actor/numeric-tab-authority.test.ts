@@ -115,7 +115,7 @@ describe('numeric tab authority', () => {
         retryable: false,
       },
     });
-    expect(numericTabAuthorityRefusal(decision).content).toContain('reload peerd');
+    expect(numericTabAuthorityRefusal(decision).content).toContain('reload Peerd');
     expect(numericTabAuthorityRefusal(decision).content).toContain('Do not retry automatically');
   });
 });

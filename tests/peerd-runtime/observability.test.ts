@@ -28,7 +28,7 @@ describe('classifyFailure — the strings the codebase actually produces', () =>
     ["gate_blocked:exposure:'view' is actor-only — message a tab's actor instead", 'policy'],
     ['gate_blocked:confirmation:rejected by user', 'policy'],
     ['hook_blocked:pre-tool-use:matched deny pattern', 'policy'],
-    ['browser_private_network_blocked: peerd does not automate this page', 'policy'],
+    ['browser_private_network_blocked: Peerd does not automate this page', 'policy'],
     ['browser_target_invalid: Browser automation requires an absolute URL.', 'policy'],
     ['browser_target_scheme_blocked: Browser automation only supports http(s) pages.', 'policy'],
     ['User declined the outbound write.', 'policy'],
@@ -65,7 +65,7 @@ describe('classifyFailure — the strings the codebase actually produces', () =>
     ['(the actor produced no text reply)', 'agent'],
     ['TypeError: cannot read properties of undefined', 'internal'],
     // The lifecycle contract's stable result prefixes (PR #314).
-    ['outcome_unknown: This action may have completed, but peerd did not receive confirmation. Check the target before repeating it. (submit_form: request timed out)', 'environment'],
+    ['outcome_unknown: This action may have completed, but Peerd did not receive confirmation. Check the target before repeating it. (submit_form: request timed out)', 'environment'],
     ['interrupted: The read or model call was interrupted. Retrying may incur additional network or model cost. (fetch_url: connection reset)', 'environment'],
     ['cancelled: submit_form was stopped before its effect landed (aborted)', 'aborted'],
     ['outcome_unknown: submit_form was already dispatched and its result is lost. It may have completed — verify the external state before repeating it. Not re-executing automatically.', 'policy'],

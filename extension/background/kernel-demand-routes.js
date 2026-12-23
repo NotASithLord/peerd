@@ -31,12 +31,14 @@ const dispatchFailure = () => ({
  * @param {string} [deps.loadCode]
  * @param {string} [deps.timeoutCode]
  * @param {(name:string,message:any,sender:any)=>Promise<any>|any} [deps.beforeLoad]
+ * @param {(name:string,message:any,sender:any)=>any} [deps.captureContext]
  * @param {{name:string,guards:readonly string[],refusal:()=>any}} [deps.interrupt]
  */
 export const makeKernelDemandRoutes = ({
   names, load, timeoutMs = 15_000,
   loadCode = 'kernel-owner-load-failed', timeoutCode = 'kernel-owner-load-timeout',
   beforeLoad = () => null,
+  captureContext = undefined,
   interrupt = undefined,
 }) => {
   const unique = [...new Set(names)];
@@ -61,7 +63,7 @@ export const makeKernelDemandRoutes = ({
     return routes;
   }, { timeoutMs, loadCode, timeoutCode });
   return Object.freeze(Object.fromEntries(unique.map((name) => [name, async (
-    /** @type {any} */ message = {}, /** @type {any} */ sender = undefined,
+    /** @type {any} */ message = {}, /** @type {any} */ sender = undefined, /** @type {any} */ incoming = undefined,
   ) => {
     if (interrupt && name === interrupt.name) {
       interruptEpoch += 1;
@@ -69,6 +71,7 @@ export const makeKernelDemandRoutes = ({
       return handler ? handler(message, sender) : { ok: true };
     }
     const admittedAt = interrupt?.guards.includes(name) ? interruptEpoch : null;
+    const context = incoming ?? captureContext?.(name, message, sender);
     try {
       const refusal = await beforeLoad(name, message, sender);
       if (refusal) return refusal;
@@ -77,7 +80,7 @@ export const makeKernelDemandRoutes = ({
     try { routes = await owner(); }
     catch (cause) { return startupFailure(cause); }
     if (admittedAt !== null && admittedAt !== interruptEpoch) return interrupt?.refusal();
-    try { return await routes[name](message, sender); }
+    try { return await (context === undefined ? routes[name](message, sender) : routes[name](message, sender, context)); }
     catch { return dispatchFailure(); }
   }])));
 };

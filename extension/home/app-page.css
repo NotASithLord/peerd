@@ -1,0 +1,9 @@
+/* app-page.css: rules of the app page (discover-pages.js) that discover.css does not hold. */
+
+/* why: the design draws one rule between the summary and the actions. The
+   stats line holds it. An app with no stats line (no size, no sharing count)
+   keeps the rule, so every app page has the same frame. */
+:root[data-shell="browser"] .disc-side > :is(.disc-app-desc, .disc-app-head) + .disc-offer {
+  padding-top: 19px;
+  border-top: 1px solid var(--border);
+}

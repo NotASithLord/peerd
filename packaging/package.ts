@@ -96,8 +96,10 @@ const PRUNE_STORE = [
 ];
 const PRUNE_DWEB = [
   'peerd-distributed', 'peerd-provider/system-prompt-dweb.txt',
+  'shared/dweb-signing-key.js',
   'offscreen/dweb-base.js', 'offscreen/dweb-custody-host.js',
   'offscreen/dweb-self.js', 'offscreen/dweb-transfer-host.js',
+  'offscreen/dweb-vault-seq-fence.js',
 ];
 const PRUNE_PREVIEW_CHROME = [
   'background/kernel-preview-addon.js', 'background/vault-kernel-preview.js',

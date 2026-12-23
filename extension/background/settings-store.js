@@ -53,9 +53,12 @@ export const makeSettingsStore = ({ kv, key, defaults }) => {
     /**
      * Reset keys to channel defaults by FORGETTING the stored values.
      * @param {string[]} keys
+     * @param {()=>boolean} [current]
      */
-    reset: (keys) => enqueue(async () => {
+    reset: (keys, current = () => true) => enqueue(async () => {
+      if (!current()) throw new Error('settings-authority-retired');
       await hydrate();
+      if (!current()) throw new Error('settings-authority-retired');
       const next = { ...stored };
       for (const k of keys) delete next[k];
       await kv.set(key, next);
@@ -81,9 +84,10 @@ export const normalizeKernelLearnedHost = (input) => {
   } catch { return null; }
 };
 
-/** @param {any} deps */
+/** @param {any} deps @returns {Record<string, (msg?: any) => Promise<any>>} */
 export const makeKernelLearnedOriginRoutes = ({
-  learnedOrigins, onError = (/** @type {string} */ message, /** @type {unknown} */ error) => console.warn(message, error),
+  learnedOrigins, isVaultLocked = () => false,
+  onError = (/** @type {string} */ message, /** @type {unknown} */ error) => console.warn(message, error),
 }) => {
   const response = () => ({ ok: true, origins: learnedOrigins.entries() });
   const saved = async () => {
@@ -96,17 +100,26 @@ export const makeKernelLearnedOriginRoutes = ({
     }
   };
   return Object.freeze({
-    'learned/list': async () => { await learnedOrigins.hydrate(); return response(); },
+    'learned/list': async () => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
+      await learnedOrigins.hydrate();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
+      return response();
+    },
     'learned/forget': async (/** @type {any} */ { host, origin } = {}) => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const canonical = normalizeKernelLearnedHost(host ?? origin);
       if (!canonical) return { ok: false, error: 'invalid-origin' };
       await learnedOrigins.hydrate();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       if (!learnedOrigins.forget(canonical)) return { ok: false, error: 'not-learned' };
       await saved();
       return response();
     },
     'learned/clear': async () => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       await learnedOrigins.hydrate();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const forgotten = learnedOrigins.clear();
       await saved();
       return { ...response(), forgotten };

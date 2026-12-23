@@ -220,7 +220,10 @@ test('duplicate queued parts and offsets beyond one batch retire the request',as
    const frame=mode==='duplicate'?original:await signEnvelope(buildEnvelope({...original,id:crypto.randomUUID(),
     body:{...original.body,part:{...original.body.part,offset:16384}}}),f.ids[3]);
    await f.pairs[0][1].send(frame);
-   if(mode==='duplicate')await f.pairs[0][1].send(frame);
+   if(mode==='duplicate'){
+    const second=await signEnvelope(buildEnvelope({...original,id:crypto.randomUUID()}),f.ids[3]);
+    await f.pairs[0][1].send(second);
+   }
    expect(await result).toBeInstanceOf(Error);
    await until(()=>f.rpcs.every(r=>r.stats().active===0));
   }finally{f.close();}

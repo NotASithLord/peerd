@@ -18,7 +18,8 @@ describe('Home Git recovery UX', () => {
   test('every basic App action releases busy state and avoids raw transport codes', () => {
     const source = readFileSync(join(EXTENSION_DIR, 'home/library-section.js'), 'utf8');
     expect(source).toContain('mutationFailureCopy');
-    expect(source).toContain('Refresh to reconcile before trying again.');
+    expect(source).toContain('Check your Library before you try again.');
+    expect(source).not.toMatch(/reconcile|bound actor/);
     expect(source).toContain('The export service stopped responding. Nothing was downloaded; try again.');
     expect(source).toMatch(/async exportApp[\s\S]*finally \{[\s\S]*busyId = null;/);
     expect(source).toMatch(/async confirmDelete[\s\S]*finally \{[\s\S]*busyId = null;/);

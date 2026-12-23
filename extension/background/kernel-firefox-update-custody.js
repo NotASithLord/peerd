@@ -108,7 +108,7 @@ export const createKernelFirefoxUpdateCustody = ({
         return { ...state, pending: null, notifiedVersion: null };
       }
       delivered = notify(
-        `peerd v${candidate.version} is available (you have v${current}). Firefox can install it now.`,
+        `Peerd v${candidate.version} is available (you have v${current}). Firefox can install it now.`,
         { kind: 'open-url', label: 'Install update', url: candidate.url },
       );
       return delivered ? { ...state, notifiedVersion: candidate.version } : state;

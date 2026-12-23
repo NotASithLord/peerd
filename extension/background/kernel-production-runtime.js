@@ -113,6 +113,7 @@ export const createKernelProductionRuntime = async (deps) => {
       deps.featureHost.runtime.armHostRetirement(hostEpoch),
     disarmHostRetirement: (/** @type {string} */ hostEpoch) =>
       deps.featureHost.runtime.disarmHostRetirement(hostEpoch),
+    captureUnlockAuthority: deps.captureUnlockAuthority,
   };
   const transfer = {
     idb: deps.idb,
@@ -127,7 +128,7 @@ export const createKernelProductionRuntime = async (deps) => {
     defaultSettings: CHANNEL_DEFAULTS,
     channel: deps.channel,
     canWrite: deps.canWrite,
-    ensureSettingsReady: () => deps.ready,
+    ensureSettingsReady: () => deps.settingsReady ?? deps.vaultReady ?? deps.ready,
     loadUserEndpoints: () => liveRelays.loadUserEndpoints(),
     getDwebTransfer: async () => (await deps.getDwebLive?.())?.dwebTransfer ?? null,
     normalizeImportedSettings: (/** @type {any} */ patch) => deps.normalizeSettingsPatch(patch, {
@@ -146,6 +147,7 @@ export const createKernelProductionRuntime = async (deps) => {
       }
     },
     onProviderConfigChanged: () => deps.providerProjection.bumpRevision(),
+    captureUnlockAuthority: deps.captureUnlockAuthority,
     isWriteRefusal: (/** @type {unknown} */ cause) =>
       /** @type {{name?:unknown}} */ (cause)?.name === 'StoreReadOnlyError',
   };
@@ -163,6 +165,7 @@ export const createKernelProductionRuntime = async (deps) => {
     pushState: deps.pushState,
     postChatNote: deps.postChatNote,
     ensureReady: () => deps.ready,
+    captureUnlockAuthority: deps.captureUnlockAuthority,
     onAbort: (/** @type {string} */ sessionId) => deps.confirmation.declineSession?.(sessionId),
     goal: {
       kv: deps.kv,
@@ -197,12 +200,14 @@ export const createKernelProductionRuntime = async (deps) => {
         withIdentityMutation: dweb.withIdentityMutation,
         ensureDwebFeature: deps.ensureDwebFeature,
         disableDweb: () => deps.settingsStore.update({ dwebEnabled: false }),
-        ensureSettingsReady: () => deps.ready,
+        ensureSettingsReady: () => deps.settingsReady ?? deps.vaultReady ?? deps.ready,
         ensureAppTrackerReady: () => relays.engineReady,
         getCurrentSessionId: () => deps.sessionCache.sessionGet('currentSessionId'),
+        sessionCache: deps.sessionCache,
         isOffscreenSender: deps.isOffscreenSender,
         settingsStore: deps.settingsStore,
         vault: deps.vault,
+        captureUnlockAuthority: deps.captureUnlockAuthority,
         auditLog: deps.auditLog,
         kv: deps.kv,
         idb: deps.idb,

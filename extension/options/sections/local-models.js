@@ -338,7 +338,7 @@ export const LocalModelsSection = {
           disabled: !!ui.testing || loading,
           onclick: () => LocalModelsSection.test(vnode, spec),
         }, ui.testing === spec.id ? 'Testing…' : (verdict ? 'Re-test hardware' : 'Test hardware')),
-        ready || unsupported ? null : m('button', {
+        ready || unsupported ? null : m('button.primary', {
           disabled: !canDownload,
           title: canDownload ? '' : 'Pass the hardware test first',
           onclick: () => LocalModelsSection.download(vnode, spec),

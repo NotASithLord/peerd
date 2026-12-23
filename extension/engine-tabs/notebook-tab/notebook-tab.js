@@ -33,7 +33,7 @@ import {
 
 const notebookId = location.hash.slice(1).split(/[?&]/)[0];
 if (!notebookId) {
-  document.body.innerHTML = '<p style="padding:40px;color:#c43030;font-family:sans-serif">No notebookId in URL hash.</p>';
+  document.body.innerHTML = '<p style="padding:40px;color:var(--danger);font-family:sans-serif">No notebookId in URL hash.</p>';
   throw new Error('No notebookId in URL hash');
 }
 
@@ -76,12 +76,12 @@ const els = {
 };
 
 els.idChip.textContent = notebookId;
-document.title = `peerd · notebook ${notebookId} — booting…`;
+document.title = `Notebook ${notebookId} - booting… · Peerd`;
 /** @param {string} status */
 const setTitleStatus = (status) =>
   document.title = status
-    ? `peerd · notebook ${notebookId} — ${status}`
-    : `peerd · notebook ${notebookId}`;
+    ? `Notebook ${notebookId} - ${status} · Peerd`
+    : `Notebook ${notebookId} · Peerd`;
 
 // why: defer output mutations until the resize delivery is complete.
 const OUTPUT_HISTORY = 5_000;

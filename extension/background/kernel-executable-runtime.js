@@ -1,6 +1,6 @@
 // @ts-check
 import {
-  makeKernelAppDeleteRoutes,
+  makeKernelAppMutationRoutes,
   makeKernelArtifactRoutes,
   makeKernelPodRoutes,
   makeKernelWebFetchRoutes,
@@ -20,7 +20,7 @@ import {
 import { kernelUnknownOutcome } from './kernel-route-effect.js';
 
 const DEFAULT_FACTORIES = Object.freeze({
-  makeKernelAppDeleteRoutes,
+  makeKernelAppMutationRoutes,
   makeKernelArtifactRoutes,
   makeKernelPodRoutes,
   makeKernelWebFetchRoutes,
@@ -116,7 +116,7 @@ export const createKernelExecutableRuntime = (deps) => {
     ...factories.makeKernelPodRoutes({ ...engine, isAllowed }),
     ...factories.makeKernelWebFetchRoutes({ ...engine, isAllowed }),
     ...factories.makeKernelArtifactRoutes({ ...engine, isAllowed }),
-    ...factories.makeKernelAppDeleteRoutes({ ...engine, isAllowed }),
+    ...factories.makeKernelAppMutationRoutes({ ...engine, isAllowed }),
     ...factories.makeKernelAppActorChatRoutes({
       ...deps.actorChat,
       isAllowed: (/** @type {any} */ sender, /** @type {any} */ message) =>

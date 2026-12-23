@@ -36,9 +36,19 @@ const richUiEntries = {
 // Exact reviewed graphs including the shared pacing status bar. The shared
 // ui.js surfaces are first-paint contracts; Settings-only features stay outside.
 // Home includes the reviewed read-only onboarding readiness projection.
+// The side panel draws the wordmark from shared/peerd-logo.js: one module.
+// Remeasured after the Co-op 06 cleanup: Home has one module less. Exact.
+// The current-window Home tab pick in open-home.js: 322 bytes in both. Exact.
+// Restored original five-colour outlined wordmark (unique clipIds per placement)
+// and five-stripe icon paths in shared/peerd-logo.js and home/first-tab.js. Exact.
+// Public-route setup gate, Discover network-choice-only mount, visible Finish setup,
+// rail deep-link activeView persistence, shared modal unlock prompts (shared/ui/dialog.js),
+// window-scoped panel visibility, explicit known-refusal send guidance, Recent caption
+// stacking, release size tracking, Network technical details disclosure, and single-route
+// provider setup + plain assistant cards. Exact.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 62, graphBytes: 670_566 },
-  home: { modules: 69, graphBytes: 850_085 },
+  sidepanel: { modules: 64, graphBytes: 691_869 },
+  home: { modules: 69, graphBytes: 807_747 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';
@@ -361,6 +371,7 @@ describe('cold entry graphs', () => {
       'background/kernel-preview-addon.js',
       'background/vault-kernel-preview.js',
       'shared/contributor-channel.js',
+      'shared/dweb-signing-key.js',
     ]);
     expect(common.modulesSet.has('background/kernel-preview-addon.js')).toBe(false);
     const source = readFileSync(join(EXTENSION_DIR, previewKernelEntry), 'utf8');
@@ -498,7 +509,7 @@ describe('cold entry graphs', () => {
     ]) {
       const source = readFileSync(join(EXTENSION_DIR, page), 'utf8');
       expect(source).toContain('class="boot-shell"');
-      expect(source).toContain('Starting secure vault…');
+      expect(source).toContain('Starting Peerd…');
       expect(source).toContain(`type="module" src="${script}"`);
     }
   });

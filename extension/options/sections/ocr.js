@@ -68,21 +68,20 @@ export const OcrSection = {
     };
 
     return m('.ocr-section', [
-      m('h3', { style: 'margin:0 0 4px; font-size:15px;' }, 'PDF OCR (scanned documents)'),
+      m('h3', 'Scanned PDFs (OCR)'),
       m('p.muted', { style: 'margin:0 0 8px;' }, hostAvailable ? [
-        'peerd reads PDFs automatically with the built-in pdf.js text reader — ',
-        'no setup needed. ',
+        'Peerd reads normal text PDFs automatically with no setup. ',
         m('strong', 'Scanned or photographed PDFs'),
-        ' have no text layer, so they need OCR: an on-device engine that ',
-        `downloads once (~${sizeMb} MB, cached locally) and then recognizes text fully on this device.`,
+        ' are stored as images, so they need an on-device text reader that ',
+        `downloads once (~${sizeMb} MB) and recognizes text locally on this device.`,
       ] : 'PDF OCR is unavailable in this browser. Use page images or a searchable PDF instead.'),
 
       hostAvailable && ocrReady
-        ? m('.voice-status.is-ok', '✓ OCR engine installed — scanned PDFs are readable')
+        ? m('.voice-status.is-ok', '✓ Scanned PDF reader installed - scanned PDFs are readable')
         : null,
 
       ui.busy ? m('div', [
-        m('.voice-status', `Downloading OCR engine… ${Math.round(ui.progress * 100)}%`),
+        m('.voice-status', `Downloading scanned PDF reader… ${Math.round(ui.progress * 100)}%`),
         m('.voice-progress', m('.voice-progress-fill', { style: `width: ${Math.round(ui.progress * 100)}%` })),
       ]) : null,
 
@@ -91,32 +90,36 @@ export const OcrSection = {
       hostAvailable ? m('div', { style: 'display:flex; gap:8px; align-items:center; margin-top:8px;' }, [
         ocrReady
           ? null
-          : m('button', {
+          : m('button.primary', {
               type: 'button',
               disabled: ui.busy || !shippable,
               onclick: () => { ui.confirmOpen = true; m.redraw(); },
-            }, shippable ? `Download OCR engine (~${sizeMb} MB)` : 'OCR not available in this build yet'),
+            }, shippable ? `Download scanned PDF reader (~${sizeMb} MB)` : 'Not available yet'),
       ]) : null,
 
       hostAvailable && !shippable
         ? m('p.muted', { style: 'font-size:12px; margin:8px 0 0;' },
-            'The OCR engine has not been pinned for this build. pdf.js still reads born-digital PDFs.')
+            'Scanned PDF recognition is not included in this version yet. Normal text PDFs still work automatically.')
         : null,
 
-      // Download confirmation — facts shown BEFORE any download (the voice rule).
+      m('details.dweb-details', [
+        m('summary', 'Details'),
+        m('p.hint', `Normal PDFs use the built-in pdf.js reader. Optional OCR (~${sizeMb} MB) stores verified files locally in browser storage (IndexedDB) with integrity checks (SHA-384).`),
+      ]),
+
+      // Download confirmation - facts shown BEFORE any download (the voice rule).
       hostAvailable && ui.confirmOpen ? m('.peerd-modal-backdrop', {
         onclick: (/** @type {any} */ e) => { if (e.target === e.currentTarget) closeConfirmation(); },
       }, m('.peerd-modal', confirmationDialogAttrs('ocr-confirm-title', closeConfirmation, ui), [
-        m('h3#ocr-confirm-title', 'Download on-device OCR engine?'),
+        m('h3#ocr-confirm-title', 'Download on-device scanned PDF reader?'),
         m('ul', [
-          m('li', `Download size: ~${sizeMb} MB (one time, cached locally after)`),
-          m('li', m('strong', 'After download: 100% on-device — page images never leave this device')),
-          m('li', 'Storage: IndexedDB on this browser only'),
-          m('li', 'Source: pinned, integrity-checked (SHA-384 SRI)'),
+          m('li', `Download size: ~${sizeMb} MB (one time, saved on this device)`),
+          m('li', m('strong', 'After download: 100% on-device - page images never leave this device')),
+          m('li', 'Verified before use so damaged downloads are rejected'),
         ]),
         m('.peerd-modal-actions', [
           m('button.secondary', { type: 'button', 'data-confirm-reject': '', disabled: ui.busy, onclick: closeConfirmation }, 'Cancel'),
-          m('button', { type: 'button', disabled: ui.busy || !shippable, onclick: enableOcr }, 'Download & enable'),
+          m('button.primary', { type: 'button', disabled: ui.busy || !shippable, onclick: enableOcr }, 'Download & enable'),
         ]),
       ])) : null,
     ]);

@@ -8,6 +8,13 @@ const READS = new Set([
   'actors/count', 'actors/overview', 'contacts/list', 'memory/export',
   'memory/suggestions', 'provider/status', 'skills/list', 'contributor/status',
 ]);
+// Routes that read or mutate non-secret App or Contact metadata and must work
+// without unlocking the vault. Agent, session, memory, skills, and secret
+// routes stay behind vault.isLocked().
+const UNLOCKED_ROUTES = new Set([
+  'app/get-meta', 'apps/list', 'apps/favorite', 'apps/open', 'apps/rename',
+  'contacts/list',
+]);
 const KERNEL_ACTOR_ROUTES = Object.freeze(['actors/count', 'actors/overview']);
 
 const CONTRIBUTOR_OPERATIONS = new Set([
@@ -74,7 +81,7 @@ export const createKernelSemanticControl = ({
       if (directRoutes[route]) {
         const unavailable = await wait();
         if (unavailable) return unavailable;
-        if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
+        if (vault.isLocked() && !UNLOCKED_ROUTES.has(route)) return { ok: false, error: 'vault-locked' };
         return directRoutes[route](message, sender);
       }
       if (route.startsWith('actors/')) {
@@ -93,7 +100,7 @@ export const createKernelSemanticControl = ({
       }
       const unavailable = await wait();
       if (unavailable) return unavailable;
-      if (vault.isLocked()) {
+      if (vault.isLocked() && !UNLOCKED_ROUTES.has(route)) {
         return { ok: false, error: 'vault-locked' };
       }
       return dispatch(route, message, 'first-party');

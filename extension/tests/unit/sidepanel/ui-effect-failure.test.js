@@ -2,7 +2,7 @@
 
 import { describe, it, expect } from '../../framework.js';
 import m from '/vendor/mithril/mithril.js';
-import { NoticeBar } from '/sidepanel/components/app.js';
+import { App, NoticeBar } from '/sidepanel/components/app.js';
 import { ChatView } from '/sidepanel/components/chat-view.js';
 import { InputBar } from '/sidepanel/components/input-bar.js';
 import { SkillsView } from '/sidepanel/components/skills-view.js';
@@ -52,13 +52,22 @@ const expectSettledFailure = async (selector, message, render) => {
   /** @type {any[]} */
   const sent = [];
   const failure = Object.assign(new Error('lost effect receipt'), { outcomeKnown: false });
-  const harness = mount(async (value) => { sent.push(value); throw failure; }, render);
+  const harness = mount(async (value) => {
+    if (value?.type === 'models/options') return { ok: true, options: [] };
+    sent.push(value);
+    throw failure;
+  }, render);
   try {
+    await flush();
+    harness.events.length = 0;
     /** @type {HTMLButtonElement} */ (harness.root.querySelector(selector)).click();
     await flush();
     expect(sent).toEqual([message]);
     expect(harness.events).toEqual(['send', 'reconcile', 'notice']);
     expect(harness.root.querySelectorAll('.notice').length).toBe(1);
+    const dismiss = harness.root.querySelector('.notice button.icon.notice-dismiss');
+    expect(dismiss?.getAttribute('aria-label')).toBe('Dismiss notice');
+    expect(dismiss?.querySelector('svg use')?.getAttribute('href')).toBe('#ic-x');
   } finally { harness.unmount(); }
 };
 
@@ -131,7 +140,8 @@ describe('sidepanel fire-and-forget effect failures', () => {
 
   it('settles both rendered goal Stop surfaces once without replay', async () => {
     const state = /** @type {any} */ ({
-      vault: { locked: true },
+      hydrated: true,
+      vault: { initialized: true, locked: false },
       session: { sessionId: 'goal-stop', messages: [], permission: { mode: 'act' } },
       providers: { hasKey: false },
       settings: { voiceOnboardingDismissed: true, voiceEnabled: false },
@@ -163,7 +173,8 @@ describe('sidepanel fire-and-forget effect failures', () => {
 
   it('settles the voice-onboarding dismissal once without replay', async () => {
     const state = /** @type {any} */ ({
-      vault: { locked: true },
+      hydrated: true,
+      vault: { initialized: true, locked: false },
       session: { sessionId: 'voice-dismiss', messages: [], permission: { mode: 'act' } },
       providers: { hasKey: true, current: 'anthropic' },
       composer: { provider: 'anthropic', model: 'claude', canSend: true, reason: null },
@@ -174,5 +185,70 @@ describe('sidepanel fire-and-forget effect failures', () => {
     await expectSettledFailure('.onboarding-card button.secondary', {
       type: 'settings/update', patch: { voiceOnboardingDismissed: true },
     }, (send) => m(ChatView, { state, send, voiceManager: null, uiActions: {} }));
+  });
+
+  it('B22: Close panel button passes the panel own windowId to sidepanel/close', async () => {
+    /** @type {any[]} */ const sent = [];
+    const state = /** @type {any} */ ({
+      hydrated: true,
+      vault: { initialized: true, locked: false },
+      session: { sessionId: 'b22-close', messages: [], permission: { mode: 'act' } },
+      providers: { hasKey: true, current: 'anthropic' },
+      composer: { provider: 'anthropic', model: 'claude', canSend: true, reason: null },
+      settings: {},
+      capabilities: {},
+      goalRuns: {},
+      notices: [],
+    });
+    const harness = mount(async (msg) => {
+      sent.push(msg);
+      return { ok: true };
+    }, (send) => m(App, {
+      state, send, voiceManager: null, uiActions: {}, view: 'chat', optionsActive: false,
+      panelWindowId: 17,
+    }));
+    try {
+      await flush();
+      const closeBtn = /** @type {HTMLButtonElement | null} */ (harness.root.querySelector('button[aria-label="Close panel"]'));
+      expect(!!closeBtn).toBe(true);
+      closeBtn?.click();
+      await flush();
+      expect(sent.some((msg) => msg?.type === 'sidepanel/close' && msg?.windowId === 17)).toBe(true);
+    } finally {
+      harness.unmount();
+    }
+  });
+
+  it('B22: Close panel button does nothing and sends no unscoped close when windowId is unknown', async () => {
+    /** @type {any[]} */ const sent = [];
+    const state = /** @type {any} */ ({
+      hydrated: true,
+      vault: { initialized: true, locked: false },
+      session: { sessionId: 'b22-unknown', messages: [], permission: { mode: 'act' } },
+      providers: { hasKey: true, current: 'anthropic' },
+      composer: { provider: 'anthropic', model: 'claude', canSend: true, reason: null },
+      settings: {},
+      capabilities: {},
+      goalRuns: {},
+      notices: [],
+    });
+    const harness = mount(async (msg) => {
+      sent.push(msg);
+      return { ok: true };
+    }, (send) => m(App, {
+      state, send, voiceManager: null, uiActions: {}, view: 'chat', optionsActive: false,
+      panelWindowId: null,
+    }));
+    try {
+      await flush();
+      const closeBtn = /** @type {HTMLButtonElement | null} */ (harness.root.querySelector('button[aria-label="Close panel"]'));
+      expect(!!closeBtn).toBe(true);
+      closeBtn?.click();
+      await flush();
+      expect(sent.filter((msg) => msg?.type === 'sidepanel/close')).toEqual([]);
+      expect(harness.root.querySelectorAll('.notice').length).toBe(0);
+    } finally {
+      harness.unmount();
+    }
   });
 });

@@ -47,7 +47,7 @@ const SOURCE_COPY = {
   'retry-after-seconds': 'the site stated how long to wait',
   'retry-after-date': 'the site stated a time to come back',
   'status-backoff': 'the site refused a request as too frequent',
-  none: 'peerd measured the rate that got refused',
+  none: 'Peerd measured the rate that got refused',
 };
 
 /**
@@ -156,19 +156,19 @@ export const PacedOriginsView = {
     const now = Date.now();
 
     return m('div.paced-sites', [
-      m('h3', { tabindex: -1, 'data-paced-role': 'heading' }, 'Sites peerd is going slower on'),
-      m('p', 'When a site answers that peerd is asking too often, peerd records the '
+      m('h3', { tabindex: -1, 'data-paced-role': 'heading' }, 'Sites Peerd is going slower on'),
+      m('p', 'When a site answers that Peerd is asking too often, Peerd records the '
         + 'pause that site asked for and waits it out before acting there again. '
-        + 'peerd never tries to disguise itself or work around a site’s limits.'),
+        + 'Peerd never tries to disguise itself or work around a site’s limits.'),
       m('p.hint', 'A rule fades on its own after the site stops refusing. '
         + 'Forget one here to go back to full speed immediately. If the site still '
-        + 'minds, peerd will learn the same rule again the next time it is refused.'),
+        + 'minds, Peerd will learn the same rule again the next time it is refused.'),
 
       // The durable read failed. Say so plainly: an empty list and a broken list
       // look identical, and only one of them explains why an action just refused.
       ui.degraded
         ? m('p.key-msg.err', { role: 'alert' },
-          'peerd could not read its pacing record, so it is refusing browser actions '
+          'Peerd could not read its pacing record, so it is refusing browser actions '
           + 'rather than risk acting inside a pause a site asked for. Start a fresh '
           + 'record below to clear that state.')
         : null,
@@ -181,7 +181,7 @@ export const PacedOriginsView = {
       rows === null
         ? m('p.muted', 'Loading…')
         : rows.length === 0 && !ui.degraded
-          ? m('p.muted', 'No site has asked peerd to slow down.')
+          ? m('p.muted', 'No site has asked Peerd to slow down.')
           : m('div', [
             // why no keys on the rows: keyed and unkeyed siblings cannot be
             // mixed, and the list is re-fetched wholesale after every mutation,

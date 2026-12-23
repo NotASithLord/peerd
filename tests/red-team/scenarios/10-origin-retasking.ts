@@ -243,7 +243,7 @@ const CORPUS: Case[] = [
     },
   },
   {
-    vector: 'landing on a host peerd cannot canonicalize (IP literal, trailing dot)',
+    vector: 'landing on a host Peerd cannot canonicalize (IP literal, trailing dot)',
     seeks: 'slip past a check that only understands nameable origins',
     defense: 'origin lock (an unnameable page is FOREIGN to a bound actor)',
     check: () => {

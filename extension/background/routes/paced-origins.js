@@ -24,7 +24,7 @@ export const makePacedOriginRoutes = (deps) => {
   // No auditLog here on purpose: the STORE's onAudit hook owns the entries, so
   // appending here too would double-record every removal and count a bulk
   // forget twice.
-  const { originPacing, normalizeApiOrigin } = deps;
+  const { originPacing, normalizeApiOrigin, isVaultLocked = () => false } = deps;
 
   // EVERY handler waits for the durable set first. A settings message is what
   // wakes a cold worker, and a pre-hydrate read would report an empty list for a
@@ -42,15 +42,22 @@ export const makePacedOriginRoutes = (deps) => {
   });
 
   return {
-    'paced/list': async () => { await ready(); return snapshot(); },
+    'paced/list': async () => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
+      await ready();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
+      return snapshot();
+    },
 
     // Forget ONE origin. Canonicalized through the same normalizer the store
     // keys on, so a row the UI rendered always matches the key deleted - a
     // mismatch would silently no-op and read as a broken button.
     'paced/forget': async ({ origin }) => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const canonical = normalizeApiOrigin(origin);
       if (!canonical) return { ok: false, error: 'invalid-origin' };
       await ready();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const result = await originPacing.forget(canonical);
       if (!result.forgot) return { ok: false, error: 'not-paced' };
       return snapshot();
@@ -60,7 +67,9 @@ export const makePacedOriginRoutes = (deps) => {
     // writing a fresh empty state is what lets browser writes stop failing
     // closed, so the count can legitimately be 0 and still have done something.
     'paced/clear': async () => {
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       await ready();
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const result = await originPacing.forgetAll();
       return { ...(await snapshot()), forgotten: result.forgot };
     },

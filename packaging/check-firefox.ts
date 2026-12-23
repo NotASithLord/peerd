@@ -83,7 +83,11 @@ export const GUARDED_CHROME_ONLY: readonly GuardedChromeOnlyApi[] = [
     proof: ["typeof browser.offscreen?.closeDocument === 'function'", 'await browser.offscreen.closeDocument()'] },
   { api: 'sidePanel.open', file: 'background/kernel-front-door.js',
     why: 'decidePullIn selects Firefox sidebarAction when sidePanel.open is absent',
-    proof: ["hasSidePanel: typeof browser.sidePanel?.open === 'function'", 'browser.sidePanel.open({ windowId })'] },
+    proof: [
+      "hasSidePanel: typeof browser.sidePanel?.open === 'function'",
+      "if (target === 'panel' && scopedWindowId !== null)",
+      'browser.sidePanel.open({ windowId: scopedWindowId })',
+    ] },
   { api: 'sidePanel.setPanelBehavior', file: 'background/kernel-front-door.js',
     why: 'native preference sync returns false when the capability is absent',
     proof: ["typeof browser.sidePanel?.setPanelBehavior !== 'function'", 'await browser.sidePanel.setPanelBehavior('] },
@@ -134,8 +138,10 @@ export const main = () => {
       problems.push(`  [${name}] dweb module is present without a Firefox mesh host`);
     }
     for (const relativePath of [
+      'shared/dweb-signing-key.js',
       'offscreen/dweb-base.js', 'offscreen/dweb-custody-host.js',
       'offscreen/dweb-self.js', 'offscreen/dweb-transfer-host.js',
+      'offscreen/dweb-vault-seq-fence.js',
     ]) {
       if (existsSync(join(dir, relativePath))) {
         problems.push(`  [${name}] ${relativePath} is present without a Firefox mesh host`);

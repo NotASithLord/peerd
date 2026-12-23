@@ -34,10 +34,10 @@ import {
 
 /**
  * The tab group the driven tab joins. Deliberately the SAME title the engine
- * tabs use (app-client.js APP_TAB_GROUP_TITLE), so peerd owns one group in the
+ * tabs use (tab-tracker.js ENGINE_TAB_GROUP_TITLE), so peerd owns one group in the
  * strip rather than sprouting one per subsystem.
  */
-export const ACTIVITY_GROUP_TITLE = 'peerd';
+export const ACTIVITY_GROUP_TITLE = 'Peerd';
 
 /** @typedef {{ tabs: any, tabGroups?: any, scripting: any }} ActivityDeps */
 /** @typedef {{ denylist?: readonly string[] }} ActivityPolicy */

@@ -1255,7 +1255,7 @@ export const makeActorMessaging = (deps) => {
           e.to,
           typeof e.kind === 'string' ? e.kind : 'actor',
           typeof e.name === 'string' ? e.name : undefined,
-          'peerd cannot confirm whether the previous request ran before the background host restarted. Check whether the requested action completed before trying again.',
+          'Peerd cannot confirm whether the previous request ran before the background host restarted. Check whether the requested action completed before trying again.',
           true,
           undefined,
           true,

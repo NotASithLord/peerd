@@ -67,6 +67,7 @@ export const createDwebClient = () => {
     // --- Phase 1 ---------------------------------------------------------
     identityMaterial: loadIdentityMaterial,
     identityFromMaterial,
+    generateIdentity,
 
     // Self-device runtime. These must be properties of the client returned
     // by loadDweb(), not merely exports of the module index: the offscreen

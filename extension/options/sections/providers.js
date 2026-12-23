@@ -284,7 +284,7 @@ export const ProvidersSection = {
           ui.keyUncertain[name] = uncertain;
           ui.keyMsg[name] = { ok: false, text: mutationFailureCopy(reply, {
             action: 'saving the provider key', fallback: 'The provider key could not be saved.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           }) };
         }
       } finally {
@@ -332,7 +332,7 @@ export const ProvidersSection = {
             text: uncertain ? 'Peerd could not confirm the provider test. Refresh before testing again.'
               : reply?.error === 'invalid-key' ? 'Provider rejected the key (401). Double-check it.'
               : reply?.error === 'no-key' ? 'No key saved for this provider yet.'
-              : reply?.error === 'locked' ? 'Vault is locked — unlock in the peerd panel first.'
+              : reply?.error === 'locked' ? 'Vault is locked - unlock in the Peerd panel first.'
               : reply?.error === 'no-models' ? 'Ollama is running, but it has no models installed. Get one with: ollama pull qwen3:8b'
               : name === 'ollama' && reply?.error === 'unreachable'
                 ? 'Couldn’t reach Ollama. Start it with: ollama serve'
@@ -480,7 +480,7 @@ export const ProvidersSection = {
                   oncreate: editing ? (/** @type {{ dom: HTMLInputElement }} */ vn) => vn.dom.focus() : undefined,
                   oninput: (/** @type {{ target: HTMLInputElement }} */ e) => { ui.keyInput[p.name] = e.target.value; },
                 }),
-                m('button', { type: 'submit', disabled: busy || !draft.trim() },
+                m('button.primary', { type: 'submit', disabled: busy || !draft.trim() },
                   busy ? '…' : p.hasKey ? 'Replace' : 'Save'),
                 editing
                   ? m('button.secondary', {
@@ -563,22 +563,28 @@ export const ProvidersSection = {
               },
             }),
           ]),
-          m('p.hint', [
-            'Leave blank for ', m('code', 'http://localhost:11434'),
-            ', or enter the address of a remote daemon. Over plain HTTP only ',
-            m('code', '11434'), ' is reachable; an HTTPS-fronted host works on any port.',
+          m('p.hint', 'Leave blank to use Ollama on this computer, or enter the address of another Ollama server.'),
+          m('details.dweb-details', [
+            m('summary', 'Details'),
+            m('p.hint', [
+              'Default address: ', m('code', 'http://localhost:11434'),
+              '. Over plain HTTP only port ', m('code', '11434'),
+              ' is allowed; HTTPS works on any port.',
+            ]),
           ]),
         ] : null,
       ]);
     };
 
     return m('div', [
-      m('p', 'Bring your own key — set one per provider; each is stored '
-        + 'independently and encrypted in the vault. OpenRouter is an '
-        + 'OpenAI-compatible gateway to many vendors’ models. Z.ai serves '
-        + 'its GLM models (GLM-5.2, …) from a direct OpenAI-compatible '
-        + 'endpoint. Ollama runs models on a daemon you control: keyless '
-        + 'with no per-token API cost. Using localhost keeps inference on this machine.'),
+      m('p', 'Connect an AI provider with your own key, or use a local model on this computer. '
+        + 'Each key is saved separately and encrypted in your vault.'),
+      m('details.dweb-details', { style: 'margin-bottom:12px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'OpenRouter connects to models from multiple vendors through one key. '
+          + 'Z.ai connects directly to GLM models. Ollama runs models on a local or private server '
+          + 'with no API key; using localhost keeps requests on this machine.'),
+      ]),
       ui.providerStatusError ? m('.settings-inline-error', { role: 'alert' }, [
         m('p', 'Peerd could not refresh provider status. Existing choices remain unchanged.'),
         m('button', {
@@ -696,7 +702,7 @@ export const ProvidersSection = {
           }),
         ]),
         m('p.hint', { id: 'runner-model-hint' }, [
-          'The web actor — peerd’s page reader and operator — runs on a fast, cheap ',
+          'The web actor - Peerd’s page reader and operator - runs on a fast, cheap ',
           'model. Leave blank for Automatic: ',
           ...(localRunnerCapable
             ? ['use Local WebGPU when its model is installed; otherwise use ']
@@ -723,17 +729,18 @@ export const ProvidersSection = {
         ]),
         ui.settingsMsg ? m('p.error.hint', ui.settingsMsg) : null,
 
-        m('p.muted.settings-footer', [
-          'Default model: ', m('code', defaultProvRow?.defaultModel ?? 'provider default'),
-          '. All traffic goes through ', m('code', 'safeFetch'),
-          ' against the hardcoded provider allowlist.',
+        m('details.dweb-details', { style: 'margin-top:10px;' }, [
+          m('summary', 'Details'),
+          m('p.hint', [
+            'Default model: ', m('code', defaultProvRow?.defaultModel ?? 'provider default'),
+            '. Requests go only to allowed provider endpoints.',
+          ]),
         ]),
       ] : [
         m('.settings-divider'),
         m('h3', 'Default model for new chats'),
-        m('p.muted', 'Add an API key for a provider above — or start a local '
-          + 'Ollama daemon — and this is where you’ll pick the default model and '
-          + 'web actor model for new chats. Nothing is assumed until you '
+        m('p.muted', 'Add an API key for a provider above, or start Ollama on this computer, '
+          + 'to choose the default model for new chats. Nothing is assumed until you '
           + 'connect a provider.'),
       ],
     ]);
@@ -810,7 +817,7 @@ const OllamaRecommendation = {
           // suggest the smallest tier rather than nothing.
           ? [
               m('p', [
-                'This browser exposes no hardware signals (WebGPU unavailable), so peerd can’t size this machine. ',
+                'This browser exposes no hardware signals (WebGPU unavailable), so Peerd can’t size this machine. ',
                 m('code', smallest.model),
                 ` (${smallest.sizeClass}-class) is a safe starting point.`,
               ]),

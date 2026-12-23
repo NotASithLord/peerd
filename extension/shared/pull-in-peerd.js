@@ -36,10 +36,18 @@ const sidePanelApi = () =>
 // why: cache the stable tab ID before the click to preserve user activation.
 /** @type {number | null} */
 let cachedTabId = null;
+/** @type {number | null} */
+let cachedWindowId = null;
 const resolveTabId = () => {
   try {
     const p = browser.tabs?.getCurrent?.();
-    if (p?.then) p.then((t) => { cachedTabId = t?.id ?? null; }).catch(() => {});
+    if (p?.then) {
+      p.then((t) => {
+        cachedTabId = t?.id ?? null;
+        cachedWindowId = typeof t?.windowId === 'number' && Number.isInteger(t.windowId) && t.windowId >= 0
+          ? t.windowId : null;
+      }).catch(() => {});
+    }
   } catch { /* no tabs API in this context */ }
 };
 
@@ -70,12 +78,15 @@ export const openPanel = () => {
   } catch (e) { console.warn('[pull-in-peerd] open threw', e); }
 };
 
-// Close: on Chrome, ask the SW, which closes the panel in every window (the
-// same path home's "bring it here" uses). Firefox closes the sidebar directly.
+// Close: on Chrome, ask the SW to close the panel in this tab's window only.
+// Firefox closes the sidebar directly.
 const closePanel = () => {
   try {
     if (sidePanelApi()?.open) {
-      browser.runtime.sendMessage({ type: 'sidepanel/close' })
+      browser.runtime.sendMessage({
+        type: 'sidepanel/close',
+        ...(typeof cachedWindowId === 'number' ? { windowId: cachedWindowId } : {}),
+      })
         .catch((e) => console.warn('[pull-in-peerd] sidepanel/close failed', e));
       return;
     }
@@ -86,34 +97,78 @@ const closePanel = () => {
   } catch (e) { console.warn('[pull-in-peerd] close threw', e); }
 };
 
-// The five-letter wordmark in module colors — the ONE sanctioned color carrier
-// on these monochrome surfaces (CLAUDE.md brand rule). Colors come from
-// /shared/brand.css, which every engine tab already links; the fallbacks in
-// that sheet ARE the palette, so pages that don't set the custom props (app-tab)
-// still render correctly. Built as nodes (no innerHTML) so there's nothing to
-// sanitize.
-const WORDMARK_LETTERS = [['p', 'b-p'], ['e', 'b-e'], ['e', 'b-e2'], ['r', 'b-r'], ['d', 'b-d']];
+// The five-colour lowercase wordmark as an inline SVG. Built as nodes
+// (no innerHTML) so there's nothing to sanitize.
+// why a copy of the paths in /shared/peerd-logo.js: that module draws with
+// Mithril, and the VM, Notebook and Pod tabs do not load Mithril. A test keeps
+// the two copies equal.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const WORDMARK_P = 'M56.0009765625 -150V535.999755859375H186.798828125L190.5987548828125 412.39990234375L177.998779296875 418.39990234375Q198.5987548828125 480.9998779296875 241.79888916015625 514.4998168945312Q284.9990234375 547.999755859375 349.598876953125 547.999755859375Q420.7991943359375 547.999755859375 467.99932861328125 510.7996826171875Q515.199462890625 473.599609375 538.5994873046875 410.29962158203125Q561.99951171875 346.9996337890625 561.99951171875 267.9998779296875Q561.99951171875 189.60009765625 538.5994873046875 126.0001220703125Q515.199462890625 62.400146484375 467.99932861328125 25.2000732421875Q420.7991943359375 -12 349.598876953125 -12Q307.39892578125 -12 273.39886474609375 1.10003662109375Q239.3988037109375 14.2000732421875 215.498779296875 40.4000244140625Q191.5987548828125 66.5999755859375 177.198974609375 105.999755859375L191.598876953125 119.3997802734375V-150ZM308.000244140625 107.598388671875Q362.0008544921875 107.598388671875 391.60125732421875 146.69891357421875Q421.20166015625 185.7994384765625 421.20166015625 267.9998779296875Q421.20166015625 350.2003173828125 391.60125732421875 389.30084228515625Q362.0008544921875 428.4013671875 308.000244140625 428.4013671875Q273.999755859375 428.4013671875 247.699462890625 411.201171875Q221.399169921875 394.0009765625 206.4990234375 358.400634765625Q191.598876953125 322.80029296875 191.598876953125 267.9998779296875Q191.598876953125 213.199462890625 206.29901123046875 177.59912109375Q220.9991455078125 141.998779296875 247.49945068359375 124.798583984375Q273.999755859375 107.598388671875 308.000244140625 107.598388671875Z';
+const WORDMARK_E = 'M302.400146484375 -12Q227.400146484375 -12 169.9002685546875 22.29998779296875Q112.400390625 56.5999755859375 80.20050048828125 119.699951171875Q48.0006103515625 182.7999267578125 48.0006103515625 267.9998779296875Q48.0006103515625 351.39990234375 79.9005126953125 414.29986572265625Q111.8004150390625 477.1998291015625 168.60028076171875 512.5997924804688Q225.400146484375 547.999755859375 300.800048828125 547.999755859375Q374.599853515625 547.999755859375 431.19970703125 513.099853515625Q487.799560546875 478.199951171875 519.8994750976562 414.70001220703125Q551.9993896484375 351.2000732421875 551.9993896484375 265.199951171875V231.2003173828125H187.5985107421875Q192.5985107421875 171.3992919921875 224.098876953125 139.49884033203125Q255.5992431640625 107.598388671875 305.4000244140625 107.598388671875Q343.0006103515625 107.598388671875 369.00091552734375 125.4986572265625Q395.001220703125 143.39892578125 405.0013427734375 173.1993408203125L541.199462890625 163.7994384765625Q514.19970703125 79.5999755859375 453.59979248046875 33.79998779296875Q392.9998779296875 -12 302.400146484375 -12ZM189.3984375 323.799560546875H406.6015625Q401.801513671875 376.2005615234375 373.0010986328125 402.30096435546875Q344.20068359375 428.4013671875 299.60009765625 428.4013671875Q254.199462890625 428.4013671875 225.4990234375 401.700927734375Q196.798583984375 375.00048828125 189.3984375 323.799560546875Z';
+const WORDMARK_R = 'M72.000732421875 0V107.5986328125H258.200439453125L200.401123046875 50.1993408203125V486.200439453125L258.200439453125 428.401123046875H72.000732421875V535.999755859375H300.39990234375L312.5997314453125 374.800537109375L300.9998779296875 384.400390625Q307.199951171875 458.8001708984375 339.70001220703125 497.39996337890625Q372.2000732421875 535.999755859375 437.5997314453125 535.999755859375H557.999267578125V425.201171875H447.599365234375Q409.79931640625 425.201171875 385.0992431640625 412.10107421875Q360.399169921875 399.0009765625 348.1990966796875 373.100830078125Q335.9990234375 347.20068359375 335.9990234375 308.00048828125V50.1993408203125L278.5997314453125 107.5986328125H499.19921875V0Z';
+const WORDMARK_D = 'M241.2010498046875 -12Q176.600830078125 -12 128.6007080078125 21.10003662109375Q80.6005859375 54.2000732421875 54.300537109375 116.800048828125Q28.00048828125 179.4000244140625 28.00048828125 267.9998779296875Q28.00048828125 356.5997314453125 54.300537109375 419.19970703125Q80.6005859375 481.7996826171875 128.6007080078125 514.8997192382812Q176.600830078125 547.999755859375 241.2010498046875 547.999755859375Q286.6009521484375 547.999755859375 321.700927734375 531.999755859375Q356.8009033203125 515.999755859375 379.700927734375 488.39990234375Q402.6009521484375 460.800048828125 410.4010009765625 425.6004638671875L398.401123046875 402.800537109375V710H533.9990234375V0H404.001220703125L397.80126953125 142.1990966796875L413.201171875 119.3994140625Q403.0010986328125 82.7994384765625 379.9010009765625 52.99957275390625Q356.8009033203125 23.19970703125 322.10089111328125 5.599853515625Q287.40087890625 -12 241.2010498046875 -12ZM280.399658203125 107.598388671875Q315.8001708984375 107.598388671875 342.50048828125 126.49859619140625Q369.2008056640625 145.3988037109375 383.80096435546875 181.19915771484375Q398.401123046875 216.99951171875 398.401123046875 267.9998779296875Q398.401123046875 319.80029296875 383.80096435546875 355.70062255859375Q369.2008056640625 391.6009521484375 342.6004638671875 410.00115966796875Q316.0001220703125 428.4013671875 279.599609375 428.4013671875Q225.399169921875 428.4013671875 197.0987548828125 387.00091552734375Q168.79833984375 345.6004638671875 168.79833984375 267.9998779296875Q168.79833984375 190.79931640625 197.0987548828125 149.1988525390625Q225.399169921875 107.598388671875 280.399658203125 107.598388671875Z';
+const WORDMARK_TILES = [
+  [0, '#00B7EB'],
+  [100, '#EF4444'],
+  [200, '#F59E0B'],
+  [300, '#22C55E'],
+  [400, '#D946EF'],
+];
+const WORDMARK_GLYPHS = [
+  [WORDMARK_P, 'translate(19.550 87.275) scale(0.10500 -0.10500)'],
+  [WORDMARK_E, 'translate(119.550 87.275) scale(0.10500 -0.10500)'],
+  [WORDMARK_E, 'translate(219.550 87.275) scale(0.10500 -0.10500)'],
+  [WORDMARK_R, 'translate(319.550 87.275) scale(0.10500 -0.10500)'],
+  [WORDMARK_D, 'translate(419.550 87.275) scale(0.10500 -0.10500)'],
+];
 const brandWordmark = () => {
-  const wrap = document.createElement('span');
-  wrap.className = 'peerd-brand';
-  wrap.setAttribute('aria-hidden', 'true');
-  for (const [ch, cls] of WORDMARK_LETTERS) {
-    const span = document.createElement('span');
-    span.className = cls;
-    span.textContent = ch;
-    wrap.appendChild(span);
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'peerd-pull-mark');
+  svg.setAttribute('viewBox', '0 0 500 100');
+  svg.setAttribute('aria-hidden', 'true');
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const clip = document.createElementNS(SVG_NS, 'clipPath');
+  clip.setAttribute('id', 'peerd-wm-pull');
+  const clipRect = document.createElementNS(SVG_NS, 'rect');
+  clipRect.setAttribute('width', '500');
+  clipRect.setAttribute('height', '100');
+  clipRect.setAttribute('rx', '13.636');
+  clipRect.setAttribute('ry', '13.636');
+  clip.appendChild(clipRect);
+  defs.appendChild(clip);
+  svg.appendChild(defs);
+  const group = document.createElementNS(SVG_NS, 'g');
+  group.setAttribute('clip-path', 'url(#peerd-wm-pull)');
+  for (const [x, fill] of WORDMARK_TILES) {
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', String(x));
+    rect.setAttribute('y', '0');
+    rect.setAttribute('width', '100');
+    rect.setAttribute('height', '100');
+    rect.setAttribute('fill', String(fill));
+    group.appendChild(rect);
   }
-  return wrap;
+  const letters = document.createElementNS(SVG_NS, 'g');
+  letters.setAttribute('fill', '#FAFAFA');
+  for (const [d, transform] of WORDMARK_GLYPHS) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('transform', transform);
+    path.setAttribute('d', d);
+    letters.appendChild(path);
+  }
+  group.appendChild(letters);
+  svg.appendChild(group);
+  return svg;
 };
 
 const STYLE_ID = 'peerd-pull-styles';
-// Monochrome chip pinned top-right, just below each page's own action buttons
-// (Run/Edit/Export on the notebook, the floating export/toggle on vm/app — all
-// of which top out around 32px), with the brand wordmark as the only color. It
-// reads as a clear, present affordance — NOT a faint ghost; the owner wants it
-// obvious. Styles are injected here so the one module is self-contained across
-// three pages with three different stylesheets. The very high z-index keeps the
-// chip above app iframes and the editor overlay.
+// A chip pinned top-right, just below each page's own action buttons
+// (Run/Edit/Export on the notebook, the floating export/toggle on vm/app, all
+// of which top out around 32px). It reads as a clear, present affordance, NOT
+// a faint ghost; the owner wants it obvious. Styles are injected here so the
+// one module is self-contained across three pages with three different
+// stylesheets; each token has a literal fallback for a page that sets none.
+// The very high z-index keeps the chip above app iframes and the editor overlay.
 const CSS = `
 .peerd-pull {
   position: fixed;
@@ -124,34 +179,30 @@ const CSS = `
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 5px 11px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  padding: 6px 11px;
+  font-family: var(--font-ui, system-ui, sans-serif);
   font-size: 12px;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--fg, #F3F3EF);
-  background: rgba(28, 33, 40, 0.94);
-  border: 1px solid rgba(230, 237, 243, 0.42);
-  border-radius: 7px;
+  color: var(--text, #F7F8FC);
+  background: var(--elev, #292B39);
+  border: 1px solid var(--border-strong, #9FA2B1);
+  border-radius: 9px;
   cursor: pointer;
-  opacity: 0.96;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  transition: opacity 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color 0.15s ease, transform 0.15s ease;
 }
 .peerd-pull:hover,
 .peerd-pull:focus-visible {
-  opacity: 1;
-  border-color: rgba(230, 237, 243, 0.7);
+  border-color: var(--text, #F7F8FC);
   transform: translateY(-1px);
-  outline: none;
 }
-.peerd-pull .peerd-brand { font-size: 12.5px; }
-.peerd-pull-glyph { color: var(--fg-muted, #ABABA6); opacity: 0.85; }
+.peerd-pull:focus-visible { outline: 2px solid var(--focus, #91A5FF); outline-offset: 2px; }
+.peerd-pull-mark { display: block; width: auto; height: 12px; }
+.peerd-pull-glyph { color: var(--secondary, #B6B9C9); }
 /* Brief, auto-dismissing reminder under the button. The text TYPES IN, holds,
-   then TYPES OUT behind a blinking block cursor that tracks the caret — the same
-   terminal feel as the wordmark's manifest intro (sidepanel/styles.css wmType /
-   wmCursorStep). The hint font is monospace, so width is exactly N ch and the
+   then TYPES OUT behind a blinking block cursor that tracks the caret: a terminal
+   feel. The hint font is monospace, so width is exactly N ch and the
    stepped reveal lands one glyph per step. --peerd-hint-w (set per-hint in JS to
    the char count) sizes both the stable box and the type animation's end width.
    pointer-events:none so it can never intercept a page click. */
@@ -168,13 +219,11 @@ const CSS = `
   font-size: 11px;
   line-height: 1.5;
   white-space: nowrap;
-  color: var(--fg-muted, #ABABA6);
-  background: rgba(28, 33, 40, 0.94);
-  border: 1px solid rgba(230, 237, 243, 0.22);
-  border-radius: 6px;
+  color: var(--secondary, #B6B9C9);
+  background: var(--elev, #292B39);
+  border: 1px solid var(--border, #373947);
+  border-radius: 8px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   pointer-events: none;
   opacity: 0;
   animation: peerdHintBox 0.18s ease forwards;
@@ -187,7 +236,7 @@ const CSS = `
   vertical-align: bottom;
   width: 0;
 }
-/* The tracking caret — a hard-blinking block, like the wordmark/boot cursor. It
+/* The tracking caret: a hard-blinking block. It
    rides inline right after the typed text, so it follows the caret as glyphs
    reveal and retract. */
 .peerd-pull-hint-cursor {
@@ -196,7 +245,7 @@ const CSS = `
   height: 1em;
   margin-left: 1px;
   vertical-align: -0.1em;
-  background: var(--fg, #F3F3EF);
+  background: var(--text, #F7F8FC);
   animation: peerdHintBlink 1s steps(1, end) infinite;
 }
 @keyframes peerdHintBox    { to { opacity: 0.97; } }
@@ -235,13 +284,13 @@ const renderToggle = () => {
   if (panelOpen) {
     labelEl.textContent = 'close';
     glyphEl.textContent = '✕';
-    btnEl.setAttribute('aria-label', 'Close the peerd side panel');
-    btnEl.title = 'Close the peerd side panel';
+    btnEl.setAttribute('aria-label', 'Close the Peerd side panel');
+    btnEl.title = '';
   } else {
     labelEl.textContent = 'pull in';
     glyphEl.textContent = '⇥';
-    btnEl.setAttribute('aria-label', 'Pull peerd into this tab — open the side panel');
-    btnEl.title = 'Open peerd in the side panel — the chat follows you here';
+    btnEl.setAttribute('aria-label', 'Open Peerd in the side panel');
+    btnEl.title = 'The chat follows you to this tab';
   }
 };
 
@@ -287,8 +336,8 @@ const removeHint = () => { const h = document.getElementById(HINT_ID); if (h) h.
 /** @param {string} shortcut */
 const buildHint = (shortcut) => {
   const text = shortcut
-    ? `Press ${shortcut} to pull peerd in`
-    : 'Click the peerd toolbar icon to pull it in';
+    ? `Press ${shortcut} to pull Peerd in`
+    : 'Click the Peerd toolbar icon to pull it in';
   const hint = document.createElement('div');
   hint.id = HINT_ID;
   hint.className = 'peerd-pull-hint';
@@ -336,6 +385,7 @@ const showHint = () => {
 // its own X while we were looking elsewhere). Best-effort: if the SW is asleep
 // we keep the last known (optimistic) state.
 const syncPanelState = () => {
+  resolveTabId();
   try {
     browser.runtime.sendMessage({ type: 'surfaces/get' })
       .then((raw) => {
@@ -362,11 +412,28 @@ const listenForSurfaceChanges = () => {
   if (surfaceListenerAttached) return;
   try {
     browser.runtime.onMessage.addListener((/** @type {unknown} */ raw) => {
-      const msg = /** @type {{ type?: unknown, sidePanelOpen?: unknown } | null} */ (raw);
-      if (msg?.type === 'surfaces/changed' && typeof msg.sidePanelOpen === 'boolean') {
-        setPanelOpen(msg.sidePanelOpen);
+      const msg = /** @type {{ type?: unknown, sidePanelOpen?: unknown, sidePanelWindowIds?: unknown } | null} */ (raw);
+      if (msg?.type === 'surfaces/changed') {
+        if (Array.isArray(msg.sidePanelWindowIds)) {
+          if (typeof cachedWindowId === 'number') {
+            setPanelOpen(msg.sidePanelWindowIds.includes(cachedWindowId));
+          } else if (typeof browser.tabs?.getCurrent === 'function') {
+            syncPanelState();
+          } else if (typeof msg.sidePanelOpen === 'boolean') {
+            setPanelOpen(msg.sidePanelOpen);
+          }
+        } else if (typeof msg.sidePanelOpen === 'boolean') {
+          setPanelOpen(msg.sidePanelOpen);
+        }
       }
       return false;   // not ours to answer — let other listeners run
+    });
+    browser.tabs?.onAttached?.addListener((tabId, attachInfo) => {
+      if (cachedTabId !== null && tabId === cachedTabId
+          && typeof attachInfo?.newWindowId === 'number') {
+        cachedWindowId = attachInfo.newWindowId;
+        syncPanelState();
+      }
     });
     surfaceListenerAttached = true;
   } catch { /* no runtime.onMessage in this context */ }

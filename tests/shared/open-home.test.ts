@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import browser from '../../extension/shared/browser-api.js';
-import { openHome, pickHomeTab } from '../../extension/shared/open-home.js';
+import { homeUrl, openHome, pickHomeTab, sameViewTabs } from '../../extension/shared/open-home.js';
+import { isHomeSender } from '../../extension/shared/sender-trust.js';
 
 const HOME = browser.runtime.getURL('home/home.html');
 
@@ -53,9 +54,92 @@ describe('openHome', () => {
     expect(calls).toEqual(['activate tab 6 at #discover', 'focus window 20']);
   });
 
+  test('keeps the browser-shell mode of the tab it reuses', async () => {
+    const calls = await withBrowser([
+      { id: 7, windowId: 20, pinned: false, url: `${HOME}?shell=browser#start` },
+    ], 20, () => openHome('library'));
+    expect(calls).toEqual(['activate tab 7 at ?shell=browser#library', 'focus window 20']);
+  });
+
   test('with no Home tab it opens one', async () => {
     const calls = await withBrowser([{ id: 5, windowId: 20, pinned: false, url: 'https://example.com/' }],
       20, () => openHome());
     expect(calls).toEqual(['create home']);
+  });
+
+  test('a target with a tail travels whole in the fragment', async () => {
+    const created = await withBrowser([], 20, () => openHome('discover/app/x'));
+    expect(created).toEqual(['create #discover/app/x']);
+    const reused = await withBrowser([
+      { id: 6, windowId: 20, pinned: false, url: `${HOME}#library` },
+    ], 20, () => openHome('library/manage/app-1'));
+    expect(reused).toEqual(['activate tab 6 at #library/manage/app-1', 'focus window 20']);
+  });
+
+  test('the URL has the browser query only in the browser shell', () => {
+    expect(homeUrl(HOME)).toBe(HOME);
+    expect(homeUrl(HOME, 'library')).toBe(`${HOME}#library`);
+    expect(homeUrl(HOME, 'discover/app/x', false)).toBe(`${HOME}#discover/app/x`);
+    expect(homeUrl(HOME, undefined, true)).toBe(`${HOME}?shell=browser`);
+    expect(homeUrl(HOME, 'discover/app/x', true)).toBe(`${HOME}?shell=browser#discover/app/x`);
+  });
+
+  test('the browser shell URL is a trusted Home sender', () => {
+    const id = 'abcdefghijklmnopabcdefghijklmnop';
+    const origin = `chrome-extension://${id}/`;
+    const base = `${origin}home/home.html`;
+    const trust = { runtimeId: id, extensionOrigin: origin, homeUrl: base };
+    for (const target of [undefined, 'library', 'discover/app/x']) {
+      expect(isHomeSender({ id, url: homeUrl(base, target, true), tab: { id: 1 } }, trust)).toBe(true);
+    }
+    expect(isHomeSender({ id, url: `${base}?shell=other#library`, tab: { id: 1 } }, trust)).toBe(false);
+  });
+
+  test('in the browser shell only a tab of the same view is reused', async () => {
+    const tabs = [
+      { id: 1, windowId: 20, pinned: false, url: `${HOME}?shell=browser#start` },
+      { id: 2, windowId: 20, pinned: false, url: `${HOME}?shell=browser#library` },
+      { id: 3, windowId: 20, pinned: false, url: `${HOME}?shell=browser#discover/app/x` },
+    ];
+    expect(sameViewTabs(tabs, 'library/manage/a').map((tab) => tab.id)).toEqual([2]);
+    expect(sameViewTabs(tabs, 'discover').map((tab) => tab.id)).toEqual([3]);
+    expect(sameViewTabs(tabs, undefined)).toEqual([]);
+    const shell = { browserShell: true };
+    expect(await withBrowser(tabs, 20, () => openHome('library', shell)))
+      .toEqual(['activate tab 2 at ?shell=browser#library', 'focus window 20']);
+    expect(await withBrowser(tabs, 20, () => openHome('discover/maker/m', shell)))
+      .toEqual(['activate tab 3 at ?shell=browser#discover/maker/m', 'focus window 20']);
+    // No tab shows Contacts: the New tab and the other sections stay as they are.
+    expect(await withBrowser(tabs, 20, () => openHome('contacts', shell)))
+      .toEqual(['create ?shell=browser#contacts']);
+    expect(await withBrowser(tabs.slice(0, 1), 20, () => openHome('library', shell)))
+      .toEqual(['create ?shell=browser#library']);
+  });
+
+  test('in the browser shell no target focuses a Home tab of the current window', async () => {
+    const shell = { browserShell: true };
+    const tabs = [
+      { id: 1, windowId: 10, pinned: false, url: `${HOME}?shell=browser#start` },
+      { id: 2, windowId: 20, pinned: false, url: 'https://example.com/' },
+      { id: 3, windowId: 20, pinned: false, url: `${HOME}?shell=browser#library` },
+      { id: 4, windowId: 20, pinned: true, url: `${HOME}?shell=browser#discover/app/x` },
+    ];
+    // The tab keeps its view: no URL is set.
+    expect(await withBrowser(tabs, 20, () => openHome(undefined, shell)))
+      .toEqual(['activate tab 4', 'focus window 20']);
+    expect(await withBrowser(tabs.slice(0, 3), 20, () => openHome(undefined, shell)))
+      .toEqual(['activate tab 3', 'focus window 20']);
+  });
+
+  test('in the browser shell no target and no Home tab in the window opens the start page', async () => {
+    const shell = { browserShell: true };
+    const tabs = [
+      { id: 1, windowId: 10, pinned: true, url: `${HOME}?shell=browser#start` },
+      { id: 2, windowId: 20, pinned: false, url: 'https://example.com/' },
+    ];
+    expect(await withBrowser(tabs, 20, () => openHome(undefined, shell)))
+      .toEqual(['create ?shell=browser#start']);
+    expect(await withBrowser([], 20, () => openHome(undefined, shell)))
+      .toEqual(['create ?shell=browser#start']);
   });
 });

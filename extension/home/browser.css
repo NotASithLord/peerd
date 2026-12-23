@@ -1,0 +1,33 @@
+/* The browser screens (home.html?shell=browser): the Peerd Co-op 06 look.
+ *
+ * why: In browser-shell mode, the New tab, Discover and Library pages use the
+ * full-tab browser-shell layout instead of the side panel. Every rule
+ * here is scoped to :root[data-shell="browser"] (home.js sets it). The side
+ * panel and the chat Home keep their own layout.
+ *
+ * The tokens are in /shared/coop.css, which every page loads. */
+
+/* The first paint of a new tab. why at the place of the New tab logo: the
+ * wordmark must not jump when the page mounts. The body colors and type come
+ * from the base rules in /shared/coop.css. */
+:root[data-shell="browser"] #app > .boot-shell {
+  min-height: 100vh;
+  align-content: center;
+  justify-items: center;
+  gap: 40px;
+  padding: 55px 0 15vh;
+  background: var(--bg);
+}
+:root[data-shell="browser"] .boot-shell__wordmark { color: var(--text); line-height: 0; }
+:root[data-shell="browser"] .boot-shell__wordmark svg { display: block; width: 184px; height: auto; }
+/* why the height: the status line takes the place of the search field. */
+:root[data-shell="browser"] .boot-shell p { min-height: 59px; margin: 0; color: var(--secondary); font: 400 13px/1.45 var(--font-ui); }
+
+/* System notices keep the page padding on the New tab, which has none. */
+:root[data-shell="browser"] .home-content--start > :is(.notice-bar, .actor-isolation-banner, .home-setup-banner) {
+  margin-left: var(--content-padding);
+  margin-right: var(--content-padding);
+}
+:root[data-shell="browser"] .home-content--start > .home-setup-banner {
+  margin-top: 16px;
+}

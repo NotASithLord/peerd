@@ -214,6 +214,7 @@ export const assertPasskeySignupReport = (report) => {
     && observations?.coldRecycle?.controllerRecovery?.completionCalls === 2
     && observations?.coldRecycle?.recycledUi?.stage === 'app-ready'
     && observations?.coldRecycle?.recycledUi?.appShell === true
+    && observations.coldRecycle.recycledUi.unlocked === true
     && observations?.coldRecycle?.recycledUi?.failure !== true,
   'cold recycle continuity');
   assert(Array.isArray(observations?.lockTeardown?.offscreenContexts)
@@ -226,30 +227,45 @@ export const assertPasskeySignupReport = (report) => {
     && observations.lockTeardown.modelCallsBefore
       === observations.lockTeardown.modelCallsAfter,
   'physical vault-lock teardown');
+  assert(observations?.unlock?.secretRestored === true
+    && observations.unlock.message?.completionCalls === 3, 'passkey unlock');
   assert(observations?.dweb?.status === 'pruned-by-target-policy', 'Store dweb posture');
-  assert(observations?.stageTrace?.includes('vault-ready'), 'vault-ready trace');
-  assert(observations?.stageTrace?.includes('app-ready'), 'app-ready trace');
-  assert(observations?.stageTrace?.includes('failed') !== true, 'failed trace');
+  const trace = observations.stageTrace;
+  assert(Array.isArray(trace) && trace.includes('app-ready'), 'app-ready trace');
+  assert(trace.indexOf('authenticator-return') > trace.indexOf('app-ready'), 'agent passkey trace');
+  assert(!trace.includes('failed'), 'failed trace');
   const final = observations?.finalUi;
   assert(final?.stage === 'app-ready', 'final stage');
   assert(final?.rootVisible === true && final?.rootTextLength > 0, 'blank terminal');
-  assert(final?.appShell === true && final?.gate === false, 'rich app terminal');
+  assert(final?.appShell === true && final?.gate === false && final.unlocked === true, 'rich app terminal');
   assert(final?.failure === false && final?.spinnerTerminal === false, 'failure/spinner terminal');
   return report;
 };
 
+const openAgentPrompt = async (page, budgetMs) => {
+  const opened = await waitFor(() => evalIn(page, `(() => {
+    const ask = document.querySelector('.path-card[data-path="ask"]:enabled');
+    if (document.documentElement.dataset.peerdBootStage !== 'app-ready' || !ask
+        || document.querySelector('.gate-card, [aria-label="Lock the vault"]')) return false;
+    ask.click();
+    return true;
+  })()`), { budgetMs, pollMs: 25 });
+  if (!opened) throw new Error('Ask was unavailable in the locked side panel');
+};
+
 export const actionableCta = (page) => evalIn(page, `(() => {
   const html = document.documentElement;
-  const button = [...document.querySelectorAll('button')].find((candidate) =>
-    /create vault/i.test(candidate.textContent || '') && !candidate.disabled);
+  const button = document.querySelector('.gate-card .auth-actions button.primary:enabled');
+  if (!button?.textContent.startsWith('Create vault with ')) return null;
+  button.scrollIntoView({ block: 'center' });
   const shell = document.querySelector('#app');
   const shellRect = shell?.getBoundingClientRect();
-  const buttonRect = button?.getBoundingClientRect();
+  const buttonRect = button.getBoundingClientRect();
   const shellStyle = shell ? getComputedStyle(shell) : null;
   if (html.dataset.peerdStaticShellPainted !== 'true'
       || html.dataset.peerdBootModule !== 'evaluated'
-      || html.dataset.peerdBootStage !== 'vault-ready'
-      || !button || !buttonRect || buttonRect.width <= 0 || buttonRect.height <= 0
+      || html.dataset.peerdBootStage !== 'app-ready'
+      || buttonRect.width <= 0 || buttonRect.height <= 0
       || !shellRect || shellRect.width <= 0 || shellRect.height <= 0
       || shellStyle?.visibility === 'hidden' || shellStyle?.display === 'none') return null;
   return {
@@ -267,7 +283,7 @@ export const readUi = (page) => evalIn(page, `(() => {
   const text = root?.innerText || '';
   const boot = root?.querySelector(':scope > .boot-shell');
   const terminalBusy = html.dataset.peerdBootStage !== 'app-ready'
-    || !!boot || /Opening peerd…|Waiting for passkey…|Finishing setup…|Passkey verified\. Finishing secure vault setup…/.test(text);
+    || !!boot || /Opening Peerd…|Waiting for passkey…|Finishing setup…|Passkey verified\. Finishing secure vault setup…/.test(text);
   return {
     stage: html.dataset.peerdBootStage || '',
     rootVisible: !!root && !!rect && rect.width > 0 && rect.height > 0
@@ -275,6 +291,7 @@ export const readUi = (page) => evalIn(page, `(() => {
     rootTextLength: text.trim().length,
     appShell: !!root?.querySelector('.app-shell'),
     gate: !!root?.querySelector('.gate-card'),
+    unlocked: !!root?.querySelector('button[aria-label="Lock the vault"]'),
     failure: html.dataset.peerdBootStage === 'failed'
       || !!root?.querySelector('.boot-shell[role="alert"]'),
     spinnerTerminal: terminalBusy,
@@ -341,19 +358,57 @@ export const installPageTrace = async (ctx, onAuthenticatorReturn) => {
 // Install before sidepanel.html navigates. The first VaultGate render probes
 // WebAuthn capabilities immediately; adding the virtual authenticator after
 // navigation can permanently select the passphrase fallback for that mount.
-export const installVirtualPasskey = async (page) => {
+export const installVirtualPasskey = async (page, { securityKeyOnly = false } = {}) => {
   await page.send('WebAuthn.enable');
   const common = {
     protocol: 'ctap2', ctap2Version: 'ctap2_1',
     hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
     automaticPresenceSimulation: true, hasPrf: true,
   };
-  await page.send('WebAuthn.addVirtualAuthenticator', {
+  if (!securityKeyOnly) await page.send('WebAuthn.addVirtualAuthenticator', {
     options: { ...common, transport: 'internal' },
   });
   await page.send('WebAuthn.addVirtualAuthenticator', {
     options: { ...common, transport: 'usb' },
   });
+};
+
+// why: A local Ollama reply alone does not prove that the vault decrypted a secret.
+export const storePasskeyProbe = async page => {
+  const reply = await rpc(page, {
+    type: 'provider/setKey', provider: 'openai', plaintext: crypto.randomUUID(), activate: false,
+  });
+  if (!reply?.ok) throw new Error('Could not store the local vault probe');
+};
+
+export const clickVaultAction = async (page, label) => {
+  const center = await waitFor(() => evalIn(page, `(() => {
+    const button = [...document.querySelectorAll('.gate-card button:enabled')]
+      .find(node => node.textContent.includes(${JSON.stringify(label)}));
+    if (!button) return null;
+    button.scrollIntoView({ block: 'center' });
+    const rect = button.getBoundingClientRect();
+    return rect.width && rect.height && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`));
+  if (!center) throw new Error(`Vault action unavailable: ${label}`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, ...center, button: 'left', clickCount: 1 });
+  }
+};
+
+export const unlockWithPasskey = async page => {
+  await clickVaultAction(page, 'Unlock with passkey');
+  const unlocked = await waitFor(async () => {
+    const { state } = await rpc(page, { type: 'state/get' });
+    return state?.vault?.prfEnrolled && state.vault.locked === false
+      && await evalIn(page, `!document.querySelector('.gate-card')`);
+  }, { budgetMs: PASSKEY_SIGNUP_BUDGETS.lockMs });
+  if (!unlocked) throw new Error('The same passkey did not unlock the vault');
+  const status = await rpc(page, { type: 'provider/status' });
+  if (!status?.providers?.some(row => row.name === 'openai' && row.hasKey)) {
+    throw new Error('The vault could not decrypt the saved probe');
+  }
+  return true;
 };
 
 const readSourceVersion = (sourceRoot) => {
@@ -490,22 +545,12 @@ export async function runPackagedPasskeySignup({
       settleAuthenticator(true);
     });
 
+    await openAgentPrompt(ctx.page, PASSKEY_SIGNUP_BUDGETS.startupMs - sinceLaunch());
     const center = await waitFor(() => actionableCta(ctx.page), {
-      budgetMs: PASSKEY_SIGNUP_BUDGETS.startupMs,
+      budgetMs: PASSKEY_SIGNUP_BUDGETS.startupMs - sinceLaunch(),
       pollMs: 25,
     });
-    if (!center) {
-      const [ui, body, bootstrap, state] = await Promise.all([
-        readUi(ctx.page).catch((cause) => ({ error: String(cause) })),
-        evalIn(ctx.page, `document.body?.innerText?.slice(0, 1200) || ''`)
-          .catch((cause) => `body unavailable: ${cause}`),
-        rpc(ctx.page, { type: 'bootstrap/ready' }, { timeoutMs: 5_000 }),
-        rpc(ctx.page, { type: 'state/get' }, { timeoutMs: 5_000 }),
-      ]);
-      throw new Error(`exact vault-ready passkey CTA never became actionable\n${JSON.stringify({
-        ui, body, bootstrap, state, pageEvents: ctx.page.events.slice(-12),
-      }, null, 2)}`);
-    }
+    if (!center) throw new Error('The agent prompt did not show an enabled passkey button');
     const cutover = requireCompleteCutover(await rpc(
       ctx.page, { type: 'bootstrap/ready' }, { timeoutMs: 5_000 },
     ));
@@ -517,12 +562,9 @@ export async function runPackagedPasskeySignup({
     }
     const ctaEnabledMs = sinceLaunch();
     const clickMs = sinceLaunch();
-    await ctx.page.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed', ...center, button: 'left', clickCount: 1,
-    });
-    await ctx.page.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased', ...center, button: 'left', clickCount: 1,
-    });
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await ctx.page.send('Input.dispatchMouseEvent', { type, ...center, button: 'left', clickCount: 1 });
+    }
 
     const observedReturn = await Promise.race([
       authenticatorReturned,
@@ -543,21 +585,12 @@ export async function runPackagedPasskeySignup({
     if (!durable) throw new Error('vault did not durably commit initialized+unlocked+PRF state');
     const durableVaultCommitMs = sinceLaunch();
 
-    const finalUi = await waitFor(async () => {
+    const unlockedUi = async () => {
       const ui = await readUi(ctx.page);
-      return ui.stage === 'app-ready' && ui.appShell && !ui.gate ? ui : null;
-    }, { budgetMs: PASSKEY_SIGNUP_BUDGETS.afterClickMs, pollMs: 25 });
-    if (!finalUi) {
-      const [ui, body, trace] = await Promise.all([
-        readUi(ctx.page).catch((cause) => ({ error: String(cause) })),
-        evalIn(ctx.page, `document.body?.innerText?.slice(0, 1200) || ''`)
-          .catch((cause) => `body unavailable: ${cause}`),
-        stageTrace(ctx.page).catch(() => []),
-      ]);
-      throw new Error(`passkey signup did not reach the rich app\n${JSON.stringify({
-        ui, body, trace, pageEvents: ctx.page.events.slice(-12),
-      }, null, 2)}`);
-    }
+      return ui.stage === 'app-ready' && ui.appShell && !ui.gate && ui.unlocked ? ui : null;
+    };
+    const finalUi = await waitFor(unlockedUi, { budgetMs: PASSKEY_SIGNUP_BUDGETS.afterClickMs, pollMs: 25 });
+    if (!finalUi) throw new Error('The side panel did not unlock after passkey setup');
     const richAppReadyMs = sinceLaunch();
 
     const trace = await stageTrace(ctx.page);
@@ -587,10 +620,7 @@ export async function runPackagedPasskeySignup({
         : null;
     }, { budgetMs: PASSKEY_SIGNUP_BUDGETS.recycleMs, pollMs: 50 });
     if (!afterRecycle) throw new Error('fresh kernel generation was not observed after recycle');
-    const recycledUi = await waitFor(async () => {
-      const ui = await readUi(ctx.page);
-      return ui.stage === 'app-ready' && ui.appShell && !ui.gate ? ui : null;
-    }, { budgetMs: PASSKEY_SIGNUP_BUDGETS.recycleMs, pollMs: 25 });
+    const recycledUi = await waitFor(unlockedUi, { budgetMs: PASSKEY_SIGNUP_BUDGETS.recycleMs, pollMs: 25 });
     if (!recycledUi) throw new Error('recycled panel did not recover to a nonblank rich app');
     const controllerRecovered = await sendAndObserveFirstControllerMessage(ctx.page, fixture, {
       text: 'production cutover acceptance ping after recycle',
@@ -598,6 +628,7 @@ export async function runPackagedPasskeySignup({
     });
     const recycleReadyMs = sinceLaunch();
 
+    await storePasskeyProbe(ctx.page);
     const lockStartedMs = sinceLaunch();
     const modelCallsBeforeLock = fixture.completionCalls();
     const locked = await rpc(ctx.page, { type: 'vault/lock' }, {
@@ -626,6 +657,11 @@ export async function runPackagedPasskeySignup({
       Math.max(1_000, fixture.completionDelayMs * 2)));
     const modelCallsAfterLock = fixture.completionCalls();
     const lockReadyMs = sinceLaunch();
+    await openAgentPrompt(ctx.page, PASSKEY_SIGNUP_BUDGETS.lockMs);
+    const secretRestored = await unlockWithPasskey(ctx.page);
+    const message = await sendAndObserveFirstControllerMessage(ctx.page, fixture, {
+      text: 'Local message after passkey unlock', expectedCompletionCalls: 3,
+    });
 
     postRun = await collectPostRunDigests(artifactPath, treePath);
     const inputsImmutable = postRun.artifact.sha256 === bindings.artifact.sha256
@@ -680,6 +716,7 @@ export async function runPackagedPasskeySignup({
           controllerRecovery: controllerRecovered,
           recycledUi,
         },
+        unlock: { secretRestored, message },
         lockTeardown: {
           offscreenContexts: lockTeardown.contexts,
           state: lockTeardown.state,

@@ -573,42 +573,49 @@ export const joinRoom = async ({
   let reconnectFailures = 0;   // attempts in the current streak (for the debug line)
   let outageSince = 0;         // ms timestamp of the streak's first failure (0 = connected)
   let outageWarned = false;    // already warned about the current outage?
+  let connectingRendezvous = false;
 
   const connectRendezvous = async () => {
-    if (left) return;
-    // why cast: connectRendezvous is only reached when `url` is truthy (the
-    // `if (url)` join guard and the reconnect loop); never with a null url.
-    const s = await openRendezvous({ url: /** @type {string} */ (url), room: roomId, WebSocket: WS, kind: peerKind,
-      profile: sparsePublicProfile(roomId, profile) ?? undefined, signal: lifetime.signal, now, timers });
-    if (left) { s.close(); return; }                    // left() raced the connect — abandon it
-    session = s;
-    stopOfflineRepair();
-    if (sparseRequested) mesh.setSparseRotation(true);
-    setStatus('up');
-    backoffMs = 2_000;                                  // reset on a clean connect
-    // If we'd warned this was a real outage, close the loop now that it's back.
-    if (outageWarned) dlog('room', `rendezvous recovered after ${Math.round((Date.now() - outageSince) / 1000)}s`);
-    reconnectFailures = 0;                              // clean connect — forget the streak
-    outageSince = 0;
-    outageWarned = false;
-    const { dial, maintenance } = attachSession(session);
-    if (session.members.length === 0) dlog('room', 'first one here — waiting for others to join and offer');
-    else dlog('room', `${session.members.length} member(s) here; scheduling bounded candidate sample`);
-    if (maintenance) await maintenance.start();
-    else await Promise.allSettled(candidates(session.members).map((member) => dial(member)));
+    if (left || connectingRendezvous) return;
+    connectingRendezvous = true;
+    try {
+      // why cast: connectRendezvous is only reached when `url` is truthy (the
+      // `if (url)` join guard and the reconnect loop); never with a null url.
+      const s = await openRendezvous({ url: /** @type {string} */ (url), room: roomId, WebSocket: WS, kind: peerKind,
+        profile: sparsePublicProfile(roomId, profile) ?? undefined, signal: lifetime.signal, now, timers });
+      if (left) { s.close(); return; }                    // left() raced the connect - abandon it
+      session = s;
+      stopOfflineRepair();
+      if (sparseRequested) mesh.setSparseRotation(true);
+      setStatus('up');
+      backoffMs = 2_000;                                  // reset on a clean connect
+      // If we'd warned this was a real outage, close the loop now that it's back.
+      if (outageWarned) dlog('room', `rendezvous recovered after ${Math.round((now() - outageSince) / 1000)}s`);
+      reconnectFailures = 0;                              // clean connect - forget the streak
+      outageSince = 0;
+      outageWarned = false;
+      const { dial, maintenance } = attachSession(session);
+      if (session.members.length === 0) dlog('room', 'first one here - waiting for others to join and offer');
+      else dlog('room', `${session.members.length} member(s) here; scheduling bounded candidate sample`);
+      if (maintenance) await maintenance.start();
+      else await Promise.allSettled(candidates(session.members).map((member) => dial(member)));
+    } finally {
+      connectingRendezvous = false;
+    }
   };
 
   /** @param {any} e */
   const noteConnectFailure = (e) => {
     if (left) return;
     reconnectFailures += 1;
-    if (!outageSince) outageSince = Date.now();
-    const downMs = Date.now() - outageSince;
+    if (!outageSince) outageSince = now();
+    const downMs = now() - outageSince;
     // Stay quiet while the backoff rides out the expected transient; warn
     // once the outage has truly persisted, and only once per outage. A
     // blip that recovers before OUTAGE_WARN_MS never surfaces a warning.
     if (!outageWarned && downMs >= OUTAGE_WARN_MS) {
       outageWarned = true;
+      setStatus('down');
       dwarn('room', `rendezvous unreachable for ${Math.round(downMs / 1000)}s (${reconnectFailures} attempts): ${e?.message ?? e}; still retrying`);
     } else {
       dlog('room', `rendezvous reconnect failed (attempt ${reconnectFailures}): ${e?.message ?? e}; retrying`);
@@ -619,11 +626,21 @@ export const joinRoom = async ({
 
   const scheduleReconnect = () => {
     if (left || reconnectTimer) return;
-    setStatus('connecting');
+    setStatus(outageWarned ? 'down' : 'connecting');
     reconnectTimer = timers.setTimeout(() => {
       reconnectTimer = null;
       connectRendezvous().catch(noteConnectFailure);
     }, backoffMs + (sparseRequested ? Math.floor(random() * Math.min(1_000, backoffMs / 4)) : 0));
+  };
+
+  const reconnectNow = () => {
+    if (left || !url || rendezvousState === 'up' || connectingRendezvous) return;
+    if (reconnectTimer) {
+      timers.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    backoffMs = 2_000;
+    void connectRendezvous().catch(noteConnectFailure);
   };
 
   // ---- assemble -----------------------------------------------------------
@@ -655,6 +672,7 @@ export const joinRoom = async ({
     /** @param {(arg: { rendezvous: string }) => void} cb */
     onStatus: (cb) => { statusCbs.add(cb); return () => statusCbs.delete(cb); },
     rendezvous: () => rendezvousState,
+    reconnectNow,
     expandViaPeer,
     // Targeted relay-dial: reach `targetDid` through a peer we already link
     // (`brokerDid` forwards the signaling). The DHT dialer uses this to connect

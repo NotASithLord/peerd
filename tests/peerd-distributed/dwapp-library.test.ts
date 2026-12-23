@@ -60,6 +60,16 @@ describe('dwapp library — the bounded discovery cache', () => {
     const rows = lib.rows();
     expect(rows.find((r) => r.dwapp_id === 'a')?.name).toBe('a');
   });
+
+  test('rows carry the signed art hashes of a card and nothing for a card without art', () => {
+    const lib = createLibrary();
+    const art = { icon: { sha256: 'c'.repeat(64), size: 512, type: 'image/png' } };
+    const withArt = card('did:key:p', 'a', 1);
+    lib.put('a', { ...withArt, value: { ...withArt.value, art } });
+    lib.put('b', card('did:key:p', 'b', 1));
+    expect(lib.rows().find((r) => r.dwapp_id === 'a')?.art).toEqual(art);
+    expect(lib.rows().find((r) => r.dwapp_id === 'b')?.art).toBeUndefined();
+  });
 });
 
 

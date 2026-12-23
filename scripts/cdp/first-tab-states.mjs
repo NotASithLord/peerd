@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   evalIn, openWidePage, rpc, sleep, sseText, waitFor, PANEL_METRICS, WIDE_METRICS,
 } from './e2e-harness.mjs';
+import { PRODUCT } from './discover-visuals.mjs';
 
 const HINT_KEY = 'peerd.home.firstTabHintSeen';
 const VIEW_KEY = 'peerd.home.activeView';
@@ -212,7 +213,7 @@ export const FIRST_TAB_STATES = [
           { budgetMs: 8_000, pollMs: 80 });
         rec.check('the side panel closes', !!gone);
       } finally {
-        try { page?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
         const panelAlive = await evalIn(ctx.page, 'true').then(() => true, () => false);
         if (!panelAlive) {
           await ctx.reopenNativePanel();
@@ -252,12 +253,12 @@ export const FIRST_TAB_STATES = [
         rec.check('Home sends the turn', sent?.ok === true, JSON.stringify(sent));
         const working = await waitFor(async () => {
           const face = await tabFace(home);
-          return face?.title === 'peerd is working…' && iconSvg(face).includes('stroke="#00b7eb"') ? face : null;
+          return face?.title === 'Peerd is working…' && iconSvg(face).includes('stroke-dasharray=') ? face : null;
         }, { budgetMs: 15_000, pollMs: 80 });
-        rec.check('while peerd works, the tab shows the ring and says so', !!working,
+        rec.check('while Peerd works, the tab shows the ring and says so', !!working,
           JSON.stringify(working ?? await tabFace(home)));
         releasePresence();
-        const replied = (face) => face?.title === 'peerd has a reply' && iconSvg(face).includes('class="d"');
+        const replied = (face) => face?.title === 'Peerd has a reply' && iconSvg(face).includes('class="d"');
         const reply = await waitFor(async () => {
           const faces = [await tabFace(home), await tabFace(other)];
           return faces.every(replied) ? faces : null;
@@ -281,8 +282,8 @@ export const FIRST_TAB_STATES = [
       } finally {
         releasePresence();
         for (const front of fronts) await front.close();
-        try { home?.close(); } catch { /* */ }
-        try { other?.close(); } catch { /* */ }
+        try { await home?.close(); } catch { /* */ }
+        try { await other?.close(); } catch { /* */ }
         await restorePanel(ctx, panelUrl);
       }
     },
@@ -316,7 +317,7 @@ export const FIRST_TAB_STATES = [
               strip.append(img);
             }
             const caption = document.createElement('figcaption');
-            caption.textContent = presenceTitle(presence, 'peerd - home');
+            caption.textContent = presenceTitle(presence, 'Peerd');
             cell.append(strip, caption);
             host.append(cell);
             return presenceIcon(presence);
@@ -328,7 +329,7 @@ export const FIRST_TAB_STATES = [
         rec.check('each state has its own icon, and every icon draws',
           icons?.drawn === true && new Set(icons.rows).size === 3, JSON.stringify(icons?.rows?.map((href) => href.slice(0, 40))));
         await rec.visualPage('home-tab-presence-icons', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -370,9 +371,9 @@ export const FIRST_TAB_STATES = [
           } : null;
         })()`), { budgetMs: 10_000, pollMs: 80 });
         rec.check('after the last setup step, Home offers the first tab in plain words',
-          offer?.name === 'Keep peerd as the first tab?'
+          offer?.name === `Keep ${PRODUCT} as the first tab?`
             && JSON.stringify(offer.text) === JSON.stringify([
-              'It stays at the start of your tabs in every window, so peerd is one click away.',
+              `It stays at the start of your tabs in every window, so ${PRODUCT} is one click away.`,
               'You can turn this on later in Settings.',
             ])
             && JSON.stringify(offer.buttons) === JSON.stringify(['Keep it', 'Not now']), JSON.stringify(offer));
@@ -403,7 +404,7 @@ export const FIRST_TAB_STATES = [
         }, { budgetMs: 10_000, pollMs: 100 });
         rec.check('"Keep it" pins this Home tab at the start, with no second Home tab in this window',
           JSON.stringify(kept?.homes) === JSON.stringify([{ id: thisTab, index: 0, pinned: true }]), JSON.stringify(kept));
-        rec.check('the result shows here: the hint says where peerd lives', kept?.hint === true, JSON.stringify(kept));
+        rec.check('the result shows here: the hint says where Peerd lives', kept?.hint === true, JSON.stringify(kept));
         const state = await rpc(page, { type: 'state/get' });
         rec.check('"Keep it" saves the answer and turns the setting on',
           state?.state?.settings?.firstTabEnabled === true && state.state.settings.firstTabOffered === true,
@@ -415,7 +416,7 @@ export const FIRST_TAB_STATES = [
           { budgetMs: 5_000, pollMs: 80 });
         rec.check('once no first-run prompt is left, the voice card shows', !!voice);
       } finally {
-        try { page?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
         await restorePanel(ctx, panelUrl).catch(() => {});
         await rpc(ctx.page, { type: 'settings/update', patch: { voiceOnboardingDismissed: voiceDismissed } }).catch(() => {});
         await resetFirstTab(ctx.page).catch(() => {});
@@ -451,9 +452,9 @@ export const FIRST_TAB_STATES = [
           return host.querySelector('p.error')?.textContent ?? null;
         })()`, true);
         rec.check('a refused "Keep it" says what failed, then what to do',
-          shown === 'peerd could not turn this on. Try again, or turn it on in Settings.', String(shown));
+          shown === `${PRODUCT} could not turn this on. Try again, or turn it on in Settings.`, String(shown));
         await rec.visualPage('home-first-tab-offer-error', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -495,7 +496,7 @@ export const FIRST_TAB_STATES = [
         await page.send('Page.bringToFront');
         const shown = await waitFor(() => hint(page), { budgetMs: 15_000, pollMs: 80 });
         rec.check('pinned while open, the tab shows the hint once it is back in view, in plain words',
-          shown?.name === 'peerd lives here.' && shown.text === 'Click P anytime to ask peerd or open your apps.'
+          shown?.name === `${PRODUCT} lives here.` && shown.text === `Click P anytime to ask ${PRODUCT} or open your apps.`
             && shown.button === 'Got it', JSON.stringify(shown));
         await sleep(800);
         const placed = await inView(page, '.first-tab-hint');
@@ -551,8 +552,8 @@ export const FIRST_TAB_STATES = [
         await rec.visualPage('home-first-tab-beside-panel', page);
         if (process.env.PEERD_BROWSER_WINDOW_EVIDENCE === '1') await rec.browserWindow('pinned-home-beside-panel', ctx, page);
       } finally {
-        try { page?.close(); } catch { /* */ }
-        try { second?.close(); } catch { /* */ }
+        try { await page?.close(); } catch { /* */ }
+        try { await second?.close(); } catch { /* */ }
         if (!panelBack) await restorePanel(ctx, panelUrl).catch(() => {});
         await evalIn(ctx.page, `localStorage.removeItem(${JSON.stringify(HINT_KEY)})`).catch(() => {});
         await evalIn(ctx.page, storedView === null
@@ -584,8 +585,8 @@ export const FIRST_TAB_STATES = [
           return section && section.parentElement.firstElementChild === section
             ? document.getElementById(section.getAttribute('aria-labelledby'))?.textContent ?? null : null;
         })()`), { budgetMs: 10_000, pollMs: 80 });
-        rec.check('once peerd can answer, the panel offers the first tab at the top of the chat',
-          offer === 'Keep peerd as the first tab?', String(offer));
+        rec.check('once Peerd can answer, the panel offers the first tab at the top of the chat',
+          offer === 'Keep Peerd as the first tab?', String(offer));
         await evalIn(ctx.page, `document.querySelector('.first-tab-offer .first-tab-later')?.focus()`);
         const before = await evalIn(ctx.page, 'document.activeElement?.textContent ?? null');
         await enter('keyDown');
@@ -661,7 +662,7 @@ export const FIRST_TAB_STATES = [
           return { line: host.querySelector('.first-tab-kept')?.textContent ?? null, sent };
         })()`, true);
         rec.check('after "Keep it" the panel says what changed in one line',
-          kept?.line === 'peerd is now the first tab in every window.'
+          kept?.line === `${PRODUCT} is now the first tab in every window.`
             && kept.sent?.[0]?.patch?.firstTabEnabled === true, JSON.stringify(kept));
         await rec.visual('sidepanel-first-tab-kept');
         const voice = await evalIn(ctx.page, `(() => {

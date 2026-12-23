@@ -31,14 +31,22 @@
 <meta charset="utf-8">
 <title>Chat rooms</title>
 <style>
-  /* peerd theme: monochrome surfaces, the five brand colours as the only
-     accents — here each participant wears one (cyan/red/amber/green/magenta,
-     the wordmark palette), plus the d-magenta dweb mark. */
+  /* Peerd Co-op 06 values, as this app's own copy (it runs in an app frame
+     and cannot read the shared sheet). Neutral surfaces and one accent: the
+     accent marks your own name and what needs an answer. */
   :root {
-    color-scheme: dark;
-    --bg:#101112; --inset:#080909; --surface-1:#151617; --surface-2:#1A1C1E;
-    --ink:#F3F3EF; --secondary:#ABABA6; --muted:#70716E; --hair:#25272A; --line:#32353A;
-    --d-magenta:#c4319b; --fail:#b33;
+    color-scheme: light;
+    --bg:#FFFFFF; --inset:#FFFFFF; --surface-1:#F1F2F6; --surface-2:#F3F4F8;
+    --ink:#171824; --secondary:#606374; --muted:#606374; --hair:#E2E4EB; --line:#E2E4EB;
+    --accent:#465CAF; --on-accent:#FFFFFF; --fail:#b43627;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg:#191A23; --inset:#10111A; --surface-1:#292B39; --surface-2:#303242;
+      --ink:#F7F8FC; --secondary:#B6B9C9; --muted:#B6B9C9; --hair:#373947; --line:#373947;
+      --accent:#91A5FF; --on-accent:#171824; --fail:#ffa899;
+    }
   }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink);
@@ -54,7 +62,7 @@
                     border-radius:5px; padding:6px 9px; width:100%; }
   textarea { resize:none; }
   h1 { font-size:16px; font-weight:600; margin:0; letter-spacing:.02em; }
-  h1 .dot { color:var(--d-magenta); } /* the d-magenta dweb mark */
+  h1 .dot { color:var(--accent); }
   h2 { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em;
        color:var(--muted); margin:0; }
   .muted { color:var(--muted); font-size:12px; }
@@ -85,8 +93,8 @@
   .chan .txt { flex:1; min-width:0; }
   .chan .ttl { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .chan .sub { font-size:11px; color:var(--secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .chan .sub.alert { color:var(--d-magenta); }
-  .chan .badge { background:var(--d-magenta); color:#fff; font-size:10px; font-weight:600; min-width:17px;
+  .chan .sub.alert { color:var(--accent); }
+  .chan .badge { background:var(--accent); color:var(--on-accent); font-size:10px; font-weight:600; min-width:17px;
                  text-align:center; border-radius:9px; padding:1px 5px; flex:none; }
   .rail-empty { padding:8px 9px; }
 
@@ -163,6 +171,9 @@
   const pending = new Map();
   const listeners = new Map();
   window.addEventListener('message', (e) => {
+    // An opaque origin cannot identify the parent. Check the sending window first.
+    if (window.parent === window || e.source !== window.parent) return;
+    if (e.origin !== 'null' && e.origin !== location.origin) return;
     const m = e.data;
     if (!m) return;
     if (m.peerd === 'dweb:result') {
@@ -208,17 +219,8 @@
     return c;
   };
 
-  // The five brand colours (wordmark palette). Each participant is assigned
-  // one at random the first time we see them, stable for the session — the
-  // peerd identity accent. why random-in-client (not hashed): the owner
-  // wants the colour chosen locally, not derived/announced.
-  const BRAND = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
-  const colors = new Map();
-  const colorOf = (did) => {
-    if (!did) return 'var(--ink)';
-    if (!colors.has(did)) colors.set(did, BRAND[Math.floor(Math.random() * BRAND.length)]);
-    return colors.get(did);
-  };
+  // Member names use the text color. Your own name uses the accent.
+  const colorOf = (did) => (did && did === me ? 'var(--accent)' : 'var(--ink)');
 
   const short = (did) => (did || '').slice(-7);
   const nameOf = (did) => did === me ? (myName || 'me') : (names.get(did) || short(did));
@@ -358,7 +360,7 @@
   })();
 
   // --- rendering: left rail ------------------------------------------------
-  const chanRow = (key, title, sub, { unread = 0, color = '#5a5a5a', online = true, alert = false } = {}) => {
+  const chanRow = (key, title, sub, { unread = 0, color = 'var(--muted)', online = true, alert = false } = {}) => {
     const row = document.createElement('div');
     row.className = 'chan' + (key === active ? ' on' : '');
     const ava = document.createElement('span');
@@ -626,7 +628,7 @@
       $('j-room').value = h.launch?.room || $('j-room').value || 'peerd-global';
     } catch {
       $('join').innerHTML = '<p class="muted">the dweb bridge is not available here — '
-        + 'the Chat rooms app needs a peerd preview build with the dweb enabled.</p>';
+        + 'the Chat rooms app needs a Peerd Preview build with the dweb enabled.</p>';
     }
   })();
 })();

@@ -30,10 +30,12 @@ import m from '/vendor/mithril/mithril.js';
  * A toggle switch. Not an <input type=checkbox> restyled — a button with
  * `role="switch"`, so the accessible name and state come from the same element
  * the pointer hits, and `aria-checked` carries the value rather than a visual.
+ * The look is the shared .pd-switch in /shared/coop.css; .set-toggle stays as
+ * the name the page checks look for.
  *
  * @param {{ on: boolean, busy?: boolean, disabled?: boolean, label: string, onclick: () => void }} p
  */
-export const toggleSwitch = ({ on, busy = false, disabled = false, label, onclick }) => m('button.set-toggle', {
+export const toggleSwitch = ({ on, busy = false, disabled = false, label, onclick }) => m('button.pd-switch.set-toggle', {
   type: 'button',
   role: 'switch',
   'aria-checked': on ? 'true' : 'false',
@@ -41,7 +43,7 @@ export const toggleSwitch = ({ on, busy = false, disabled = false, label, onclic
   class: `${on ? 'is-on' : ''} ${busy ? 'is-busy' : ''} ${disabled ? 'is-na' : ''}`.trim(),
   disabled: disabled || busy,
   onclick,
-}, m('span.set-toggle-knob', { 'aria-hidden': 'true' }));
+});
 
 /**
  * One settings row.
@@ -109,9 +111,8 @@ export const settingsBand = ({ name, subtitle = null, safety = false, rows }) =>
   class: safety ? 'is-safety' : '',
 }, [
   m('.set-band-head', [
-    // No lock glyph: the options page has no icon sprite, and an emoji lock
-    // renders in colour — which the brand rule reserves for the wordmark. The
-    // band's raised fill and left rule carry the distinction instead.
+    // No lock glyph: the band's raised fill and left rule carry the
+    // distinction.
     m('span.set-band-name', name),
     subtitle ? m('span.set-band-sub', subtitle) : null,
   ]),
@@ -157,7 +158,7 @@ export const rowController = (ui) => {
     return settingsRow({
       id,
       label,
-      pill: busy ? '\u2026' : pill ?? (on ? 'ON' : 'OFF'),
+      pill: busy ? '\u2026' : pill,
       badge,
       summary: busy ? 'Saving\u2026' : failure || summary,
       why,

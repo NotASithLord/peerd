@@ -15,29 +15,64 @@ export const makeKernelTransferRoutes = (deps) => {
   const admitted = (/** @type {any} */ message) =>
     message?.privateTransferAuthorization === deps.privateTransferAuthorization;
   const refused = Object.freeze({ ok: false, error: 'private-transfer-required' });
+  const locked = Object.freeze({ ok: false, error: 'vault-locked', outcomeKnown: true });
   const load = makeKernelLazyOwner(deps, (live) => live);
-  const read = makeKernelLazyOwner(deps, (live) => ({
-    export: makeSettingsRoutes({
-      ...live, privateTransferAuthorization: deps.privateTransferAuthorization,
-    })['transfer/export'],
-    inspect: makeSystemRoutes({
-      ...live, privateTransferAuthorization: deps.privateTransferAuthorization,
-    })['transfer/inspectImport'],
-  }));
+  const inspect = makeKernelLazyOwner(deps, (live) => makeSystemRoutes({
+    ...live, privateTransferAuthorization: deps.privateTransferAuthorization,
+  })['transfer/inspectImport']);
+  /** @param {{isCurrent?:()=>boolean}|undefined} context */
+  const captureEntryAuthority = (context) => {
+    const caller = typeof context?.isCurrent === 'function' ? context.isCurrent : null;
+    const outer = typeof deps.captureUnlockAuthority === 'function'
+      ? deps.captureUnlockAuthority() : null;
+    return () => (!caller || caller()) && (!outer || outer());
+  };
+  const bindLiveAuthority = (/** @type {()=>boolean} */ entry, /** @type {any} */ live) => {
+    const liveAuth = typeof live.captureUnlockAuthority === 'function'
+      ? live.captureUnlockAuthority() : () => !live.vault.isLocked();
+    return () => entry() && liveAuth() && !live.vault.isLocked();
+  };
   const write = makeSerialLane();
   return Object.freeze({
-    'transfer/export': async (/** @type {any} */ message = {}) => admitted(message)
-      ? (await read()).export(message) : refused,
+    'transfer/export': async (/** @type {any} */ message = {}, /** @type {any} */ context = undefined) => {
+      if (!admitted(message)) return refused;
+      const entry = captureEntryAuthority(context);
+      if (!entry()) return locked;
+      const live = await load();
+      const isCurrent = bindLiveAuthority(entry, live);
+      if (!isCurrent()) return locked;
+      const exportRoute = makeSettingsRoutes({
+        ...live,
+        captureUnlockAuthority: () => isCurrent,
+        privateTransferAuthorization: deps.privateTransferAuthorization,
+      })['transfer/export'];
+      const reply = await exportRoute(message);
+      return isCurrent() ? reply : locked;
+    },
     'transfer/inspectImport': async (/** @type {any} */ message = {}) => admitted(message)
-      ? (await read()).inspect(message) : refused,
-    'transfer/import': async (/** @type {any} */ message = {}) => admitted(message)
-      ? write(async () => {
+      ? (await inspect())(message) : refused,
+    'transfer/import': async (/** @type {any} */ message = {}, /** @type {any} */ context = undefined) => {
+      if (!admitted(message)) return refused;
+      const entry = captureEntryAuthority(context);
+      if (!entry()) return locked;
+      return write(async () => {
+        if (!entry()) return locked;
         const live = await load();
+        const isCurrent = bindLiveAuthority(entry, live);
+        if (!isCurrent()) return locked;
         const state = makeKernelEffectState();
-        const known = (/** @type {unknown} */ cause) => live.isWriteRefusal?.(cause) === true;
-        const canWrite = live.canWrite ?? null;
+        const known = (/** @type {unknown} */ cause) =>
+          live.isWriteRefusal?.(cause) === true
+          || /** @type {{code?:string}} */ (cause)?.code === 'vault-locked'
+          || /** @type {{message?:string}} */ (cause)?.message === 'settings-authority-retired';
+        const canWrite = () => {
+          live.canWrite?.();
+          if (!isCurrent()) {
+            throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
+          }
+        };
         const onSettingsChanging = (/** @type {any[]} */ ...args) => {
-          try { canWrite?.(); }
+          try { canWrite(); }
           catch (cause) { state.refusal = cause; throw cause; }
           try { return live.onSettingsChanging?.(...args); }
           catch (cause) { state.lost = true; throw cause; }
@@ -50,9 +85,16 @@ export const makeKernelTransferRoutes = (deps) => {
           try { return live.onProviderConfigChanged?.(...args); }
           catch (cause) { state.lost = true; throw cause; }
         };
+        const checkUnlockedOnly = () => {
+          if (!isCurrent()) {
+            throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
+          }
+        };
         const settingsStore = {
           update: trackKernelEffect(
-            live.settingsStore.update.bind(live.settingsStore), state, null, known,
+            (/** @type {any} */ patch, /** @type {(()=>boolean)|undefined} */ current) =>
+              live.settingsStore.update(patch, () => isCurrent() && (current ? current() : true)),
+            state, checkUnlockedOnly, known,
           ),
         };
         const kv = {
@@ -60,14 +102,21 @@ export const makeKernelTransferRoutes = (deps) => {
           set: trackKernelEffect(live.kv.set.bind(live.kv), state, canWrite, known),
         };
         const vault = {
-          isLocked: () => live.vault.isLocked(),
+          isLocked: () => !isCurrent(),
           setSecret: trackKernelEffect(
             live.vault.setSecret.bind(live.vault), state, canWrite, known,
           ),
         };
         const memory = {
           importAll: trackKernelEffect(
-            live.memory.importAll.bind(live.memory), state, canWrite, known,
+            (/** @type {any} */ payload, /** @type {{isCurrent?:()=>boolean}} */ opts = {}) =>
+              live.memory.importAll(payload, {
+                isCurrent: () => {
+                  try { canWrite(); } catch { return false; }
+                  return opts.isCurrent ? opts.isCurrent() : true;
+                },
+              }),
+            state, canWrite, known,
           ),
         };
         const saveUserHook = trackKernelEffect(live.saveUserHook, state, canWrite, known);
@@ -86,6 +135,7 @@ export const makeKernelTransferRoutes = (deps) => {
         const route = makeSystemRoutes({
           ...live, settingsStore, kv, vault, memory, saveUserHook, dwebTransfer, pushState,
           onSettingsChanging, onSettingsChanged, onProviderConfigChanged,
+          captureUnlockAuthority: () => isCurrent,
           privateTransferAuthorization: deps.privateTransferAuthorization,
         })['transfer/import'];
         try {
@@ -101,6 +151,7 @@ export const makeKernelTransferRoutes = (deps) => {
             outcomeKnown: true,
           };
         }
-      }) : refused,
+      });
+    },
   });
 };

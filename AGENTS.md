@@ -488,18 +488,14 @@ land with deliberate design work):
 
 ## Stylistic shorthand
 
-- **The brand color rule (owner direction, 2026-06-12): one rainbow
-  accent on monochrome.** Surfaces are grayscale; the ONLY color
-  carriers are the five-color brand marks — the spinning orb
-  (spinners) and the wordmark letters (p cyan, e red, e amber,
-  r green, d magenta — on letterforms in terminal surfaces, on blocks
-  in the side panel). They mirror each other. Don't introduce other
-  accent colors; failure/error red is the one semantic exception.
-  Spinner cadence is brand-wide: 0.85s (was 1s) and proportional
-  elsewhere. One sanctioned accent moment: the composer's send disc
-  draws ONE random brand color per draft (mic→send morph,
-  `SEND_ACCENTS` in sidepanel/components/input-bar.js — owner
-  experiment 2026-06-12; still never more than one color at a time).
+- **The brand rule (Colour v5):** colour appears only in the logo and
+  wordmark (`shared/brand/logo.svg`, `shared/brand/wordmark.svg`, and
+  `shared/peerd-logo.js`): the five-stripe square icon with the white
+  lowercase "p" and the five-colour lowercase "peerd" wordmark. The
+  browser shell and page surfaces stay neutral (tokens in
+  `shared/coop.css`), with one interactive accent and error red as the
+  semantic exception. Spinners are one accent arc, 0.85s. UI text says
+  "Peerd"; a lowercase "peerd" appears only in the wordmark.
 - Filenames: lowercase, hyphenated (`safe-fetch.js`, not `safeFetch.js`).
 - Exports: camelCase for functions and instances; PascalCase for
   classes and union members; SCREAMING_SNAKE for constants.

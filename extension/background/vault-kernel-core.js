@@ -20,7 +20,7 @@ export const makeSessionSupportPreflight = (deps) => async (
     return { ok: false, error: 'kernel-route-unauthorized', outcomeKnown: true };
   }
   if (name === 'session/setModel') await deps.ready;
-  return name !== 'permission/set' && deps.vault.isLocked()
+  return deps.vault.isLocked()
     ? { ok: false, error: 'locked' } : null;
 };
 
@@ -30,7 +30,7 @@ const MEMORY_STORE = 'agents_memory';
 const MAX_DOC_CHARS = 24_000;
 const normalizePeerName = (/** @type {unknown} */ value) => {
   const clean = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 32).trim() : '';
-  return clean || 'peerd';
+  return clean || 'Peerd';
 };
 const normalizeFacts = (/** @type {unknown} */ value) => {
   if (value == null) return { ok: true, callMe: '', notes: '' };
@@ -75,7 +75,7 @@ export const createKernelProfileAuthority = ({ idb, sessions, now = Date.now }) 
           result = { error: 'profile-record-invalid' }; return;
         }
         result = stored ?? {
-          id: PROFILE_ID, peerName: 'peerd', createdAt: now(), onboardingComplete: false,
+          id: PROFILE_ID, peerName: 'Peerd', createdAt: now(), onboardingComplete: false,
         };
         if (!stored) handles[PROFILE_STORE].put(result);
       };
@@ -194,7 +194,15 @@ export const buildVaultKernelState = ({
         status: 'not-started', host: actorHost, reason: null, retryable: false,
       },
     },
-    settings: { ...settings, vaultAutoLockMs: autoLockMs },
+    settings: locked
+      ? {
+        ...Object.fromEntries(
+          ['dwebEnabled', 'dwebDiscoveryEnabled', 'dwebChoiceMade', 'firstTabEnabled', 'firstTabOffered']
+            .filter((k) => typeof settings?.[k] === 'boolean').map((k) => [k, settings[k]]),
+        ),
+        vaultAutoLockMs: autoLockMs,
+      }
+      : { ...settings, vaultAutoLockMs: autoLockMs },
     projection: {
       schema: KERNEL_STATE_SCHEMA,
       provenance: KERNEL_STATE_PROVENANCE,
@@ -238,13 +246,15 @@ export const resolveKernelPermission = (session, cachedMode, cachedConfirm) => {
   };
 };
 
+const PRF_STATUS_ROUTE = 'vault/prfStatus';
+
 export const VAULT_KERNEL_ROUTE_NAMES = Object.freeze([
   'vault/initialize',
   'vault/unlock',
   'vault/initializeWithPasskey',
   'vault/setRecoveryPassphrase',
   'vault/lock',
-  'vault/prfStatus',
+  PRF_STATUS_ROUTE,
   'vault/enrollPrf',
   'vault/unlockPrf',
   'vault/disablePrf',
@@ -261,6 +271,7 @@ export const VAULT_KERNEL_HUMAN_ROUTE_NAMES = Object.freeze([
 /** Exact document ownership; handler-pinned routes stay outside. @param {any} deps */
 export const makeKernelRouteProvenance = ({
   humanUi, homeUi, sidepanelUi, optionsUi, appUi, voiceUi,
+  appTabUi = () => false,
   offscreenUi = () => false, micUi = () => false,
   evalUi = () => false, activityStopUi = () => false,
   actorSpawnUi = () => false, vaultRoutes,
@@ -283,10 +294,19 @@ export const makeKernelRouteProvenance = ({
   const parameterless = (/** @type {any} */ message) => exactKeys(message, ['type']);
   const evalRequest = (/** @type {any} */ sender, /** @type {any} */ message) =>
     evalUi(sender) && parameterless(message);
+  const appUnlockRoutes = new Set([
+    PRF_STATUS_ROUTE, 'vault/unlock', 'vault/unlockPrf',
+    'vault/initialize', 'vault/initializeWithPasskey',
+  ]);
   add([
-    'settings/reset', 'provider/setKey', 'provider/test', ...vaultRoutes,
+    'settings/reset', 'provider/setKey', 'provider/test',
+    ...vaultRoutes.filter((/** @type {string} */ r) => !appUnlockRoutes.has(r)),
     'session/list', 'permission/set', 'audit/list', 'cost/total',
   ], anyHumanUi);
+  add(
+    vaultRoutes.filter((/** @type {string} */ r) => appUnlockRoutes.has(r)),
+    (sender) => anyHumanUi(sender) || appTabUi(sender),
+  );
   add(['state/get', 'provider/status', 'models/options'],
     (sender, message) => anyHumanUi(sender) || evalRequest(sender, message));
   add(['settings/update'], (sender, message) => anyHumanUi(sender)
@@ -357,11 +377,64 @@ export const makeVaultKernelRoutes = ({ ready, deps }) => {
   const legacy = makeVaultRoutes(deps);
   return Object.freeze(Object.fromEntries(VAULT_KERNEL_ROUTE_NAMES.map((name) => [
     name,
-    async (message = {}) => {
+    async (/** @type {any} */ message = {}) => {
       await ready;
       return legacy[name](message);
     },
   ])));
+};
+
+/** @param {{ session: { sessionGet: (k: string) => Promise<any>, sessionSet: (k: string, v: any) => Promise<void> }, key?: string }} deps */
+export const createVaultLockEpoch = ({ session, key = 'vaultLockEpoch.v1' }) => {
+  /** @type {number | null} */ let epoch = null;
+  let loaded = false, broken = false, needWrite = false, floor = 0, pending = 0, tail = Promise.resolve();
+  /** @param {() => Promise<number | null>} op */
+  const enqueue = (op) => {
+    const next = tail.then(op, op);
+    tail = next.then(() => undefined, () => undefined);
+    return next;
+  };
+  const fail = () => (loaded = broken = true, epoch = null);
+  const read = async () => {
+    const raw = await session.sessionGet(key);
+    return raw === undefined ? 0 : (Number.isSafeInteger(raw) && raw >= 0 ? raw : null);
+  };
+  const writeBump = async () => {
+    needWrite = true;
+    try {
+      const base = loaded && !broken && epoch !== null ? epoch : await read();
+      if (base === null) return fail();
+      const next = Math.max(base, floor) + 1;
+      await session.sessionSet(key, next);
+      loaded = true; broken = false; needWrite = false; floor = next;
+      return (epoch = next);
+    } catch { return fail(); }
+  };
+  const ensure = async () => {
+    if (needWrite) return writeBump();
+    if (broken) return null;
+    if (!loaded) {
+      try {
+        const v = await read();
+        if (v === null) return fail();
+        loaded = true; epoch = v; floor = Math.max(floor, v);
+      } catch { return fail(); }
+    }
+    return epoch;
+  };
+  /** @returns {Promise<number | null>} */
+  const current = () => enqueue(ensure).then((v) => (pending > 0 ? current() : v));
+  return Object.freeze({
+    load: () => enqueue(ensure),
+    bump: () => {
+      pending += 1;
+      return enqueue(async () => {
+        try { return await writeBump(); }
+        finally { pending -= 1; }
+      });
+    },
+    current,
+  });
 };
 
 /**
@@ -369,24 +442,35 @@ export const makeVaultKernelRoutes = ({ ready, deps }) => {
  * rejects after partial storage work. Failed lock uses cached authority to
  * avoid reacquiring its retiring host. Reconciliation preserves the route error.
  *
- * @param {{routes:Record<string,(message?:any)=>Promise<any>>,posture:any,vault:any,pushState:(authority?:any)=>any}} input
+ * @param {{routes:Record<string,(message?:any)=>Promise<any>>,posture:any,vault:any,pushState:(authority?:any)=>any,vaultStateMeta?:()=>Promise<Record<string,unknown>>|Record<string,unknown>,lockCleanup?:()=>string|null}} input
  */
-export const makeIndexedVaultRoutes = ({ routes, posture, vault, pushState }) =>
-  Object.freeze(Object.fromEntries(Object.entries(routes).map(([name, handler]) => [
+export const makeIndexedVaultRoutes = ({ routes, posture, vault, pushState, vaultStateMeta, lockCleanup }) => {
+  const buildVault = async (/** @type {any} */ base) => {
+    const meta = await vaultStateMeta?.();
+    return { ...base, ...vault.snapshot?.(), ...meta, lockCleanup: lockCleanup?.() ?? null };
+  };
+  return Object.freeze(Object.fromEntries(Object.entries(routes).map(([name, handler]) => [
     name,
-    async (message = {}) => {
+    async (/** @type {any} */ message = {}) => {
       const indexed = posture.snapshot() ?? await posture.read();
-      if (name === 'vault/prfStatus' && indexed?.initialized === false
+      if (name === PRF_STATUS_ROUTE && indexed?.initialized === false
           && !vault.isInitialized()) {
-        return { ok: true, enrolled: false };
+        return message?.includeVault
+          ? { ok: true, enrolled: false, vault: await buildVault(vault.snapshot()) }
+          : { ok: true, enrolled: false };
       }
       try {
         const result = await handler(message);
         const discoveredExistingVault = (name === 'vault/initialize'
           || name === 'vault/initializeWithPasskey')
           && result?.error === 'already-initialized';
+        let status = null;
         if (name !== 'vault/lock' && (result?.ok === true || discoveredExistingVault)) {
-          await posture.write(await vault.status());
+          status = await vault.status();
+          await posture.write(status);
+        }
+        if (name === PRF_STATUS_ROUTE && message?.includeVault && result?.ok === true) {
+          return { ...result, vault: await buildVault({ ...result.vault, ...status }) };
         }
         return result;
       } catch (cause) {
@@ -402,6 +486,7 @@ export const makeIndexedVaultRoutes = ({ routes, posture, vault, pushState }) =>
       }
     },
   ])));
+};
 
 /** @param {unknown} value @param {number} fallback */
 export const resolveVaultAutoLockMs = (value, fallback) =>
@@ -441,6 +526,7 @@ export const makeVaultKernelMessageHandler = ({
   routes, trusted, humanUi, humanRoutes = new Set(VAULT_KERNEL_HUMAN_ROUTE_NAMES),
   routeProvenance = new Map(),
   bindReply = (/** @type {any} */ reply) => reply,
+  isVaultLocked,
 }) => (
   /** @type {any} */ message,
   /** @type {any} */ sender,
@@ -463,7 +549,11 @@ export const makeVaultKernelMessageHandler = ({
   const route = routes[message.type];
   if (!route) return false;
   const settle = (/** @type {Record<string, unknown>} */ reply) =>
-    Promise.resolve(bindReply(normalizeKernelReply(reply))).then(sendResponse, () => sendResponse({
+    Promise.resolve(bindReply(normalizeKernelReply(reply))).then((bound) => sendResponse(
+      message.type === PRF_STATUS_ROUTE && message.includeVault && bound?.ok === true
+        && bound.vault && typeof bound.vault === 'object' && isVaultLocked?.() === true
+        ? Object.freeze({ ...bound, vault: { ...bound.vault, locked: true } }) : bound,
+    ), () => sendResponse({
       ok: false,
       code: 'kernel-generation-retired',
       ...unknownOutcome('transport-lost'),
