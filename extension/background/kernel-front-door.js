@@ -44,7 +44,7 @@ const observe = (value, onError) => {
  * @param {(windowId?:number|null)=>boolean} deps.isPanelOpen
  * @param {()=>('panel'|'home')} deps.getFrontDoorView
  * @param {(windowId?:number|null)=>unknown} deps.closePanel
- * @param {()=>unknown} deps.openHome
+ * @param {(target?:string,options?:{windowId?:number})=>unknown} deps.openHome
  * @param {(cause:unknown)=>void} [deps.onError]
  */
 export const createKernelFrontDoor = ({
@@ -83,12 +83,13 @@ export const createKernelFrontDoor = ({
       if (!none) lastFocusedWindowId = windowId;
     });
 
-  const fallbackHome = () => observe(openHome(), onError);
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
+    const valid = isValidWindowId(windowId);
+    const fallbackHome = () => observe(openHome(undefined, valid ? { windowId } : {}), onError);
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
-      panelOpen: isValidWindowId(windowId) && isPanelOpen(windowId),
+      panelOpen: valid && isPanelOpen(windowId),
       hasSidePanel: typeof browser.sidePanel?.open === 'function',
       hasSidebar: typeof browser.sidebarAction?.open === 'function',
       fromShortcut,
@@ -100,14 +101,13 @@ export const createKernelFrontDoor = ({
       return 'close';
     }
     try {
-      const openWindowId = windowId ?? lastFocusedWindowId;
-      const scopedWindowId = isValidWindowId(openWindowId) ? openWindowId : null;
+      const scopedWindowId = windowId == null ? lastFocusedWindowId : valid ? windowId : null;
       if (target === 'panel' && scopedWindowId !== null) {
-        observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
+        observe(browser.sidePanel.open({ windowId: scopedWindowId }), fallbackHome);
         return 'panel';
       }
       if (target === 'sidebar') {
-        observe(browser.sidebarAction.open(), () => fallbackHome());
+        observe(browser.sidebarAction.open(), fallbackHome);
         return 'sidebar';
       }
     } catch (cause) {
@@ -116,7 +116,6 @@ export const createKernelFrontDoor = ({
     fallbackHome();
     return 'home';
   };
-
   coldEvent('action.onClicked', browser.action?.onClicked)
     ?.addListener((/** @type {any} */ tab) => {
       pullIn(tab?.windowId, false);
