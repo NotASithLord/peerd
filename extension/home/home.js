@@ -21,7 +21,7 @@ import {
   createPageVaultTracker, makeReconciledUiSender, putUiEffectFailureNotice, settleUiEffect, redrawForRuntimeMessage,
 } from '/shared/ui-effects.js';
 import { makeConfirmationAnswer } from '/sidepanel/confirmation-answer.js';
-import { DWEB_ENABLED } from '/shared/channel-config.js';
+import { APP_FILE_UPLOAD_ENABLED, DWEB_ENABLED } from '/shared/channel-config.js';
 import { BROWSER } from '/shared/build-config.js';
 import { openOptions } from '/shared/open-options.js';
 import { icon } from '/shared/icons.js';
@@ -1084,7 +1084,7 @@ const content = (showDweb, holdNudges) => {
       }, wordmark({ clipId: 'peerd-wm-home-start', class: 'home-wordmark home-wordmark--start' }));
     }
     if (activeView === 'library' && LibrarySection) return m(LibrarySection, {
-      send, dweb: showDweb, onDiscover, refreshState: reconcileState,
+      send, dweb: showDweb, upload: APP_FILE_UPLOAD_ENABLED, onDiscover, refreshState: reconcileState,
       vaultLocked: !currentState.vault?.initialized || currentState.vault.locked === true,
       onRequireUnlock: (/** @type {'agent' | 'share' | 'remove' | 'contact' | 'import'} */ scope = 'share', /** @type {{ refreshed?: boolean }} */ opts) => openHomeUnlockPrompt(scope, opts),
       // why a history entry: Back returns from the app page to the Library.

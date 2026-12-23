@@ -153,10 +153,8 @@ const checkApp = async (ctx, home, appId, expression, offline) => {
       t.type === 'iframe' && t.parentId === tab.id && t.url === src));
     if (!child) throw new Error(`No sandbox for ${appId}`);
     frame = await attach(child.webSocketDebuggerUrl);
-    // why: Blink's navigator.onLine override is process-global and cleared when
-    // any RenderFrame or DevTools session in the extension process reloads or
-    // closes, while CDP Network.emulateNetworkConditions stays active in the
-    // browser process. The sandboxed iframe is its own OOPIF process.
+    // A reload can reset navigator.onLine for the extension process.
+    // The sandbox has its own process. Check both targets and the frame.
     if (offline && (!offline.has(tab.id) || !offline.has(child.id)
       || !await evalIn(frame, '!navigator.onLine'))) {
       throw new Error('App and sandbox did not start offline');
@@ -167,6 +165,7 @@ const checkApp = async (ctx, home, appId, expression, offline) => {
     host.close();
     await fetch(`http://127.0.0.1:${ctx.port}/json/close/${tab.id}`);
     await home.send('Page.bringToFront');
+    await redraw(home);
   }
 };
 const focusTimerResult = `(() => {
