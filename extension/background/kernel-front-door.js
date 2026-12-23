@@ -74,10 +74,8 @@ export const createKernelFrontDoor = ({
     return Object.freeze({ lastFocusedWindowId, browserFocused });
   };
 
-  // This seed is diagnostic/backstop only. The gesture listeners use the tab's
-  // window id synchronously whenever the browser supplies it.
+  // Use prior focus only to open a panel.
   observe(refreshFocus(), onError);
-
   coldEvent('windows.onFocusChanged', browser.windows?.onFocusChanged)
     ?.addListener((/** @type {number} */ windowId) => {
       const none = !isValidWindowId(windowId) || windowId === browser.windows?.WINDOW_ID_NONE;
@@ -88,10 +86,9 @@ export const createKernelFrontDoor = ({
   const fallbackHome = () => observe(openHome(), onError);
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
-    const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
-      panelOpen: scopedWindowId !== null && isPanelOpen(scopedWindowId),
+      panelOpen: isValidWindowId(windowId) && isPanelOpen(windowId),
       hasSidePanel: typeof browser.sidePanel?.open === 'function',
       hasSidebar: typeof browser.sidebarAction?.open === 'function',
       fromShortcut,
@@ -99,10 +96,12 @@ export const createKernelFrontDoor = ({
       nativePanelMirror: typeof browser.sidePanel?.setPanelBehavior === 'function',
     });
     if (target === 'close') {
-      if (scopedWindowId !== null) observe(closePanel(scopedWindowId), onError);
+      observe(closePanel(windowId), onError);
       return 'close';
     }
     try {
+      const openWindowId = windowId ?? lastFocusedWindowId;
+      const scopedWindowId = isValidWindowId(openWindowId) ? openWindowId : null;
       if (target === 'panel' && scopedWindowId !== null) {
         observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
         return 'panel';
@@ -120,12 +119,12 @@ export const createKernelFrontDoor = ({
 
   coldEvent('action.onClicked', browser.action?.onClicked)
     ?.addListener((/** @type {any} */ tab) => {
-      pullIn(tab?.windowId ?? lastFocusedWindowId, false);
+      pullIn(tab?.windowId, false);
     });
   coldEvent('commands.onCommand', browser.commands?.onCommand)
     ?.addListener((/** @type {string} */ command, /** @type {any} */ tab) => {
       if (command !== 'pull-in-peerd') return;
-      pullIn(tab?.windowId ?? lastFocusedWindowId, true);
+      pullIn(tab?.windowId, true);
     });
 
   const syncNativeBehavior = async () => {
@@ -148,8 +147,7 @@ export const createKernelFrontDoor = ({
 export const attachKernelFrontDoor = (deps) => {
   const closePanel = async (/** @type {number | null | undefined} */ windowId = null) => {
     try {
-      const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
-      if (scopedWindowId === null) return { ok: true, closed: false };
+      if (!isValidWindowId(windowId)) return { ok: true, closed: false };
       if (deps.browser.sidebarAction?.close) {
         await deps.browser.sidebarAction.close();
         return { ok: true };
@@ -157,9 +155,9 @@ export const attachKernelFrontDoor = (deps) => {
       const sidePanel = deps.browser.sidePanel;
       if (typeof sidePanel?.close === 'function') {
         try {
-          await sidePanel.close({ windowId: scopedWindowId });
+          await sidePanel.close({ windowId });
         } catch {
-          // No active panel in the caller's window; leave other windows untouched.
+          return { ok: true, closed: false };
         }
         return { ok: true };
       }
