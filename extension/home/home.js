@@ -238,7 +238,7 @@ const settleContentFocus = () => {
   // view change must land in the view, not on a prompt's heading.
   // why skip a dialog: its title is not the page heading.
   const target = [...document.querySelectorAll('.home-content textarea, .home-content h1, .home-content h2')]
-    .find((element) => !element.closest('.first-tab-hint, .first-tab-offer, dialog'));
+    .find((element) => element.checkVisibility() && !element.closest('.first-tab-hint, .first-tab-offer, dialog'));
   const step = contentFocusStep({
     placedByPage: !!active && active !== contentFocus.before && active !== document.body && !!active.closest('.home-content'),
     hasTarget: target instanceof HTMLElement,
@@ -275,6 +275,7 @@ const onRoute = (tail, { replace = false } = {}) => {
 // OWNS Chat + Chats, and home shows only the tool sections. The SW broadcasts
 // this on every surface connect/disconnect.
 let sidePanelOpen = false;
+let chatMounted = false;
 /** @type {string | null} */
 let stashedChatView = null;  // the chat/chats view we auto-left when the panel opened — restored on close
 // Only a panel opened by an "Open ↗" tab card auto-closes when you come back to
@@ -1026,19 +1027,11 @@ const openSetup = async () => {
   m.redraw();
 };
 
-/** @param {boolean} showDweb @param {boolean} holdNudges a first tab prompt shows */
-const content = (showDweb, holdNudges) => {
-  // Defensive: if a panel opened while the chat view was somehow still active, say
-  // where the chat went rather than render a second live chat (single-homed).
-  if (activeView === 'chat' && sidePanelOpen) {
-    return m('.home-chat', m('.peerd-net-empty', { style: 'margin:48px 16px;' },
-      'Chat is open in the side panel. Close the panel to bring it back here.'));
-  }
-  if (activeView === 'chat') {
+/** @param {boolean} showDweb @param {boolean} holdNudges @param {boolean} [renderChat] */
+const content = (showDweb, holdNudges, renderChat = false) => {
+  if (renderChat) {
     const vaultLocked = !currentState.vault?.initialized || currentState.vault.locked === true;
-    // ChatGPT-style: a recent-chats column on the left, the live chat on the
-    // right. Collapsible — when hidden it's a thin strip with new-chat + expand.
-    return m('.home-chat-layout', [
+    return m('.home-chat-layout', { style: activeView === 'chat' ? '' : 'display:none' }, [
       chatListCollapsed
         ? m('.chat-list.is-collapsed', [
             m('button.chat-list-toggle', { title: 'Show chats', 'aria-label': 'Show chats', onclick: toggleChatList }, '»'),
@@ -1196,6 +1189,7 @@ const HomeApp = {
       syncHash();
       showTitle();
     }
+    chatMounted = !sidePanelOpen && (activeView === 'chat' || (chatMounted && !inBrowser && !vaultLocked));
     const rail = inBrowser ? null : m('nav.home-rail', [
       m('.home-rail-mark', wordmark({ clipId: 'peerd-wm-home-rail', class: 'home-wordmark' })),
       m('.home-nav', groupedNavItems(items).map((group) =>
@@ -1271,8 +1265,9 @@ const HomeApp = {
                 m('button.home-popout', { onclick: bringChatHome }, 'Bring it here ⇤'),
               ])
             : null,
-          // why hold the nudges: one first-run card at a time.
-          content(showDweb, hintShown || offerShown),
+          // why: keep drafts and files in this document until the panel owns chat.
+          chatMounted ? content(showDweb, hintShown || offerShown, true) : null,
+          activeView !== 'chat' ? content(showDweb, hintShown || offerShown) : null,
         ]),
       ]),
       // The agent's permission prompt — broadcast to every open surface

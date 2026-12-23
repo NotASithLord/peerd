@@ -1,4 +1,4 @@
-import { expect, test, spyOn } from 'bun:test';
+import { expect, test, spyOn, onTestFinished } from 'bun:test';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { signalingStep, initialSignalingState } from '../../extension/peerd-distributed/transport/signaling.js';
 import { SPARSE_PUBLIC_PROFILE, PUBLIC_ROOM } from '../../extension/peerd-distributed/transport/rendezvous-profile.js';
@@ -9,9 +9,11 @@ import { memoryPair } from '../../extension/peerd-distributed/transport/channel.
 import { ROUTING_WITNESS } from '../../extension/peerd-distributed/transport/capabilities.js';
 import { createPeerNode } from '../../extension/peerd-distributed/peer-node.js';
 
-const deadline = async <T>(promise: Promise<T>, stage: string, ms = 10_000): Promise<T> => {
+const deadline = async <T>(promise: Promise<T>, stage: string | (() => string), ms = 10_000): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
-  try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`fixture ${stage} deadline`)), ms); })]); }
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`fixture ${typeof stage === 'string' ? stage : stage()} deadline`)), ms);
+  })]); }
   finally { clearTimeout(timer!); }
 };
 
@@ -101,9 +103,7 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
     admissionChanged = Promise.withResolvers<void>();
     previous.resolve();
   };
-  // Native crypto is the only external asynchronous work in this memory-wire
-  // fixture. Observe completion, without replacing results, before advancing
-  // protocol timers: an admission may itself be awaiting a paced control frame.
+  // Wait for native operations before advancing the protocol timers.
   let pendingCrypto=0;
   const cryptoSpies=(['sign','verify','digest','importKey','exportKey','generateKey'] as const).map(name=>{
     const original=(crypto.subtle[name] as (...args:any[])=>Promise<any>).bind(crypto.subtle);
@@ -156,7 +156,11 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
   };
   const tick = (ms: number) => {
     now += ms;
-    for (const [id, task] of [...tasks]) if (task.at <= now && tasks.has(id)) {
+    // Run timers added by callbacks on the next tick.
+    const last = nextTimer;
+    for (const [id, task] of tasks) {
+      if (id > last) break;
+      if (task.at > now) continue;
       if (task.interval) task.at = now + task.interval; else tasks.delete(id);
       task.fn();
     }
@@ -164,49 +168,35 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
   const settleAdmissions = async () => {
     const deadlineAt = Date.now() + 3_000;
     await new Promise<void>(resolve => setImmediate(resolve));
-    while (true) {
+    while (!teardown) {
       const changed = admissionChanged.promise;
       const stats = [...busyGovernors].map(g => g.stats()).filter(s => s.active || s.queued);
-      // Unaccepted offers legitimately remain until protocol deadlines. Wait
-      // only for accepted-channel crypto to settle; tests advance the real
-      // injected deadlines separately and assert those old offers retire.
+      // Unaccepted offers can wait for their protocol deadlines.
       const idle = stats.length === 0;
       const awaitingDeadline = pending.size > 0 && stats.every(s => !s.inbound && !s.queued)
         && stats.reduce((n, s) => n + s.active, 0) === pending.size;
-      if (idle || awaitingDeadline) {
-        // The optimization must never skip an unobserved production admission.
-        // Cross-check every governor at each boundary, not on every busy poll.
+      if (idle || awaitingDeadline || (!pendingCrypto && tasks.size)) {
+        // Check every governor before the clock advances.
         const actual = governors.map(g => g.stats()).filter(s => s.active || s.queued);
         if (actual.length !== stats.length) throw new Error('fixture admission tracking drift');
         break;
       }
-      // A quiescent admission can now wait on protocol timers (paced path
-      // RPC or its deadline). Leave those owners live; advance() alone moves
-      // time to its requested boundary. Draining all future admissions here
-      // would recursively run maintenance forever and jump past that boundary.
-      if(!pendingCrypto && tasks.size){
-        const actual=governors.map(g=>g.stats()).filter(s=>s.active||s.queued);
-        if(actual.length!==stats.length)throw new Error('fixture admission tracking drift');
-        break;
-      }
       const remaining = deadlineAt - Date.now();
       if (remaining <= 0) throw new Error('fixture admission did not settle');
-      await deadline(changed, `admission did not settle ${JSON.stringify(stats)} pending:${JSON.stringify([...pending.keys()].map(key => ({ key, ...offerTrace.get(key) })))}`, remaining);
-      // Keep the original phase boundary: drain dial/roster continuations before
-      // deciding it is safe to advance the injected clock.
+      await deadline(changed, () => `admission did not settle ${JSON.stringify(stats)} pending:${JSON.stringify([...pending.keys()].map(key => ({ key, ...offerTrace.get(key) })))}`, remaining);
+      // Let the dial and roster tasks finish before advancing the clock.
       await new Promise<void>(resolve => setImmediate(resolve));
     }
   };
   const advance = async (ms: number) => {
     const target = now + ms;
-    // why: jumping straight to target collapses distinct reconnect jitter and
-    // maintenance deadlines into one artificial burst. Preserve timer order
-    // and settle native crypto at each simulated timestamp instead.
-    while (true) {
-      const nextAt = Math.min(target, ...[...tasks.values()].map(task => task.at));
+    // Keep reconnect and maintenance timers in order until the test ends.
+    while (!teardown) {
+      let nextAt = target;
+      if (now < target) for (const task of tasks.values()) nextAt = Math.min(nextAt, task.at);
       tick(Math.max(0, nextAt - now));
       await settleAdmissions();
-      if (now >= target && ![...tasks.values()].some(task => task.at <= target)) return;
+      if (now >= target && !tasks.values().some(task => task.at <= target)) return;
     }
   };
   const outage = () => { online = false; for (const ws of [...sockets.values()]) ws.close(); };
@@ -219,8 +209,7 @@ const fixture = ({ budget, transferSlots = 0, initialSeed = 42 }: { budget?: num
     close() {
       try { for (const room of rooms) room.leave(); for (const node of nodes) node.close(); }
       finally {
-        // Capture production ownership before fallback cleanup. The safety net
-        // must not make a leaked carrier look like successful room teardown.
+        // Record leaks before cleanup closes the remaining channels.
         teardown = { carriers: liveCarriers, pending: pending.size, timers: tasks.size, sockets: sockets.size,
           admission: governors.map(governor => governor.stats()) };
         for (const channel of carriers) channel.close();
@@ -314,9 +303,11 @@ test('old-server reconnect disables sampling but preserves established public re
   expect(f.tasks.size).toBe(0);
 });
 
-
 for (const count of [100, 1000]) test(`${count} clients use production bootstrap, bounded resources and recover from churn/outage`, async () => {
   const f = fixture(); const started = performance.now();
+  // Bun can end the test while a delivery or a timer is still pending.
+  let stopDelivery: (() => void) | undefined;
+  onTestFinished(() => { stopDelivery?.(); if (!f.teardown()) f.close(); });
   const bounds = () => {
     for (const room of f.rooms) expect(room.peers().length).toBeLessThanOrEqual(16);
     expect(f.observedPeaks.active).toBeLessThanOrEqual(8); expect(f.observedPeaks.queued).toBeLessThanOrEqual(64);
@@ -327,28 +318,36 @@ for (const count of [100, 1000]) test(`${count} clients use production bootstrap
   };
   const deliver = async (topic: string) => {
     const received = new Set<string>(); const all = Promise.withResolvers<void>();
+    stopDelivery = all.resolve;
     const off = f.nodes.slice(1).map(node => node.gossip.subscribe(topic, () => { received.add(node.did); if (received.size === count - 1) all.resolve(); }));
     off.push(f.nodes[0]!.gossip.subscribe(topic, () => {}));
     try { await f.nodes[0]!.gossip.publish(topic, { count }); await deadline(all.promise, 'scaled multi-hop delivery', 20_000); }
     finally { for (const unsubscribe of off) unsubscribe(); }
+    if (f.teardown()) return;
     expect(received.size).toBe(count - 1);
   };
   try {
-    for (let index = 0; index < count; index++) await f.add();
+    for (let index = 0; index < count && !f.teardown(); index++) await f.add();
+    if (f.teardown()) return;
     expect(f.membership()).toBe(count);
     for (let round = 0; round < 6 && f.rooms.some(room => room.peers().length === 0); round++) await f.advance(20_000);
+    if (f.teardown()) return;
     for (const room of f.rooms) expect(room.peers().length).toBeGreaterThan(0);
     bounds(); await deliver('scale-initial');
+    if (f.teardown()) return;
     const isolated = f.rooms[count - 1]!;
     for (const peer of isolated.peers()) isolated.mesh.removeLink(peer.did);
     await f.advance(0); await f.advance(20_000);
     for (let round = 0; round < 5 && !isolated.peers().length; round++) await f.advance(20_000);
+    if (f.teardown()) return;
     expect(isolated.peers().length).toBeGreaterThan(0); bounds();
     f.outage(); expect(f.rooms.some(room => room.peers().length > 0)).toBe(true);
     f.restore(); await f.advance(30_000);
+    if (f.teardown()) return;
     expect(f.membership()).toBe(count); bounds(); await deliver('scale-recovered');
+    if (f.teardown()) return;
     console.log(`sparse production path: ${count} clients, ${Math.round(performance.now() - started)}ms, observed peaks ${JSON.stringify(f.observedPeaks)}`);
-  } finally { f.close(); }
+  } finally { if (!f.teardown()) f.close(); }
   assertTeardown(f);
   expect(f.tasks.size).toBe(0); expect(f.pending.size).toBe(0); expect(f.sockets.size).toBe(0); expect(f.liveCarriers()).toBe(0);
   for (const governor of f.governors) expect(governor.stats()).toEqual({ active: 0, inbound: 0, queued: 0 });
