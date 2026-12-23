@@ -1827,6 +1827,7 @@ describe('apps/import-files', () => {
           return bytes;
         },
         write: async (path: string, content: string | Uint8Array) => {
+          if (root[0] === 'peerd-apps') expect(roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
           files().set(path, typeof content === 'string' ? encode(content) : new Uint8Array(content));
         },
         nuke: async () => { roots.delete(key); },
@@ -1843,7 +1844,8 @@ describe('apps/import-files', () => {
     const created: any[] = [];
     const appClient = createAppClient({
       registry: {
-        create: async (input: any) => { const record = { id: 'app-up', ...input }; created.push(record); return record; },
+        get: async (id: string) => created.find(record => record.id === id),
+        create: async (record: any) => { created.push(record); return record; },
         delete: async () => true,
       } as any,
       tracker: {} as any,
@@ -1865,17 +1867,18 @@ describe('apps/import-files', () => {
 
   test('adopts the staged files with exact bytes as an imported App and removes the staging folder', async () => {
     const { r, opfs, created, audits } = await setup(game);
-    expect(await r['apps/import-files']({ uploadId: UPLOAD, name: 'Dr Turtle' }))
-      .toEqual({ ok: true, kind: 'app', id: 'app-up', name: 'Dr Turtle' });
+    const reply = await r['apps/import-files']({ uploadId: UPLOAD, name: 'Dr Turtle' });
+    const id = created[0]?.id;
+    expect(reply).toEqual({ ok: true, kind: 'app', id, name: 'Dr Turtle' });
     expect(created[0]).toMatchObject({
       name: 'Dr Turtle', source: 'imported', entryFile: 'drturtle.html',
       fileKinds: { 'drturtle.html': 'text', 'drturtle.wasm': 'binary', 'peerd.json': 'text' },
     });
-    const stored = opfs.roots.get('peerd-apps/app-up')!;
+    const stored = opfs.roots.get(`peerd-apps/${id}`)!;
     expect([...stored.get('drturtle.wasm')!]).toEqual([...WASM]);
     expect(stored.get('peerd.json')).toEqual(manifest);
     expect(opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
-    expect(audits).toEqual([{ type: 'artifact_imported', details: { kind: 'app', id: 'app-up', name: 'Dr Turtle' } }]);
+    expect(audits).toEqual([{ type: 'artifact_imported', details: { kind: 'app', id, name: 'Dr Turtle' } }]);
   });
 
   test('a build without file upload refuses before reading the staging folder', async () => {
