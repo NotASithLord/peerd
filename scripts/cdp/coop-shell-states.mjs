@@ -27,7 +27,7 @@ const redraw = (page) => evalIn(page,
   `import('/vendor/mithril/mithril.js').then(({ default: m }) => { m.redraw.sync(); return true; })`, true);
 // A click the way a person makes it: focus goes to the control first.
 const press = async (page, selector, label = null) => {
-  const done = await evalIn(page, `(() => {
+  const done = await until(page, `(() => {
     const target = [...document.querySelectorAll(${JSON.stringify(selector)})]
       .find(node => ${JSON.stringify(label)} === null ||
         (node.matches('.start-tile') ? node.lastElementChild : node).textContent.trim() === ${JSON.stringify(label)});
