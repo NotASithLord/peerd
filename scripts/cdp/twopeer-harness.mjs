@@ -185,13 +185,12 @@ export const clickButton = (page, text, within = null) => invoke(page, `function
   return true;
 }`, [text, within], 25_000, { userGesture: true });
 
-export const clickSelector = (page, selector) => invoke(page, `function(selector) {
+export const clickSelector = (page, selector) => until(`click ${selector}`, () => invoke(page, `function(selector) {
   const el = document.querySelector(selector);
-  if (!el) throw new Error('missing selector: ' + selector);
-  if (el.disabled) throw new Error('disabled selector: ' + selector);
+  if (!el || el.disabled) return false;
   el.click();
   return true;
-}`, [selector], 25_000, { userGesture: true });
+}`, [selector], 25_000, { userGesture: true }));
 
 /**
  * Install a read-only CDP observer BEFORE a page navigates so visible Discover
