@@ -479,9 +479,10 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      expect(root.textContent).toContain('Your ordinary saved data stays on this computer.');
+      const warning = need(root, '.library-share .library-publish').getAttribute('aria-describedby');
+      expect(root.querySelector(`#${warning}`)?.textContent).toContain('Your ordinary saved data stays on this computer.');
       const input = need(root, '.library-share input', HTMLInputElement);
-      expect(input).toBeTruthy();
+      expect([input.form, input.getAttribute('aria-describedby')]).toEqual([null, warning]);
       expect(input.disabled).toBe(false);        // editable on first share
       expect(need(root, '.library-share .pd-dialog-title').textContent).toBe('Share Snake Game');
       expect(root.querySelector('.library-share .library-share-id')).toBeFalsy();
@@ -503,8 +504,7 @@ describe('home.library', () => {
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      need(root, '.library-kebab').click();
-      await flush();
+      await openManage(root);
       clickText(root, '.pd-menu-row', 'Share');
       await flush();
       const input = need(root, '.library-share input', HTMLInputElement);
@@ -514,9 +514,15 @@ describe('home.library', () => {
       clickText(root, '.library-share button', 'Share');
       await flush();
       expect(send.calls.some(call => call.type === 'dweb/base/share-app')).toBe(false);
+      m.mount(root, null);
+      m.mount(root, { view: () => m(LibrarySection, { send }) });
+      await flush();
       expect(need(root, '.library-card .library-open', HTMLButtonElement).disabled).toBe(true);
       expect(need(root, '.library-preview[aria-label="Open Snake Game"]', HTMLButtonElement).disabled).toBe(true);
-    } finally { unmount(); }
+      clickText(root, 'button', 'I checked. Allow changes');
+      await flush();
+      expect(need(root, '.library-card .library-open', HTMLButtonElement).disabled).toBe(false);
+    } finally { byText(root, 'button', 'I checked. Allow changes')?.click(); unmount(); }
   });
   it('shares an update only after a file change and keeps the original address', async () => {
     const publisher = encodeDidKey(new Uint8Array(32));
@@ -574,7 +580,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share link');
       await flush();
       expect(need(root, '.library-share .pd-dialog-foot button.primary').textContent).toBe('Copy link');
-      expect(root.querySelector('.library-share button[type=submit]')).toBeFalsy();
+      expect(root.querySelector('.library-share .library-publish')).toBeFalsy();
       need(root, '.library-share [aria-label="Close"]').click();
       await flush();
       need(root, '.library-kebab').click();
@@ -588,7 +594,7 @@ describe('home.library', () => {
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
       expect(root.textContent).toContain('Based on Calculator by Sam');
-      const submit = need(root, '.library-share button[type=submit]', HTMLButtonElement);
+      const submit = need(root, '.library-share .library-publish', HTMLButtonElement);
       expect(submit.disabled).toBe(true);
       const name = need(root, '.library-share input', HTMLInputElement);
       expect(name.value).toBe('My app');
@@ -720,10 +726,10 @@ describe('home.library', () => {
       expect(location.href.includes('dwapp')).toBe(false);
     } finally { m.mount(root, null); root.remove(); }
   });
+  const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
+    favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
+    dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
   it('Update ready installs the new release', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -742,9 +748,6 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('reports a committed update cleanup warning without calling the update failed', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -765,9 +768,6 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('reports both audit and cleanup warnings after a committed update', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
       'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D' } } }),
@@ -789,30 +789,40 @@ describe('home.library', () => {
     } finally { unmount(); }
   });
   it('an update never overwrites local work without a fork-or-replace choice', async () => {
-    const installed = [{ id: 'app-7', name: 'Notes', tags: [], entryFile: 'index.html',
-      favorite: false, source: 'dweb', thumbnail: null, updatedAt: 4000,
-      dweb: { dwapp_id: 'D', version_id: 'v1', seq: 1, uri: 'peerd://x/v1' } }];
+    let offered = true;
     const send = makeSend({
       'apps/list': () => ({ ok: true, apps: structuredClone(installed) }),
-      'dweb/base/updates': () => ({ ok: true, updates: { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D', changelog: 'Improve sync' } } }),
+      'dweb/base/updates': () => ({ ok: true, updates: offered ? { 'app-7': { uri: 'peerd://x/v2', version_id: 'v2', seq: 2, name: 'Notes', slug: 'notes', dwapp_id: 'D', changelog: 'Improve sync' } } : undefined }),
       'dweb/base/update-app': (msg) => msg.strategy === 'fork'
         ? { ok: true, app: { dweb: { version_id: 'v2' } }, fork: { id: 'fork-1', name: 'Notes: local fork' } }
         : { ok: false, error: 'local-changes', conflictToken: 7 },
     });
     const { root, unmount } = await mountView(send, { dweb: true });
     try {
-      await flush();
       expect(root.textContent).toContain('Improve sync');
+      window.dispatchEvent(new Event('focus'));
       clickText(root, 'button', 'Update ready');
       await flush();
       expect(root.textContent).toContain('will not overwrite');
+      offered = false;
       window.dispatchEvent(new Event('focus'));
       await flush();
-      clickText(root, 'button', 'Keep a copy and update');
+      expect(root.querySelector('.library-update-conflict')).toBe(null);
+      offered = true;
+      window.dispatchEvent(new Event('focus'));
       await flush();
-      const calls = send.calls.filter((c) => c.type === 'dweb/base/update-app');
-      expect(calls.at(-1)?.strategy).toBe('fork');
-      expect(calls.at(-1)?.conflictToken).toBe(7);
+      clickText(root, 'button', 'Update ready');
+      await flush();
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      const start = send.calls.length;
+      clickText(root, 'button', 'Keep a copy and update');
+      m.redraw.sync();
+      expect(root.querySelector('.library-update-conflict')).toBe(null);
+      await flush();
+      const last = send.calls.filter((c) => c.type === 'dweb/base/update-app').at(-1);
+      expect([last?.strategy, last?.conflictToken]).toEqual(['fork', 7]);
+      expect(send.calls.slice(start).some(call => call.type === 'apps/list')).toBe(true);
       expect(root.textContent).toContain('Kept your local work');
     } finally { unmount(); }
   });
@@ -2066,66 +2076,65 @@ describe('home.library', () => {
     } finally { m.mount(root, null); root.remove(); }
   });
 
-  it('B17: locked share preserves version name and note across unlock, restores without publishing, and clears on cancel', async () => {
+  it('B17: Share keeps the draft across network changes and unlock until Cancel', async () => {
     const publisher = encodeDidKey(new Uint8Array(32));
     const versionApp = {
       ...FIXTURE[0], id: 'app-ver', name: 'Draft app', source: 'local',
       dweb: { local: true, based_on: { dwapp_id: 'b'.repeat(64), publisher, version_id: 'a'.repeat(64) } },
     };
-    let vaultLocked = true;
     /** @type {string[]} */
     const scopes = [];
-    const send = makeSend({
-      'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }),
-      'dweb/base/share-app': () => ({ ok: true, slug: 'draft', dwapp_id: 'd'.repeat(64), hash: 'h'.repeat(64), seq: 1, publisher, uri: `peerd://${publisher}/${'h'.repeat(64)}` }),
-    });
-    const root = document.createElement('div');
-    document.body.appendChild(root);
-    try {
-      m.mount(root, {
-        view: () => m(LibrarySection, {
-          send, dweb: true, vaultLocked,
-          onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); },
-        }),
-      });
-      await flush();
+    const send = makeSend({ 'apps/list': () => ({ ok: true, apps: [structuredClone(versionApp)] }) });
+    const attrs = { dweb: true, vaultLocked: true,
+      onRequireUnlock: (/** @type {string | undefined} */ scope) => { scopes.push(scope ?? ''); } };
+    const { root, unmount } = await mountView(send, attrs);
+    const openShare = async () => {
       await openManage(root, 'app-ver');
       clickText(root, '.pd-menu-row', 'Share your version');
       await flush();
-      const [nameInput, noteInput] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      return /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+    };
+    try {
+      const [nameInput, noteInput] = await openShare();
       nameInput.value = 'Custom timer';
       nameInput.dispatchEvent(new Event('input'));
       noteInput.value = 'Added pause button';
       noteInput.dispatchEvent(new Event('input'));
       await flush();
-
+      attrs.dweb = false;
+      m.redraw.sync();
+      attrs.dweb = true;
+      m.redraw.sync();
+      expect(root.querySelector('.library-share')).toBeFalsy();
+      await openShare();
       clickText(root, '.library-share button', 'Share my version');
       await flush();
       expect(scopes).toEqual(['share']);
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
 
       // Unlock and reopen Share: draft is restored without auto-publishing.
-      vaultLocked = false;
+      attrs.vaultLocked = false;
       m.redraw.sync();
       await flush();
       expect(send.calls.some((c) => c.type === 'dweb/base/share-app')).toBe(false);
-      await openManage(root, 'app-ver');
-      clickText(root, '.pd-menu-row', 'Share your version');
-      await flush();
-      const [restoredName, restoredNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
+      const [restoredName, restoredNote] = await openShare();
       expect(restoredName.value).toBe('Custom timer');
       expect(restoredNote.value).toBe('Added pause button');
 
-      // Explicit Cancel clears the saved draft.
+      clickText(root, '.library-share button', 'Share my version');
+      attrs.dweb = false;
+      m.redraw.sync();
+      await flush();
+      expect(send.calls.some(c => c.type === 'dweb/base/share-app')).toBe(false);
+      attrs.dweb = true;
+      m.redraw.sync();
+      expect((await openShare())[1].value).toBe('Added pause button');
       clickText(root, '.library-share button', 'Cancel');
       await flush();
-      await openManage(root, 'app-ver');
-      clickText(root, '.pd-menu-row', 'Share your version');
-      await flush();
-      const [freshName, freshNote] = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('.library-share input')]);
-      expect(freshName.value).toBe('Draft app');
+      const [freshName, freshNote] = await openShare();
+      expect(freshName.value).toBe('Custom timer');
       expect(freshNote.value).toBe('');
-    } finally { m.mount(root, null); root.remove(); }
+    } finally { unmount(); }
   });
 
   it('B18: locked Git import keeps URL, ref and name, offers unlock, and requires a new Import action', async () => {
