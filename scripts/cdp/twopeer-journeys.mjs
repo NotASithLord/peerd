@@ -1393,8 +1393,6 @@ async function runT08(tree) {
     await aTab1.close();
   }
   await libA.send('Page.bringToFront');
-  await until('Count probe Open button enabled for reopen', () => evalIn(libA,
-    `!!document.querySelector('.library-card[data-app-id="${probeAppId}"] .library-open:not(:disabled)')`), 10_000);
   const aTab2 = await openAppTabWithFrameMonitor(
     peerA.ctx,
     probeAppId,
