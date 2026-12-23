@@ -117,9 +117,13 @@ export const createRepositoryToolAuthority = ({ binding, ctx, signal, shared = {
           || (boundPodId !== null && podId !== boundPodId)
           || shared.podRecord?.id !== podId || shared.podRecord.pinned
           || typeof ctx?.podTabTracker?.closeTab !== 'function'
+          || typeof ctx?.podRegistry?.get !== 'function'
           || typeof ctx?.podRegistry?.delete !== 'function'
           || !repositories) throw mismatch();
       return repositories.coordinate({ kind: 'pod', id: podId }, async () => {
+        // why: The user can pin or remove the Pod while this request waits for the lock.
+        const current = await ctx.podRegistry.get(podId);
+        if (!current || current.pinned) throw mismatch();
         requireLive();
         await ctx.podTabTracker.closeTab(podId);
         await repositories.destroy({ kind: 'pod', id: podId }, { worktree: true });
