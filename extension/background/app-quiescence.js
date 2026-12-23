@@ -42,6 +42,7 @@ export const createAppQuiescence = ({
 
     const ownerSessionId = tracker.getOwnerClaim?.(appId) ?? null;
     let closed = false;
+    let reopen = true;
     try {
       const execute = async () => {
         if (close && live) {
@@ -54,14 +55,17 @@ export const createAppQuiescence = ({
       return await (invalidateDweb && tracker.withDwebAuthority
         ? tracker.withDwebAuthority(appId, execute, { invalidate: true, expectedGeneration: expectedDwebGeneration })
         : execute());
+    } catch (error) {
+      // why: The App can contain files from two releases after a failed restore.
+      reopen = /** @type {{ filesRestored?: boolean } | null} */ (error)?.filesRestored !== false;
+      throw error;
     } finally {
-      if (closed) {
+      if (!closed) await resumeOrReload(appId);
+      else if (reopen) {
         tracker.ensureTab(appId, {
           active: false, groupTitle: 'peerd',
-          ...(ownerSessionId ? { ownerSessionId } : {}),
+          ...(ownerSessionId ? { ownerSessionId, hashSuffix: `?owner=${encodeURIComponent(ownerSessionId)}` } : {}),
         }).catch(() => {});
-      } else {
-        await resumeOrReload(appId);
       }
     }
   };

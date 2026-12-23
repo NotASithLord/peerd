@@ -8317,8 +8317,8 @@ export const STATES = [
             : await evalIn(page, `document.querySelectorAll(${JSON.stringify(shared)}).length === 3`));
           if (!base) rec.check('Discover shows only shared apps and sends only reads', await evalIn(page,
             `!document.querySelector('[data-section="included"], [data-key^="starter:"], [data-key="commons"]')
-              && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.every(type =>
-                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
+              && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.includes('dweb/base/check-sharing')
+              && window.__exploreFixtureCalls.every(type => ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
           rec.check('Explore controls and cards fit the viewport',
             await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
           return;

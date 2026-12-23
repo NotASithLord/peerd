@@ -181,7 +181,7 @@ const send = async message => {
     // why no key while it is not running: the host knows none then.
     return {ok:true,running,linkedCount:frame === 'looking' ? 0 : 3,did:running ? self : null};
   }
-  if (message.type === 'dweb/base/install-status') return { ok: true, attempt: {
+  if (message.type === 'dweb/base/install-status') return { ok: true, attempt: ['unknown', 'update-unknown'].includes(frame) ? null : {
     id: 'fixture-attempt', phase: frame === 'install-committing' ? 'committing' : 'retrieving',
     cancellable: frame !== 'install-committing', progress: { phase: 'chunk', done: 2, total: 8 },
   } };

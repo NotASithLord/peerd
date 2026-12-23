@@ -263,7 +263,7 @@ describe('tile and page states', () => {
     const one = createEffects();
     const two = createEffects();
     one.busy.a = 'installing';
-    one.running.set('a', { action: 'install', uri: 'peerd://a' });
+    one.running.set('a', { action: 'install', app: { uri: 'peerd://a' } });
     one.conflicts.set('a', { token: 1, versionId: 'a-v2' });
     one.link = { address: 'dwapp://content/a', outcome: Promise.resolve({}) };
     one.committed.set('a', { appId: 'local-a', version_id: 'a-v2', seq: 2, read: 1 });

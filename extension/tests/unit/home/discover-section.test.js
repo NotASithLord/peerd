@@ -1625,7 +1625,7 @@ describe('home.discover app page', () => {
   });
 
   it('an unknown install or update keeps its explanation after a remount', async () => {
-    const announced = card('upd', 'Updater', BOB, { version_id: 'upd-v2', seq: 2 });
+    const announced = card('upd', 'Updater', BOB, { version_id: 'a'.repeat(64), seq: 2 });
     const host = fakeHost({ heard: [card('a', 'App', ANA), announced], library: [local('local-upd', announced, { version_id: 'upd-v1', seq: 1 })] }, {
       'dweb/base/install': () => ({ ok: false, outcomeKnown: false }),
       'dweb/base/update-app': () => { throw new Error('renderer deadline'); },
@@ -1639,6 +1639,9 @@ describe('home.discover app page', () => {
       await click(view.root, 'Discover');
       el(view.root, '[data-key="upd"] .disc-tile-action').click(); await settle();
       view.close();
+      host.state.heard = [];
+      host.state.libraryFails = true;
+      const sent = host.calls.length;
       view = mount({ send: host.send, effects });
       await settle();
       await openTile(view.root, 'a');
@@ -1646,6 +1649,7 @@ describe('home.discover app page', () => {
       expect(button(view.root, 'Add to Library')).toBe(undefined);
       await click(view.root, 'Discover');
       await openTile(view.root, 'upd');
+      expect(host.calls.slice(sent).find(call => call.type === 'dweb/base/install-status')?.appId).toBe('local-upd');
       expect(text(el(view.root, '.disc-panel > [role="status"]:not(.disc-installed)')))
         .toBe('Peerd is not sure the update finished. It may still finish by itself.');
       expect(host.count('dweb/base/install')).toBe(1);
@@ -1951,7 +1955,6 @@ describe('home.discover app page', () => {
         await openTile(view.root, 'a');
         await click(view.root, 'Update');
         if (outcome === 'committed') {
-          // The update runs: its step and its line both say update.
           expect(text(el(panel(view.root), '.disc-step.is-working .disc-step-title'))).toBe('Update');
           expect(text(panel(view.root))).toContain('You can leave this page. The update keeps going.');
         }
@@ -1961,9 +1964,11 @@ describe('home.discover app page', () => {
           hold = true; await focusPoll(); hold = false;
         }
         view.close();
+        host.state.heardFails = true;
         view = mount({ send: host.send, effects });
         await settle();
         expect(tileAction(view.root, 'a')).toBe(outcome === 'committed' ? 'Updating…' : 'See app');
+        host.state.heardFails = false;
         host.state.library = [local('local-a', app)];
         const reads = host.count('apps/list');
         // The closed view reads the Library after the commit, or its read in flight lands.
@@ -3477,6 +3482,7 @@ describe('home.discover share link', () => {
         host.state.heard = [];
         view = mount({ send: host.send, effects });
         await settle();
+        expect(tileAction(view.root, 'same')).toBe(action === 'update' ? 'Updating…' : 'Adding…');
         await click(view.root, 'Open a shared link');
         enterLink(view.root, address);
         await click(view.root, 'Check link');
