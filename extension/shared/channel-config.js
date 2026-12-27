@@ -34,6 +34,7 @@ export const CHANNEL_DEFAULTS = Object.freeze({
   advancedAutomationEnabled: true,
   watchAgentTab: false,
   frontDoorView: "panel",
+  browserShell: false,
   firstTabEnabled: false,
   firstTabOffered: false,
   runnerModel: "",

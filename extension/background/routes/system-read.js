@@ -5,13 +5,14 @@
 
 /**
  * @param {Record<string, any>} deps
- * @returns {Record<string, (msg?: any) => any>}
+ * @returns {Record<string, (msg?: any, sender?: any) => any>}
  */
 export const makeSystemReadRoutes = (deps) => {
   const { vault, auditLog, sessions, buildStateSnapshot, uiPorts } = deps;
   return ({
   'state/get': async () => ({ ok: true, state: await buildStateSnapshot() }),
   'audit/list': async ({ limit = 500 } = {}) => {
+    if (vault.isLocked()) return { ok: false, error: 'locked' };
     try {
       const all = await auditLog.list();
       return { ok: true, entries: all.slice(-limit).reverse(), total: all.length };
@@ -49,6 +50,14 @@ export const makeSystemReadRoutes = (deps) => {
       };
     }
   },
-  'surfaces/get': () => ({ ok: true, sidePanelOpen: uiPorts.hasNamed('sidepanel') }),
+  'surfaces/get': (msg, sender) => {
+    const windowId = typeof sender?.tab?.windowId === 'number' && Number.isInteger(sender.tab.windowId) && sender.tab.windowId >= 0
+      ? sender.tab.windowId
+      : (typeof msg?.windowId === 'number' && Number.isInteger(msg.windowId) && msg.windowId >= 0 ? msg.windowId : null);
+    const sidePanelOpen = typeof uiPorts.hasSidePanelOpen === 'function'
+      ? uiPorts.hasSidePanelOpen(windowId)
+      : uiPorts.hasNamed('sidepanel');
+    return { ok: true, sidePanelOpen };
+  },
   });
 };

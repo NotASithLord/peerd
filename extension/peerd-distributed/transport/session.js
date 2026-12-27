@@ -28,7 +28,7 @@ const validEnvelope = (env, typ) => exactKeys(env, ['v', 'ch', 'typ', 'from', 'b
 
 /**
  * @param {{
- *   channel: { send:(msg:any, options?: import('./outgoing.js').SendOptions)=>void | Promise<void>, setHandler:(h:any)=>void, deliver:(msg:any)=>void,
+ *   channel: { send:(msg:any, options?: import('./outgoing.js').SendOptions)=>void | Promise<void>, setHandler:(h:any)=>void, deliver:(msg:any, wireBytes?:number)=>void,
  *     onClose?:(cb:()=>void)=>(()=>void), close?:()=>void, isClosed?:()=>boolean, getSessionBinding?:()=>(SessionBinding|null) },
  *   identity: {did:string,sign:(bytes:Uint8Array)=>Promise<Uint8Array>},
  *   prepareAdmission?:(did:string,caps:readonly string[])=>void|{victim:string|null,signal?:AbortSignal,release?:()=>void}|Promise<void|{victim:string|null,signal?:AbortSignal,release?:()=>void}>,
@@ -61,7 +61,7 @@ export const createSession = ({ channel, identity, caps = ['content'], now = Dat
   let offClose = () => {};
   let releaseAdmissionObserver = () => {};
   let releaseWitnessObserver = () => {};
-  /** @type {any[]} */ const stashed = [];
+  /** @type {Array<{ msg: any, wireBytes?: number }>} */ const stashed = [];
   let stashedBytes = 0;
   /** @param {Error|null} error */
   const finish = (error) => {
@@ -85,7 +85,7 @@ export const createSession = ({ channel, identity, caps = ['content'], now = Dat
       try { channel.close?.(); } catch { /* already closed */ }
       reject(error);
     } else {
-      for (const msg of stashed) channel.deliver(msg);
+      for (const entry of stashed) channel.deliver(entry.msg, entry.wireBytes);
       stashed.length = 0;
       resolve({ remoteDid: remoteHello.from, remoteCaps: Object.freeze([...remoteHello.body.caps]) });
     }
@@ -212,8 +212,8 @@ export const createSession = ({ channel, identity, caps = ['content'], now = Dat
   };
   /** @param {unknown} error */
   const fail = (error) => finish(error instanceof Error ? error : new Error(String(error)));
-  /** @param {any} msg */
-  const receive = async (msg) => {
+  /** @param {any} msg @param {number} [wireBytes] */
+  const receive = async (msg, wireBytes) => {
     if (settled) return;
     if (msg?.__t === 'HELLO') {
       if (helloStarted) return;
@@ -274,12 +274,13 @@ export const createSession = ({ channel, identity, caps = ['content'], now = Dat
     // why: eager authenticated peers may start traffic while our crypto finishes,
     // but an unauthenticated sender cannot retain unlimited frames or bytes.
     if (stashed.length >= 16) { finish(new Error('peer HELLO backlog exceeded')); return; }
-    const encoded = JSON.stringify(msg);
-    stashedBytes += typeof encoded === 'string' ? new TextEncoder().encode(encoded).length : 0;
+    const measuredWireBytes = typeof wireBytes === 'number' && Number.isFinite(wireBytes) && wireBytes >= 0 ? wireBytes : undefined;
+    const encoded = measuredWireBytes === undefined ? JSON.stringify(msg) : undefined;
+    stashedBytes += measuredWireBytes ?? (typeof encoded === 'string' ? new TextEncoder().encode(encoded).length : 0);
     if (stashedBytes > 1_048_576) { finish(new Error('peer HELLO backlog exceeded')); return; }
-    stashed.push(msg);
+    stashed.push({ msg, wireBytes: measuredWireBytes });
   };
-  channel.setHandler((/** @type {any} */ msg) => { receive(msg).catch(fail); });
+  channel.setHandler((/** @type {any} */ msg, /** @type {number | undefined} */ wireBytes) => { receive(msg, wireBytes).catch(fail); });
   offClose = channel.onClose?.(() => finish(new Error('peer closed during HELLO'))) ?? offClose;
   if (settled) { offClose(); return; }
   signEnvelope(buildEnvelope({ ch: 0, typ: 0, from: identity.did,

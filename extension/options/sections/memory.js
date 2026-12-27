@@ -136,10 +136,11 @@ export const MemoryView = {
     const { toggleRow } = rowController(ui);
 
     return m('.memory-pane', [
-      m('p.muted', { style: 'font-size:12px; margin:0 0 10px;' }, [
-        'Durable ', m('code', 'AGENTS.md'), ' memory, loaded into every prompt. ',
-        `User + project scopes are always loaded (≤${ALWAYS_LOADED_LINE_BUDGET} lines each); `,
-        'subtree notes load on demand. Your edits here save directly — no confirmation.',
+      m('p.muted', { style: 'font-size:12px; margin:0 0 8px;' },
+        `Saved notes Peerd remembers across chats. Personal and project notes are included automatically (up to ${ALWAYS_LOADED_LINE_BUDGET} lines each); folder notes load only when needed. Edits here save right away without asking.`),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', ['Stored locally as ', m('code', 'AGENTS.md'), ' notes by scope (user, project, and subtree). You can also draft project notes from chat with ', m('code', '/init'), '.']),
       ]),
 
       // Pending auto-memory suggestions. Proposed when a chat wraps up;
@@ -171,9 +172,9 @@ export const MemoryView = {
       m('.memory-actions', [
         m('button.secondary', {
           disabled: ui.memBusy || ui.memUncertain,
-          title: 'Scan the active workspace and draft a project AGENTS.md — the draft arrives in the peerd panel for you to confirm, so open the panel first',
+          title: 'Scan the active workspace and draft project notes - the draft arrives in the Peerd panel for you to confirm, so open the panel first',
           onclick: () => act({ type: 'memory/init' },
-            '/init started — open the peerd panel and watch the chat for the draft to confirm.'),
+            '/init started - open the Peerd panel and watch the chat for the draft to confirm.'),
         }, 'Draft project memory (/init)'),
         hasUserDoc ? null : m('button.secondary', {
           disabled: ui.memBusy || ui.memUncertain,
@@ -223,7 +224,7 @@ export const MemoryView = {
         : docs.length === 0
           ? m('.memory-empty', m('p.muted',
               'No memory yet. Run /init to draft project notes from the active workspace, '
-              + 'add a user note above, or just tell peerd to "remember" something in chat.'))
+              + 'add a user note above, or just tell Peerd to "remember" something in chat.'))
           : docs.map((/** @type {MemoryDoc} */ d) => m(MemoryDocCard, { key: d.id, doc: d, send, onChanged: reload })),
 
       // Auto-memory toggle — relocated from "Agent behavior": the
@@ -238,11 +239,11 @@ export const MemoryView = {
         busyKey: 'autoMemoryBusy',
         disabled: ui.autoMemoryUncertain,
         summary: autoMemoryOn
-          ? 'peerd proposes notes when a chat wraps up. Nothing is saved without your approval.'
-          : 'peerd never proposes notes. You can still ask it to remember things, or edit memory here.',
+          ? 'Peerd proposes notes when a chat wraps up. Nothing is saved without your approval.'
+          : 'Peerd never proposes notes. You can still ask it to remember things, or edit memory here.',
         why: autoMemoryOn
-          ? 'On. When a chat wraps up (you archive it or switch away after a real conversation), peerd makes one small background model call to propose durable notes about you and your ongoing work. Proposals appear above for your approval - nothing is ever saved without it. Calls respect the session spend limit (Costs page).'
-          : 'Off. peerd never proposes memory notes from finished chats. You can still ask it to remember things, or edit memory directly on this page.',
+          ? 'On. When a chat wraps up (you archive it or switch away after a real conversation), Peerd makes one small background model call to propose durable notes about you and your ongoing work. Proposals appear above for your approval - nothing is ever saved without it. Calls respect the session spend limit (Costs page).'
+          : 'Off. Peerd never proposes memory notes from finished chats. You can still ask it to remember things, or edit memory directly on this page.',
         apply: async () => {
           let reply;
           try {
@@ -450,7 +451,7 @@ const MemoryDocCard = {
       over ? m('p.memory-warn',
         `Over the ${ALWAYS_LOADED_LINE_BUDGET}-line always-loaded budget — trim it, or the loader truncates this scope.`) : null,
       m('.memory-card-actions', [
-        m('button', { disabled: ui.busy || ui.uncertain || !dirty, onclick: save }, ui.busy ? '…' : 'Save'),
+        m('button.primary', { disabled: ui.busy || ui.uncertain || !dirty, onclick: save }, ui.busy ? '…' : 'Save'),
         dirty ? m('button.secondary', {
           disabled: ui.busy || ui.uncertain,
           onclick: () => { ui.draft = doc.body ?? ''; ui.msg = null; dropDraft(doc); },

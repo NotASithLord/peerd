@@ -41,7 +41,6 @@ export const makeKernelAppEditorRoutes = ({
     ...(cause?.outcomeKnown === false ? { outcomeKnown: false, outcomeKind: 'unknown' } : {}),
   });
   const get = async (/** @type {unknown} */ id) => {
-    if (vault.isLocked()) return { error: 'vault-locked' };
     if (typeof id !== 'string') return { error: 'appId-required' };
     const record = await catalog.get(id);
     return record ? { id, record } : { error: 'app-not-found' };

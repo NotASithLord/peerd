@@ -4,6 +4,13 @@ const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\\)(?!.*\0).+$/;
 const APP_AGENT_RUNTIME_METHODS = Object.freeze(new Set(['observe', 'act']));
 const MAX_AGENT_NAME = 80;
 const MAX_AGENT_INSTRUCTIONS = 12_000;
+const MAX_ART_PATH = 128;
+
+// why soft: a bad art path must never fail an install; the app shows the
+// letter mark. No ':' so a scheme or a data URI is never a path.
+/** @param {unknown} value */
+const softArtPath = (value) => (typeof value === 'string' && value.length <= MAX_ART_PATH
+  && SAFE_PATH.test(value) && !value.includes(':') ? value : null);
 
 /** Build the checked-in declaration shared by local creation and Git import. */
 /** @param {{entry:string,dwapp?:boolean}} fields */
@@ -71,12 +78,19 @@ export const parseAppManifest = (text) => {
     ...(instructions ? { instructions: instructions.trim() } : {}),
     ...(runtime.length > 0 ? { runtime: Object.freeze(runtime) } : {}),
   });
+  const icon = softArtPath(value.icon);
+  const preview = softArtPath(value.preview);
+  const description = typeof value.description === 'string' ? value.description.trim() : '';
   return Object.freeze({
     schema: 1,
     kind: value.kind,
     entry: value.entry,
     agent,
     capabilities: Object.freeze(capabilities),
+    ...(description && description.length <= 512 && !/[\p{Cc}\u2028\u2029]/u.test(description)
+      ? { description } : {}),
+    ...(icon ? { icon } : {}),
+    ...(preview ? { preview } : {}),
     // Preserve the declaration verbatim in this cold authority parser. It does
     // not grant authority; publication, bundle admission and runner delivery
     // normalize and enforce it through the warm shared runtime contract.

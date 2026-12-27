@@ -136,3 +136,27 @@ export const confirmationDialogAttrs = (titleId, onCancel, state) => {
     onremove: () => state.returnFocus?.focus(),
   };
 };
+
+export const createPageVaultTracker = () => {
+  let epoch = 0;
+  let locked = true;
+  let at = 0;
+  const reset = () => { locked = true; at = 0; epoch += 1; };
+  return {
+    /** @param {any} s */
+    sync(s) {
+      const l = !s?.vault?.initialized || s.vault.locked === true;
+      const a = l ? 0 : (s?.vault?.unlockedAt ?? 0);
+      if (l !== locked || a !== at) { locked = l; at = a; epoch += 1; }
+    },
+    /** @param {boolean} isLocked */
+    onVaultSignal(isLocked) { if (isLocked) reset(); else epoch += 1; },
+    onPortLoss: reset,
+    /** @param {any} s */
+    snapshot: (s) => ({
+      locked: locked || !s?.vault?.initialized || s.vault.locked === true,
+      unlockedAt: locked ? 0 : (s?.vault?.unlockedAt ?? at),
+      unlockEpoch: epoch,
+    }),
+  };
+};

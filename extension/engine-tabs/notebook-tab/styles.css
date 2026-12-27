@@ -4,20 +4,33 @@
    gets them automatically. */
 
 :root {
-  --bg: #101112;
-  --bg-elev: #151617;
-  --bg-elev2: #1A1C1E;
-  --bg-editor: #080909;
-  --fg: #F3F3EF;
-  --fg-muted: #ABABA6;
-  --muted: #70716E;
-  --border: #25272A;
-  --border-strong: #32353A;
-  --accent: #34d399;          /* the editor reads this via var(--accent) */
-  --green: #34d399;
-  --ok: #22c55e;
-  --fail: #c43030;
-  --warn: #f59e0b;
+  /* why: a code surface stays dark in both color schemes, so the page sets
+     the dark Co-op 06 values itself. /shared/coop.css would give the light
+     ones in a light system. */
+  color-scheme: dark;
+  --text: #F7F8FC;
+  --secondary: #B6B9C9;
+  --border: #373947;
+  --border-strong: color-mix(in srgb, #B6B9C9 79%, #373947);
+  --elev: #292B39;
+  --elev2: #10111A;
+  --accent: #91A5FF;
+  --focus: #91A5FF;
+  --tint: #262F54;
+  --danger: #ffa899;
+  --warn: #F2BE5C;
+  --ok: #6FD39A;
+  /* The editor and the output are the canvas. The bars are the shell. */
+  --bg: #191A23;
+  --bg-elev: #10111A;
+  --bg-elev2: #292B39;
+  --bg-editor: #191A23;
+  --fg: var(--text);
+  --fg-muted: var(--secondary);
+  --muted: var(--secondary);
+  /* why: older rules name the accent --green. The editor reads --accent. */
+  --green: var(--accent);
+  --fail: var(--danger);
 }
 
 * { box-sizing: border-box; }
@@ -62,16 +75,15 @@ html, body {
 
 .boot-spinner {
   width: 28px; height: 28px;
-  border: 2px solid color-mix(in srgb, var(--green) 25%, transparent);
-  border-top-color: var(--green);
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
   border-radius: 50%;
   margin-bottom: 16px;
-  animation: spin 0.68s linear infinite;
+  animation: spin 0.85s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .boot-card.is-failed .boot-spinner {
-  border-color: color-mix(in srgb, var(--fail) 50%, transparent);
-  border-top-color: var(--fail);
+  border-color: var(--fail);
   animation: none;
 }
 
@@ -307,7 +319,7 @@ html, body {
 }
 
 /* ---- Charts (SVG built by output-render.js) ------------------------- */
-/* Monochrome frame; the data series carries the ONE green accent (brand rule).
+/* Monochrome frame; the data series carries the one accent color.
    Colors live here, never in agent-supplied strings. */
 .nb-chart { margin: 4px 0 12px; max-width: 560px; }
 .nb-chart-title { color: var(--fg); font-size: 12px; font-weight: 600; margin: 2px 0 4px; }
@@ -320,3 +332,4 @@ html, body {
 
 /* dim separator between the wordmark and the js chip in the toolbar */
 #notebook-toolbar .brand-sep { color: var(--fg-muted); }
+#notebook-toolbar .wordmark { display: block; flex: none; height: 12px; width: auto; color: var(--fg); }

@@ -32,8 +32,13 @@ export const makeSettingsRoutes = (deps) => {
         return { ok: false, error: 'private-transfer-required' };
       }
       if (!(await awaitSettings())) return { ok: false, error: 'settings-unavailable' };
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
+      const entryAuthority = typeof deps.captureUnlockAuthority === 'function'
+        ? deps.captureUnlockAuthority()
+        : (vault.isLocked() ? () => false : () => !vault.isLocked());
+      const isCurrent = () => entryAuthority() && !vault.isLocked();
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
       const names = await vault.listSecretNames();
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
       const networkEnabled = !!dwebTransfer && settingsStore.get().dwebEnabled === true;
       if (names.length > 0 && (typeof passphrase !== 'string' || passphrase.length < EXPORT_PASSPHRASE_MIN_LENGTH)) {
         // A backup may unlock both stored credentials and a permanent peer identity.
@@ -43,29 +48,41 @@ export const makeSettingsRoutes = (deps) => {
         return { ok: false, error: 'identity-export-network-off' };
       /** @type {Record<string, string>} */ const secrets = {};
       for (const name of names.filter((/** @type {string} */ candidate) => !isCustodySecretName(candidate))) {
+        if (!isCurrent()) return { ok: false, error: 'vault-locked' };
         const value = await vault.getSecret(name);
         if (typeof value === 'string') secrets[name] = value;
       }
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
       let dweb = null;
       try { dweb = networkEnabled ? await dwebTransfer.exportRecord(passphrase) : null; }
       catch {
         // why: never omit a local identity from a successful backup.
         return { ok: false, error: 'identity-export-failed' };
       }
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
+      const providerEndpoints = (await kv.get('provider_endpoints.v1')) ?? null;
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
+      const memoryData = await memory.exportAll();
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
+      const hooks = await exportHooks();
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
+      const skills = await skillRegistry.list();
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
       const payload = await buildExport({
         channel: CHANNEL,
         storedSettings: { ...settingsStore.stored() },
-        providerEndpoints: (await kv.get('provider_endpoints.v1')) ?? null,
+        providerEndpoints,
         secrets,
         passphrase,
-        memory: await memory.exportAll(),
-        hooks: await exportHooks(),
-        skills: await skillRegistry.list(),
+        memory: memoryData,
+        hooks,
+        skills,
         // The did:key travels ONLY as this capsule record (built offscreen,
         // openable with the same export passphrase) — buildExport excludes
         // the raw identity/device-key secrets from the secrets box.
         dweb,
       });
+      if (!isCurrent()) return { ok: false, error: 'vault-locked' };
       auditLog.append({ type: 'settings_exported', secretCount: Object.keys(secrets).length }).catch(() => {});
       return {
         ok: true,

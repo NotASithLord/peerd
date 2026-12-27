@@ -162,7 +162,7 @@ export const performConfirmedOwnedLoginAuthority = async (args, ctx) => {
       ? `Begin a passkey / security-key sign-in on ${origin}? You'll complete it with your device.`
       : v.verified === true && v.idpOrigin
         ? `Begin sign-in with ${v.provider} on ${origin}? The provider page is ${v.idpOrigin}.`
-        : `Begin sign-in with ${v.provider} on ${origin}? peerd could not verify where this ${v.provider} sign-in button leads.`;
+        : `Begin sign-in with ${v.provider} on ${origin}? Peerd could not verify where this ${v.provider} sign-in button leads.`;
     const ans = await confirmAny({
       tool: 'login',
       kind: 'login',

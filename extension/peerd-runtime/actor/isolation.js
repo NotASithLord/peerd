@@ -78,7 +78,7 @@ export const actorIsolationRefusal = (capability, effects = {}) => ({
     ? 'actor_isolation_temporarily_unavailable'
     : 'actor_isolation_unavailable',
   error: capability?.status === 'temporarily_unavailable'
-    ? 'Actors were not run because the isolated worker is temporarily unavailable. Do not retry automatically. Use the Try again control in peerd first.'
+    ? 'Actors were not run because the isolated worker is temporarily unavailable. Do not retry automatically. Use the Try again control in Peerd first.'
     : 'Actors were not run because this browser cannot provide the required isolated worker.',
   performed: false,
   targetRead: effects.targetRead === true,
@@ -124,7 +124,7 @@ export const filterByActorIsolation = (descriptors, capability) => actorIsolatio
 export const actorIsolationPromptBlock = (capability) => {
   if (actorIsolationAvailable(capability)) return '';
   const recovery = capability?.retryable
-    ? 'The user must restore actor execution with the Try again control in peerd.'
+    ? 'The user must restore actor execution with the Try again control in Peerd.'
     : 'This browser cannot provide actor execution.';
   return `<actor_execution status="${capability.status}">Actor requests will not run in this turn. Do not plan, create, message, or review through actors. Do not open or resolve an actor target. Do not retry automatically or promise later delivery. ${recovery}</actor_execution>`;
 };

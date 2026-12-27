@@ -91,5 +91,6 @@ export const createKernelTransferLive = async (deps) => {
     onSettingsChanged: deps.onSettingsChanged,
     onProviderConfigChanged: deps.onProviderConfigChanged,
     isWriteRefusal: deps.isWriteRefusal,
+    captureUnlockAuthority: deps.captureUnlockAuthority,
   });
 };

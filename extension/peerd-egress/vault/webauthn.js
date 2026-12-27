@@ -48,7 +48,7 @@ const PRF_SALT_BYTES = 32;
 const USER_HANDLE_BYTES = 16;
 const CHALLENGE_BYTES = 32;
 
-const RP_NAME = 'peerd';
+const RP_NAME = 'Peerd';
 
 /**
  * Per-credential PRF context the vault stores so future unlocks can
@@ -207,7 +207,7 @@ export const enrollWithPrf = async ({ flavor } = {}) => {
     user: {
       id: userId,
       name: 'peerd-vault',
-      displayName: 'peerd vault',
+      displayName: 'Peerd vault',
     },
     challenge,
     pubKeyCredParams: [

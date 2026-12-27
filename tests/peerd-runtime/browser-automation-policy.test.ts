@@ -54,7 +54,7 @@ describe('classifyBrowserAutomationTarget: stable result shape', () => {
       stage: 'pre_navigation',
       outcome: 'not_run',
       retryable: false,
-      message: 'peerd does not automate a localhost, private network, or link-local page. No browser action was run.',
+      message: 'Peerd does not automate a localhost, private network, or link-local page. No browser action was run.',
       correction: 'Do not retry with another spelling or browser tool. This page must be handled directly in the browser.',
     });
   });
@@ -242,7 +242,7 @@ describe('browser automation refusal formatting', () => {
         outcome: 'page_loaded_not_automated',
       },
     });
-    expect(result.content).toContain('peerd did not run this tool');
+    expect(result.content).toContain('Peerd did not run this tool');
     expect(result.content).not.toContain('Navigation loaded');
   });
 });

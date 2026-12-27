@@ -57,6 +57,8 @@ const routeFrom = (/** @type {any} */ context) => {
  * @param {(sessionId:string)=>Promise<any>} [deps.sessionById]
  * @param {()=>Promise<void>|void} deps.assertMemoryInitAllowed
  * @param {(text:string, detail?:unknown, sessionId?:string|null)=>unknown} deps.postChatNote
+ * @param {()=>boolean} [deps.isVaultLocked]
+ * @param {Promise<unknown>} [deps.vaultReady]
  * @param {number} [deps.probeTimeoutMs]
  * @param {typeof setTimeout} [deps.setTimeoutFn]
  * @param {typeof clearTimeout} [deps.clearTimeoutFn]
@@ -71,12 +73,15 @@ export const createKernelAdministrativeControl = (deps) => {
       || typeof deps.postChatNote !== 'function') {
     throw new TypeError('kernel-administrative-control-config-invalid');
   }
+  const isVaultLocked = deps.isVaultLocked ?? (() => false);
+  const vaultReady = deps.vaultReady ?? Promise.resolve();
   const memory = createKernelAdministrativeMemory({
     idb: /** @type {any} */ (deps.idb),
     confirm: deps.confirm,
     currentSessionId: deps.currentSessionId,
     canWrite: () => deps.canWrite('memory'),
     assertAllowed: deps.assertMemoryInitAllowed,
+    isVaultLocked,
     now: deps.now,
   });
   const hookWrites = makeSerialLane();
@@ -102,7 +107,9 @@ export const createKernelAdministrativeControl = (deps) => {
     ? parseHookDocument(source.markdown)
     : source?.record;
   const mutateHooks = async (/** @type {string} */ operation, /** @type {any} */ payload) => {
+    if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
     const records = await readHooks();
+    if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
     if (operation === 'administrative.hooks.save') {
       const record = hookRecord(payload.source);
       if (!validAdministrativeHookRecord(record)) return { ok: false,
@@ -190,8 +197,13 @@ export const createKernelAdministrativeControl = (deps) => {
   const handleEffect = async (/** @type {string} */ operation, /** @type {any} */ payload,
     /** @type {any} */ context) => {
     if (context?.signal?.aborted) return failure('administrative-call-aborted', true);
+    if (isVaultLocked()) return failure('vault-locked', true);
     if (operation === 'administrative.hooks.read') {
-      try { return success(await readHooks()); }
+      try {
+        const records = await readHooks();
+        if (isVaultLocked()) return failure('vault-locked', true);
+        return success(records);
+      }
       catch (cause) { return failure('administrative-hooks-read-failed', true, cause); }
     }
     if (operation.startsWith('administrative.hooks.')) {
@@ -212,14 +224,19 @@ export const createKernelAdministrativeControl = (deps) => {
       if (!expectedEffect(operation, payload, context)) {
         return failure('administrative-effect-substitution', true);
       }
+      if (isVaultLocked()) return failure('vault-locked', true);
       try { deps.canWrite('skills'); }
       catch (cause) { return failure('administrative-write-refused', true, cause); }
       try {
+        if (isVaultLocked()) return failure('vault-locked', true);
         const skill = await deps.commitSkill(payload.text, {
           source: 'local', origin: payload.origin, replace: payload.replace,
         });
         return success({ ok: true, skill });
       } catch (cause) {
+        if (/** @type {{code?:unknown}} */ (cause)?.code === 'vault-locked') {
+          return failure('vault-locked', true);
+        }
         if (cause instanceof SkillParseError || /** @type {{name?:unknown}} */ (cause)?.name === 'SkillExistsError') {
           return success({
             ok: false, error: cause instanceof SkillParseError ? 'invalid-skill' : 'already-installed',
@@ -281,6 +298,9 @@ export const createKernelAdministrativeControl = (deps) => {
   const dispatch = (/** @type {string} */ route, /** @type {any} */ message = {},
     /** @type {any} */ options = undefined) => {
     const operation = async () => {
+      try { await vaultReady; }
+      catch { return failure('kernel-administrative-startup-failed', true); }
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       if (route === 'memory/init') {
         await deps.assertMemoryInitAllowed();
         deps.canWrite('memory');
@@ -294,8 +314,10 @@ export const createKernelAdministrativeControl = (deps) => {
               || !await deps.sessionById(binding.sessionId)) {
             return failure('administrative-memory-session-unavailable', true);
           }
+          if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
         }
       }
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       const result = await feature.dispatch('administrative', route, message, options);
       return result?.ok === true && Object.hasOwn(result, 'value') ? result.value : result;
     };
@@ -305,6 +327,7 @@ export const createKernelAdministrativeControl = (deps) => {
     route,
     route === 'memory/init'
       ? (/** @type {any} */ message = {}) => {
+        if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
         void dispatch(route, message, { timeoutMs: 30 * 60_000 }).then((result) => {
           if (result?.ok === true) return;
           deps.postChatNote(`/init failed: ${result?.error ?? result?.code ?? 'feature unavailable'}`);

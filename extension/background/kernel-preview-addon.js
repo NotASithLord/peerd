@@ -2,6 +2,11 @@
 
 import { encodeDidKey } from '../shared/address/did.js';
 import { withDeadline } from '../shared/cold-util.js';
+import {
+  DWEB_SIGNING_KEY_SYNC_KEY,
+  migrateVaultIdentityToIdb,
+  syncAdoptedIdentityToIdb,
+} from '../shared/dweb-signing-key.js';
 import { sameDocumentUrlIgnoringHash } from '../shared/sender-trust.js';
 import { structuredClonePayloadFits } from '../shared/structured-clone-size.js';
 import { createPreviewContributorRoutes } from './kernel-contributor-owner.js';
@@ -76,8 +81,8 @@ export const createKernelUpdateCustody = (/** @type {any} */ {
     // why: with the first tab on, a pinned peerd tab stays open, so peerd
     // does not go quiet.
     if (!notify(restartToInstall()
-      ? `peerd v${version} is downloaded. Restart the browser to install it.`
-      : `peerd v${version} is downloaded - it installs when peerd goes quiet or the browser restarts.`)) return;
+      ? `Peerd v${version} is downloaded. Restart the browser to install it.`
+      : `Peerd v${version} is downloaded - it installs when Peerd goes quiet or the browser restarts.`)) return;
     await update((latest) => ({ ...latest, notifiedVersion: version }));
   };
 
@@ -172,6 +177,7 @@ const MAX_DWEB_IDENTITY_BYTES = 64 * 1024;
 const MAX_DWEB_SELF_SECRET_BYTES = 256 * 1024;
 const MAX_DWEB_EFFECT_ARGUMENT_BYTES = MAX_DWEB_SELF_SECRET_BYTES + 512;
 const DWEB_EFFECT_OPERATIONS = new Set([
+  'identity/has-vault-seed',
   'identity/read', 'identity/create', 'identity/policy', 'identity/commit',
   'self/read', 'self/write',
 ]);
@@ -204,14 +210,29 @@ const dwebPersonDid = (stored) => {
   return encodeDidKey(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
 };
 
+/** @param {any} app */
+const isVerifiedPeerInstall = (app) => {
+  if (app?.source !== 'dweb' || !app.dweb || typeof app.dweb !== 'object') return false;
+  if (app.dweb.local === true || app.dweb.manifest_created != null) return false;
+  const { publisher, hash, uri, seed_hash: seedHash, local } = app.dweb;
+  if (typeof publisher !== 'string' || !publisher.startsWith('did:key:z')) return false;
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return false;
+  if (uri !== `peerd://${publisher}/${hash}`) return false;
+  return local === false || seedHash === hash;
+};
+
 /** @param {any[]} apps */
-const dwebIdentityBlockedByApps = (apps) => apps.some((app) => app?.shared === true
-  || (app?.dweb?.local === true
-    && typeof app.dweb.publisher === 'string' && app.dweb.publisher.length > 0));
+const dwebIdentityBlockedByApps = (apps) => apps.some((app) => {
+  if (isVerifiedPeerInstall(app)) return false;
+  return app?.shared === true
+    || (app?.dweb?.local === true
+      && typeof app.dweb.publisher === 'string' && app.dweb.publisher.length > 0);
+});
 
 /** @param {Record<string,any>} deps */
 export const createKernelDwebVaultEffects = ({
-  enabled, active, vault, auditLog, listApps,
+  enabled, active, vault, auditLog, listApps, kv = null, idb = null,
+  getLockSeq = () => 0, getConnectionId = () => null,
 }) => {
   if (typeof enabled !== 'boolean' || typeof active !== 'function'
       || !vault || typeof vault.isLocked !== 'function'
@@ -237,9 +258,38 @@ export const createKernelDwebVaultEffects = ({
     return { allowed: true };
   };
 
+  const markSigningKeyPending = async (/** @type {string} */ did) => {
+    if (!kv) return;
+    await kv.set(DWEB_SIGNING_KEY_SYNC_KEY, { status: 'pending', did });
+  };
+  const syncIdbSigningKey = async (
+    /** @type {string} */ materialJson,
+    /** @type {'vault-migrated' | 'vault-adopted'} */ source = 'vault-adopted',
+  ) => {
+    if (!idb) return;
+    await syncAdoptedIdentityToIdb({ materialJson, idb, kv, source });
+  };
+
   /** @param {string} operation @param {any} [args] */
   const handle = async (operation, args = {}) => {
     if (!available()) return dwebEffectFailure('dweb-disabled');
+    // why before vault.isLocked(): non-secret presence check tells the locked
+    // dweb host whether an existing profile has a legacy vault seed waiting for
+    // its one-time unlock migration, without exposing any ciphertext or key.
+    if (operation === 'identity/has-vault-seed') {
+      try {
+        const present = kv ? (await kv.get(`secret:${DWEB_IDENTITY_SECRET}`)) != null : false;
+        const syncState = kv ? (await kv.get(DWEB_SIGNING_KEY_SYNC_KEY)) ?? null : null;
+        return {
+          ok: true,
+          hasSeed: present,
+          syncState,
+          locked: vault.isLocked(),
+          lockSeq: getLockSeq(),
+          connectionId: getConnectionId(),
+        };
+      } catch { return dwebEffectFailure('identity-read-failed'); }
+    }
     if (vault.isLocked()) return dwebEffectFailure('vault-locked');
     if (operation === 'identity/read') {
       try { return { ok: true, value: await vault.getSecret(DWEB_IDENTITY_SECRET) }; }
@@ -257,7 +307,11 @@ export const createKernelDwebVaultEffects = ({
       }
       try {
         const existing = await vault.getSecret(DWEB_IDENTITY_SECRET);
-        if (existing === args.value) return { ok: true };
+        if (existing === args.value) {
+          try { await syncIdbSigningKey(args.value, 'vault-migrated'); }
+          catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
+          return { ok: true };
+        }
         if (existing) return dwebEffectFailure('identity-already-exists');
         if (await vault.getSecret(DWEB_SELF_RECORDS_SECRET)
             || await vault.getSecret(DWEB_SELF_DISCOVERY_SECRET)) {
@@ -266,7 +320,10 @@ export const createKernelDwebVaultEffects = ({
         if (dwebIdentityBlockedByApps(await listApps())) {
           return dwebEffectFailure('identity-in-use');
         }
+        if (kv) await markSigningKeyPending(dwebPersonDid(args.value));
         await vault.setSecret(DWEB_IDENTITY_SECRET, args.value);
+        try { await syncIdbSigningKey(args.value, 'vault-migrated'); }
+        catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
         void auditLog.append({ type: 'dweb_identity_issued', details: {} }).catch(() => {});
         return { ok: true };
       } catch { return dwebEffectFailure('identity-create-failed', false); }
@@ -303,7 +360,11 @@ export const createKernelDwebVaultEffects = ({
         }
         return did === args.expectedExistingDid;
       };
-      if (existing === args.value) return { ok: true, committed: true, alreadyApplied: true };
+      if (existing === args.value) {
+        try { await syncIdbSigningKey(args.value, 'vault-adopted'); }
+        catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
+        return { ok: true, committed: true, alreadyApplied: true };
+      }
       if (!await matchesExpected(existing)) return dwebEffectFailure('identity-changed');
       let policy;
       try { policy = await identityPolicy(args.incomingDid); }
@@ -311,18 +372,28 @@ export const createKernelDwebVaultEffects = ({
       if (!policy.allowed) return dwebEffectFailure(policy.reason ?? 'identity-in-use');
       try {
         existing = await vault.getSecret(DWEB_IDENTITY_SECRET);
-        if (existing === args.value) return { ok: true, committed: true, alreadyApplied: true };
+        if (existing === args.value) {
+          try { await syncIdbSigningKey(args.value, 'vault-adopted'); }
+          catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
+          return { ok: true, committed: true, alreadyApplied: true };
+        }
         if (!await matchesExpected(existing)) return dwebEffectFailure('identity-changed');
       } catch { return dwebEffectFailure('identity-read-failed'); }
+      try { await markSigningKeyPending(args.incomingDid); }
+      catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
       try { await vault.setSecret(DWEB_IDENTITY_SECRET, args.value); }
       catch {
         try {
           if (await vault.getSecret(DWEB_IDENTITY_SECRET) === args.value) {
+            try { await syncIdbSigningKey(args.value, 'vault-adopted'); }
+            catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
             return { ok: true, committed: true, alreadyApplied: true };
           }
           return dwebEffectFailure('identity-store-failed');
         } catch { return dwebEffectFailure('identity-store-outcome-unknown', false); }
       }
+      try { await syncIdbSigningKey(args.value, 'vault-adopted'); }
+      catch { return dwebEffectFailure('identity-signing-key-sync-failed'); }
       void auditLog.append({
         type: existing ? 'dweb_identity_replaced' : 'dweb_identity_adopted',
         details: { did: args.incomingDid, previousDid: args.expectedExistingDid ?? null },
@@ -450,7 +521,9 @@ const TRANSFER_EFFECT_LIMITS = Object.freeze({
     'identity/read': 1, 'identity/policy': 1, 'identity/commit': 1,
   }),
 });
-const LOCAL_EFFECTS = new Set(['identity/read', 'identity/create', 'self/read', 'self/write']);
+const LOCAL_EFFECTS = new Set([
+  'identity/has-vault-seed', 'identity/read', 'identity/create', 'self/read', 'self/write',
+]);
 
 /** @param {any} deps */
 export const createKernelDwebCustodyOwner = ({
@@ -458,6 +531,7 @@ export const createKernelDwebCustodyOwner = ({
   retireDwebHost = async () => { throw new Error('dweb-host-retirement-unavailable'); },
   vault, auditLog, listApps = async () => [], timeoutMs = 60_000,
   newId = () => crypto.randomUUID(),
+  kv = null, idb = null, notifyHost = null, hasOffscreen = null, selfStopTimeoutMs = 5_000,
 }) => {
   if (typeof enabled !== 'boolean' || typeof ensureDwebFeature !== 'function'
       || typeof active !== 'function' || typeof retireDwebHost !== 'function'
@@ -466,8 +540,12 @@ export const createKernelDwebCustodyOwner = ({
       || enabled && (!vault || !auditLog || typeof listApps !== 'function')) {
     throw new TypeError('kernel-dweb-custody-owner-config-invalid');
   }
+  let vaultSeq = 0;
+  /** @type {string|null} */ let activeConnectionId = null;
   const effects = enabled ? createKernelDwebVaultEffects({
-    enabled, active, vault, auditLog, listApps,
+    enabled, active, vault, auditLog, listApps, kv, idb,
+    getLockSeq: () => vaultSeq,
+    getConnectionId: () => activeConnectionId,
   }) : null;
   /** @type {any|null} */ let activePort = null;
   /** @type {string|null} */ let authorityId = null;
@@ -512,7 +590,7 @@ export const createKernelDwebCustodyOwner = ({
     }
   };
   const lose = (/** @type {any} */ port) => {
-    if (activePort === port) { activePort = null; authorityId = null; }
+    if (activePort === port) { activePort = null; authorityId = null; activeConnectionId = null; }
     failPending(port);
   };
   const waitForPort = async () => {
@@ -616,7 +694,8 @@ export const createKernelDwebCustodyOwner = ({
     const run = () => /** @type {any} */ (effects).handle(message.operation, message.args ?? {});
     const committedAdoptionRead = !hasParent && message.operation === 'identity/read'
       && activeGrant?.port === port && activeGrant.commitSettled === true;
-    const operation = grant || message.operation === 'self/read' || committedAdoptionRead
+    const operation = grant || message.operation === 'self/read'
+      || message.operation === 'identity/has-vault-seed' || committedAdoptionRead
       ? Promise.resolve().then(run)
       : message.operation === 'identity/read'
         ? lane.withRead(run)
@@ -659,6 +738,7 @@ export const createKernelDwebCustodyOwner = ({
     if (activePort && activePort !== port) disconnect(activePort);
     activePort = port;
     authorityId = null;
+    activeConnectionId = newId();
     port.onMessage.addListener((/** @type {any} */ message) => {
       if (activePort !== port) return;
       if (message?.type === 'custody/ready' && safeDwebId(message.authorityId)) {
@@ -814,7 +894,12 @@ export const createKernelDwebCustodyOwner = ({
       let did = null;
       if (value) { try { did = dwebPersonDid(value); } catch { /* revision may still match */ } }
       const options = args.options ?? {};
-      if (did === options.expectedIncomingDid) return 'incoming';
+      if (did === options.expectedIncomingDid) {
+        if (value && idb) {
+          await syncAdoptedIdentityToIdb({ materialJson: value, idb, kv, source: 'vault-adopted' });
+        }
+        return 'incoming';
+      }
       if (typeof options.expectedExistingRevision === 'string') {
         return value && await dwebRevision(value) === options.expectedExistingRevision
           ? 'expected' : 'changed';
@@ -1018,9 +1103,122 @@ export const createKernelDwebCustodyOwner = ({
     adoptRecord: (/** @type {any} */ record, /** @type {string} */ passphrase,
       /** @type {any} */ options = {}) => call('adopt', { record, passphrase, options }),
   });
+  const nextSeq = (/** @type {number | undefined} */ seq) =>
+    Number.isSafeInteger(seq) ? Math.max(vaultSeq + 1, /** @type {number} */ (seq)) : vaultSeq + 1;
+  /** @param {number} [seq] */
+  const onVaultUnlocked = async (seq) => {
+    if (!enabled || !idb) return { migrated: false, reason: 'unavailable' };
+    if (vault.isLocked()) return { migrated: false, reason: 'vault-locked' };
+    const mySeq = nextSeq(seq);
+    vaultSeq = mySeq;
+    try {
+      const result = await lane.withMutation(() => migrateVaultIdentityToIdb({ vault, idb, kv }));
+      if (vault.isLocked() || vaultSeq !== mySeq || result?.reason === 'vault-locked') {
+        return { migrated: false, reason: 'vault-locked' };
+      }
+      if (activePort && typeof notifyHost === 'function') {
+        await Promise.resolve(notifyHost({
+          type: 'dweb/base-host/vault-unlocked',
+          migrated: result.migrated === true,
+          did: result.did ?? null,
+          lockSeq: mySeq,
+          connectionId: activeConnectionId,
+        })).catch(() => {});
+      }
+      return result;
+    } catch {
+      console.warn('[kernel] dweb signing-key migration failed');
+      return { migrated: false, reason: 'failed' };
+    }
+  };
+  /** @type {{ seq: number, conn: string | null, promise: Promise<{ ok: boolean, successorChanged?: boolean } | null> } | null} */
+  let pendingLockSignal = null;
+  /** @param {number} seq @param {number} stopMs */
+  const dispatchVaultLocked = async (seq, stopMs) => {
+    if (typeof notifyHost !== 'function') return null;
+    const sentConn = activeConnectionId;
+    const sent = Promise.resolve(notifyHost({
+      type: 'dweb/base-host/vault-locked',
+      lockSeq: seq,
+      ...(sentConn ? { connectionId: sentConn } : {}),
+    }));
+    const reply = await withDeadline(() => sent, stopMs, () => new Error('dweb-self-stop-timeout'));
+    if (reply?.ok === true && reply?.selfStopped === true) {
+      const seqOk = reply.lockSeq === seq;
+      const connOk = sentConn ? reply.connectionId === sentConn : reply.connectionId == null;
+      if (!seqOk || !connOk) return null;
+      return activeConnectionId !== sentConn ? { ok: false, successorChanged: true } : { ok: true };
+    }
+    return null;
+  };
+  /** @param {number} [seq] */
+  const signalVaultLocked = (seq) => {
+    vaultSeq = nextSeq(seq);
+    if (!enabled || !activePort || typeof notifyHost !== 'function') {
+      pendingLockSignal = null;
+      return;
+    }
+    const conn = activeConnectionId;
+    pendingLockSignal = {
+      seq: vaultSeq, conn,
+      promise: dispatchVaultLocked(vaultSeq, selfStopTimeoutMs).catch(() => null),
+    };
+  };
+  /** @param {number} [seq] */
+  const onVaultLocked = async (seq) => {
+    const existing = pendingLockSignal;
+    pendingLockSignal = null;
+    const mySeq = existing && (!Number.isSafeInteger(seq) || /** @type {number} */ (seq) <= existing.seq)
+      ? existing.seq : nextSeq(seq);
+    vaultSeq = Math.max(vaultSeq, mySeq);
+    if (!enabled) return { ok: true, inactive: true };
+    const startedAt = Date.now();
+    const remainingMs = () => Math.max(1, selfStopTimeoutMs - (Date.now() - startedAt));
+    try {
+      if (existing) {
+        const early = await withDeadline(() => existing.promise, remainingMs(), () => new Error('dweb-self-stop-timeout'));
+        if (early?.ok === true && activeConnectionId === existing.conn) return { ok: true };
+      }
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!activePort && typeof hasOffscreen === 'function') {
+          let hostRunning = true;
+          try {
+            hostRunning = await withDeadline(
+              () => Promise.resolve(hasOffscreen()), remainingMs(), () => new Error('dweb-self-lookup-timeout'),
+            );
+          } catch (cause) {
+            if (/** @type {Error} */ (cause)?.message === 'dweb-self-lookup-timeout') throw cause;
+          }
+          if (!hostRunning && !activePort) return { ok: true, inactive: true };
+        }
+        const receipt = await dispatchVaultLocked(mySeq, remainingMs());
+        if (receipt?.ok === true) return { ok: true };
+        if (!receipt?.successorChanged) break;
+      }
+    } catch { /* fall through to retire affected host */ }
+    try {
+      const retirement = await withDeadline(
+        () => Promise.resolve(retireDwebHost()), selfStopTimeoutMs, () => new Error('dweb-self-retire-timeout'),
+      );
+      if (retirement?.retired === false) return { ok: false, error: 'dweb-self-stop-unconfirmed' };
+      const gone = !activePort && (retirement?.closed === true
+        || (typeof hasOffscreen === 'function'
+          && !(await withDeadline(() => Promise.resolve(hasOffscreen()), selfStopTimeoutMs, () => new Error('dweb-self-retire-verify-timeout')))
+          && !activePort));
+      if (gone) return { ok: true, retired: true };
+      if ((activePort || typeof hasOffscreen === 'function')
+          && (await dispatchVaultLocked(mySeq, selfStopTimeoutMs))?.ok === true) {
+        return { ok: true, retired: true };
+      }
+    } catch { /* retirement failed or timed out */ }
+    return { ok: false, error: 'dweb-self-stop-unconfirmed' };
+  };
   const live = Object.freeze({ dwebTransfer, withIdentityMutation: lane.withMutation });
   return Object.freeze({
     attachDwebCustody,
+    onVaultUnlocked,
+    signalVaultLocked,
+    onVaultLocked,
     getDwebLive: async () => enabled ? live : null,
     getDwebTransfer: async () => enabled ? dwebTransfer : null,
   });

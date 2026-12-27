@@ -236,4 +236,44 @@ describe('home.network', () => {
       expect(byText(root, '.peerd-net-btn', 'Start the network')).toBeFalsy();
     } finally { unmount(); }
   });
+
+  it('B38: keeps protocol details and unnamed peer IDs inside disclosure and omits missing measures instead of showing zero', async () => {
+    const send = makeSend({
+      'dweb/distributed/info': () => ({
+        running: true,
+        did: 'did:key:z6Mkself00001234',
+        lobby: 'lobby-main',
+        rendezvous: 'connecting',
+        peers: [
+          { did: 'did:key:z6Mkpeer00005678', name: 'Rowan', linked: true, path: 'direct-ipv4' },
+          { did: 'did:key:z6MkpeerABCD9999', name: null, linked: true, path: 'direct-ipv6' },
+        ],
+      }),
+    });
+    const { root, unmount } = await mountView(send);
+    try {
+      const topFacts = root.querySelector('.peerd-net-facts')?.textContent ?? '';
+      expect(topFacts).toContain('Connecting');
+      expect(/lobby|peers|dht|1234/i.test(topFacts)).toBe(false);
+      // Missing peerCount / linkedCount / dhtSize must be omitted, never defaulted to 0 or undefined.
+      expect(/\b0\b|undefined/i.test(topFacts)).toBe(false);
+      // Main list and SVG graph must show a person's name or a plain label, NOT the last eight ID chars.
+      const listText = root.querySelector('.peerd-net-list')?.textContent ?? '';
+      expect(listText).toContain('Rowan');
+      expect(listText.includes('5678')).toBe(false);
+      expect(listText.includes('ABCD9999')).toBe(false);
+      const graphLabels = [...root.querySelectorAll('.pn-label')].map((el) => el.textContent ?? '');
+      expect(graphLabels).toContain('Rowan');
+      expect(graphLabels.some((label) => label.includes('ABCD9999') || label.includes('5678'))).toBe(false);
+      const details = root.querySelector('details.peerd-net-details');
+      expect(details).toBeTruthy();
+      expect(details?.hasAttribute('open')).toBe(false);
+      const detailsText = details?.textContent ?? '';
+      expect(detailsText).toContain('Lobby');
+      expect(detailsText).toContain('1234');
+      expect(detailsText).toContain('ABCD9999');
+      // Missing dhtSize must NOT appear as DHT 0 inside details either.
+      expect(/DHT\s*0/i.test(detailsText)).toBe(false);
+    } finally { unmount(); }
+  });
 });

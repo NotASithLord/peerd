@@ -75,6 +75,11 @@ If the App benefits from live collaboration, its actor adds a semantic adapter:
 }
 ```
 
+`peerd.json` also accepts two optional fields, `icon` and `preview`. Each is
+the path of a picture file inside the App. Peerd accepts PNG, JPEG and WebP
+files. An invalid path or a refused file is ignored: the App still installs
+and shows a letter mark. The limits are in `extension/shared/app-art.js`.
+
 Both runtime methods must be declared together. Their implementation lives in
 the App, not in peerd:
 

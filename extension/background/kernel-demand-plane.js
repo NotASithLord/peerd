@@ -8,6 +8,7 @@ import {
   KERNEL_DEMAND_SUPPORT_ROUTE_NAMES,
   KERNEL_DWEB_ROUTE_NAMES,
   KERNEL_EXECUTABLE_ROUTE_NAMES,
+  KERNEL_REPOSITORY_ROUTE_NAMES,
   KERNEL_SEMANTIC_OWNER_ROUTE_NAMES,
 } from '../shared/kernel-feature-route-inventory.js';
 import { createKernelAdministrativeControl } from './kernel-administrative-control.js';
@@ -27,11 +28,22 @@ import { HARDCODED_ALLOWLIST, isRedirect, makeSafeFetch } from '/peerd-egress/ba
 import { costOf, hasPricing } from '/peerd-provider/background.js';
 import { createAuthorityEffectScheduler } from './authority-effect-scheduler.js';
 import { createAppDwebAuthority } from './app-dweb-authority.js';
-import { refreshDiscoverySetting } from './dweb-peer-policy.js';
+import { refreshDiscoverySetting, userPeerPolicy } from './dweb-peer-policy.js';
 
 const OPTIONAL_CONTROLLER_ROUTES = new Set([
   'provider/test', 'models/options', 'openrouter/models',
   'local-model/catalog', 'local-model/init', 'local-model/probe', 'local-model/status',
+]);
+// Non-secret App, Contact, and local Repository routes used by Discover,
+// Library, New tab, and App tabs while the vault is locked. Remote Git routes
+// that may read vault-stored Git credentials stay behind vault.isLocked().
+const VAULT_GATED_REPOSITORY_ROUTES = new Set([
+  'apps/import-git', 'apps/repository/fetch', 'apps/repository/push',
+]);
+const UNLOCKED_SEMANTIC_ROUTES = new Set([
+  'app/get-meta', 'apps/list', 'apps/favorite', 'apps/open', 'apps/rename',
+  'contacts/list',
+  ...KERNEL_REPOSITORY_ROUTE_NAMES.filter((name) => !VAULT_GATED_REPOSITORY_ROUTES.has(name)),
 ]);
 
 /** @param {Record<string,any>} deps */
@@ -119,6 +131,7 @@ export const createKernelDemandPlane = (deps) => {
   const skillPersistence = createKernelSkillPersistence({
     idbFactory: deps.idbFactory,
     canWrite: () => deps.canWrite('skills'),
+    isVaultLocked: () => deps.vault.isLocked(),
     audit: deps.auditLog.append,
     pushState: deps.pushState,
   });
@@ -247,6 +260,7 @@ export const createKernelDemandPlane = (deps) => {
       bindAppRegistry: support.appCatalog.bindLiveRegistry,
       getDwebLive: async () => deps.getDwebLive(),
       ready: deps.kernelReady,
+      settingsReady: deps.vaultReady,
       firefoxActorLifetime: deps.getFirefoxLifetime(),
       normalizeSettingsPatch: support.normalizeSettingsPatch,
       syncDenylistNetwork: deps.networkCustody().sync,
@@ -368,6 +382,7 @@ export const createKernelDemandPlane = (deps) => {
           retryable: true, phase: 'startup',
         };
       }
+      if (UNLOCKED_SEMANTIC_ROUTES.has(name)) return null;
       return deps.vault.isLocked() ? { ok: false, error: 'vault-locked' } : null;
     },
     load: async () => (await loadControllerOwner()).routes,
@@ -386,6 +401,7 @@ export const createKernelDemandPlane = (deps) => {
     firefox: deps.firefox,
     dweb: deps.dwebEnabled,
     privateTransfer: false,
+    captureUnlockAuthority: deps.captureUnlockAuthority,
     createRuntime: createKernelExecutableRuntime,
     loadEngineLive: async () => (await getRichOwner()).executableLive,
     loadActorChatRelays: async () => (await getRichOwner()).relays,
@@ -445,6 +461,8 @@ export const createKernelDemandPlane = (deps) => {
       if (deps.vault.isLocked()) throw new deps.VaultLockedError();
       if (!(await deps.denylist.ready()).ok) throw new Error('denylist policy unavailable');
     },
+    isVaultLocked: () => deps.vault.isLocked(),
+    vaultReady: deps.vaultReady,
     postChatNote: deps.postChatNote,
   });
   const debugRoutes = makeKernelDemandRoutes({
@@ -455,12 +473,42 @@ export const createKernelDemandPlane = (deps) => {
       'debug/originLock': (await getControllerRelays()).debugOriginLock,
     }),
   });
+  // why: dweb startup reads peer policy before featureHostReady resolves.
+  // Serve the authenticated offscreen read from loaded settings (vaultReady)
+  // without waiting for network startup or booting the controller runtime.
+  const dwebPeerPolicyRoute = deps.dwebEnabled ? {
+    'dweb/peer-policy': async (/** @type {any} */ _message, /** @type {any} */ sender) => {
+      if (deps.isOffscreenSender?.(sender) !== true) {
+        return { ok: false, error: 'offscreen-sender-required', outcomeKnown: true };
+      }
+      try { await deps.vaultReady; }
+      catch { return { ok: false, error: 'dweb-disabled', outcomeKnown: true }; }
+      if (!deps.settingsStore.get().dwebEnabled) {
+        return { ok: false, error: 'dweb-disabled', outcomeKnown: true };
+      }
+      try {
+        return {
+          ok: true,
+          policy: await userPeerPolicy(deps.kv).snapshot(),
+          discoveryEnabled: deps.settingsStore.get().dwebDiscoveryEnabled === true,
+        };
+      } catch (error) {
+        const value = /** @type {any} */ (error);
+        return {
+          ok: false,
+          error: value?.message ?? String(error),
+          ...(typeof value?.code === 'string' ? { code: value.code } : {}),
+        };
+      }
+    },
+  } : {};
   const routes = Object.freeze({
     ...support.directRoutes,
     ...support.providerKeyRoutes,
     ...support.credentialRoutes,
     ...semanticRoutes,
     ...executableOwner.routes,
+    ...dwebPeerPolicyRoute,
     ...administrativeControl.routes,
     ...debugRoutes,
   });

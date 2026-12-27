@@ -150,26 +150,39 @@ const makeRuntime = (
 });
 
 describe('production feature-lease runtime', () => {
-  test('locked construction is cold and an exact controller lease owns the host lifetime', async () => {
+  test('locked construction is cold, gates vault-only scopes, admits locked controller, and revokes it cleanly', async () => {
     const env = makeEnvironment();
     const runtime = makeRuntime(env, makeStore(), 'kernel-epoch-a', { vaultUnlocked: false });
     await runtime.ready;
     expect(env.ensureCount).toBe(0);
     expect(env.host).toBeNull();
-    expect(await runtime.acquire('controller')).toMatchObject({
+    expect(await runtime.acquire('media-host')).toMatchObject({
+      ok: false, code: 'feature-lease-vault-locked', outcomeKnown: true,
+    });
+    expect(await runtime.acquire('model-host')).toMatchObject({
       ok: false, code: 'feature-lease-vault-locked', outcomeKnown: true,
     });
     expect(env.ensureCount).toBe(0);
+
+    // Exercise locked controller acquire BEFORE unlock so this fails if acquire is gated incorrectly.
+    expect(await runtime.acquire('controller', { reason: 'locked-app-demand' })).toMatchObject({
+      ok: true, code: 'feature-lease-started',
+    });
+    expect(env.starts).toEqual(['controller']);
+    expect(await runtime.revoke('controller')).toMatchObject({ ok: true });
+    expect(env.stops).toEqual(['controller']);
+    expect(env.closeCount).toBe(1);
+    expect(env.host).toBeNull();
 
     await runtime.runTransition('unlock');
     expect(await runtime.acquire('controller', { reason: 'vault-unlock' })).toMatchObject({
       ok: true, code: 'feature-lease-started',
     });
-    expect(env.starts).toEqual(['controller']);
-    expect(env.ports).toHaveLength(1);
+    expect(env.starts).toEqual(['controller', 'controller']);
+    expect(env.ports).toHaveLength(2);
     expect(await runtime.revoke('controller')).toMatchObject({ ok: true });
-    expect(env.stops).toEqual(['controller']);
-    expect(env.closeCount).toBe(1);
+    expect(env.stops).toEqual(['controller', 'controller']);
+    expect(env.closeCount).toBe(2);
     expect(env.host).toBeNull();
   });
 
@@ -887,7 +900,7 @@ describe('production feature-lease runtime', () => {
     ]);
   });
 
-  test('lock retires one shared poisoned realm after every stop reply is lost', async () => {
+  test('lock retires one shared poisoned realm after every vault-revoked stop reply is lost', async () => {
     const env = makeEnvironment();
     const runtime = makeRuntime(env, makeStore(), 'kernel-epoch-a', {
       hostEffectTimeoutMs: 5,
@@ -898,7 +911,7 @@ describe('production feature-lease runtime', () => {
     });
     await runtime.ready;
     await runtime.acquire('controller');
-    await runtime.acquire('dweb');
+    await runtime.acquire('media-host');
     await runtime.lock();
     expect(env.closeCount).toBe(1);
     expect(env.host).toBeNull();
@@ -906,7 +919,7 @@ describe('production feature-lease runtime', () => {
       locked: true,
       leases: {
         controller: { status: 'idle', poisonedHostEpoch: null },
-        dweb: { status: 'idle', poisonedHostEpoch: null },
+        'media-host': { status: 'idle', poisonedHostEpoch: null },
       },
     });
   });
@@ -1141,7 +1154,7 @@ describe('production feature-lease runtime', () => {
     expect(env.ensureCount).toBe(2);
   });
 
-  test('vault lock cancels a queued durable renderer recovery before another retry', async () => {
+  test('disabling dweb cancels a queued durable renderer recovery before another retry while lock retains it', async () => {
     const env = makeEnvironment();
     const retryWait = deferred<void>();
     const runtime = makeRuntime(env, makeStore(), 'kernel-epoch-a', {
@@ -1155,14 +1168,14 @@ describe('production feature-lease runtime', () => {
     env.failNextStarts(4);
     const recovering = runtime.handleHostLoss(oldHostEpoch!);
     while (env.starts.filter((scope) => scope === 'dweb').length < 2) await Promise.resolve();
-    const locking = runtime.lock();
+    const disabling = runtime.disable('dweb');
     retryWait.resolve();
     const result = await recovering;
-    await locking;
+    await disabling;
     expect(result.results).toEqual([
       expect.objectContaining({ code: 'feature-lease-recovery-cancelled' }),
     ]);
-    expect(runtime.snapshot().locked).toBe(true);
+    expect(runtime.snapshot().disabled).toContain('dweb');
   });
 
   test('renderer recovery waits for stale context enumeration before creating its successor', async () => {
@@ -1212,12 +1225,13 @@ describe('production feature-lease runtime', () => {
       .not.toContainEqual(expect.objectContaining({ scope: 'dweb' }));
   });
 
-  test('settings hydration failure locks and stops a stale dweb orphan without adopting it', async () => {
+  test('settings hydration failure locks and stops a stale vault-gated orphan without adopting it, while bootLocked(false) stops dweb', async () => {
     const env = makeEnvironment();
     const store = makeStore();
     const first = makeRuntime(env, store, 'kernel-epoch-a');
     await first.ready;
     await first.acquire('dweb', { reason: 'vault-resume' });
+    await first.acquire('media-host', { reason: 'feature-demand' });
     env.ports[0].onDisconnect.fire();
 
     const successor = makeRuntime(env, store, 'kernel-epoch-b', { vaultUnlocked: false });
@@ -1227,31 +1241,32 @@ describe('production feature-lease runtime', () => {
       await successor.resume({ dwebEnabled: true });
     } catch {
       await successor.lock();
+      await successor.bootLocked({ dwebEnabled: false });
     }
-    expect(env.starts).toEqual(['dweb']);
+    expect(env.starts).toEqual(['dweb', 'media-host']);
     expect(env.adopts).toEqual([]);
-    expect(env.stops).toEqual(['dweb']);
+    expect(env.stops).toEqual(['media-host', 'dweb']);
     expect(env.host).toBeNull();
     expect(successor.snapshot().locked).toBe(true);
   });
 
-  test('successor lock removes an unadopted orphan and closes the offscreen document', async () => {
+  test('successor lock removes an unadopted vault-gated orphan and closes the offscreen document', async () => {
     const env = makeEnvironment();
     const store = makeStore();
     const first = makeRuntime(env, store, 'kernel-epoch-a');
     await first.ready;
-    await first.acquire('dweb', { reason: 'vault-resume' });
+    await first.acquire('media-host', { reason: 'feature-demand' });
     env.ports[0].onDisconnect.fire();
 
     const successor = makeRuntime(env, store, 'kernel-epoch-b');
     await successor.ready;
     await successor.lock();
-    expect(env.stops).toEqual(['dweb']);
+    expect(env.stops).toEqual(['media-host']);
     expect(env.closeCount).toBe(1);
     expect(env.host).toBeNull();
   });
 
-  test('lock invalidates a blocked host start synchronously and cleans its late activation', async () => {
+  test('lock invalidates a blocked vault-gated host start synchronously and cleans its late activation', async () => {
     const env = makeEnvironment();
     const startDispatched = deferred();
     const releaseStart = deferred();
@@ -1265,15 +1280,15 @@ describe('production feature-lease runtime', () => {
       },
     });
     await runtime.ready;
-    const starting = runtime.acquire('dweb', { reason: 'vault-resume' });
+    const starting = runtime.acquire('media-host', { reason: 'feature-demand' });
     await startDispatched.promise;
 
     const locking = runtime.lock();
     // lock() must dominate immediately; it cannot wait behind the host IO that
-    // may already hold identity material or may never return.
+    // may already hold vault-gated state or may never return.
     expect(runtime.snapshot()).toMatchObject({
       locked: true,
-      leases: { dweb: { status: 'revoked', durable: false } },
+      leases: { 'media-host': { status: 'revoked', durable: false } },
     });
 
     releaseStart.resolve();
@@ -1281,11 +1296,11 @@ describe('production feature-lease runtime', () => {
       ok: false,
       code: 'feature-lease-cancelled-after-dispatch',
       outcomeKnown: false,
-      scope: 'dweb',
+      scope: 'media-host',
     });
     await locking;
-    expect(env.starts).toEqual(['dweb']);
-    expect(env.stops).toEqual(['dweb']);
+    expect(env.starts).toEqual(['media-host']);
+    expect(env.stops).toEqual(['media-host']);
     expect(env.closeCount).toBe(1);
     expect(env.host).toBeNull();
   });
@@ -1793,4 +1808,212 @@ test('network disable propagates concurrent lost-host retirement failure', async
   const results = await settled;
   expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
   expect(runtime.snapshot().disabled).toContain('dweb');
+});
+
+test('a lock during feature-lease resume aborts stale unlock without unlocking coordinator', async () => {
+  const env = makeEnvironment();
+  let gate!: () => void;
+  const paused = new Promise<void>((resolve) => { gate = resolve; });
+  let armPause = false;
+  const runtime = makeRuntime(env, makeStore(), 'kernel-resume-lock-race', {
+    vaultUnlocked: false,
+    hasOffscreen: async () => {
+      if (armPause) {
+        armPause = false;
+        await paused;
+      }
+      return env.hasOffscreen();
+    },
+  });
+  await runtime.ready;
+  armPause = true;
+  let current = true;
+  const resuming = runtime.resume({ dwebEnabled: true, isCurrent: () => current });
+  await new Promise((r) => setTimeout(r, 15));
+  current = false;
+  const locking = runtime.lock();
+  gate();
+  const [res] = await Promise.all([resuming, locking]);
+  expect(res).toMatchObject({ stale: true });
+  expect(runtime.snapshot().locked).toBe(true);
+});
+
+test('retireActiveHost closes a live offscreen host even when no lease epoch or retirement record exists', async () => {
+  const env = makeEnvironment();
+  const runtime = makeRuntime(env, makeStore(), 'kernel-retire-untracked', { vaultUnlocked: false });
+  await runtime.ready;
+  // Simulate a live offscreen host present before this worker acquired any lease epoch.
+  await env.ensureOffscreen();
+  expect(env.host).not.toBeNull();
+  const receipt = await runtime.retireActiveHost('vault-locked-unconfirmed');
+  expect(receipt).toEqual({ hostEpoch: expect.any(String), affected: [], results: [], closed: true });
+  expect(env.closeCount).toBeGreaterThanOrEqual(1);
+  expect(env.host).toBeNull();
+});
+
+test('locked boot refuses bootLocked when onBootLocked fails to prove host stop/closure', async () => {
+  const { createKernelFeatureHost } = await import('../../extension/background/kernel-feature-host.js');
+  const { createKernelIdentity } = await import('../../extension/shared/kernel-identity.js');
+  const bootLockedCalls: any[] = [];
+  const lockCalls: number[] = [];
+  const host = createKernelFeatureHost({
+    browser: {
+      runtime: { getURL: () => 'chrome-extension://id/offscreen/offscreen.html', getContexts: async () => [], sendMessage: async () => ({ ok: true }) },
+      storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+      offscreen: { createDocument: async () => {}, closeDocument: async () => {} },
+    },
+    identity: createKernelIdentity({ buildId: 'test-build-1' }),
+    dwebEnabled: () => true,
+    createRuntime: (() => ({
+      ready: Promise.resolve(),
+      lock: async () => { lockCalls.push(1); return []; },
+      bootLocked: async (opts: any) => { bootLockedCalls.push(opts); return { ok: true }; },
+      resume: async () => ({ ok: true }),
+      acquire: async () => ({ ok: true }),
+      revoke: async () => ({ ok: true }),
+      disable: async () => ({ ok: true }),
+      handleHostLoss: async () => ({ ok: true }),
+      retireActiveHost: async () => ({ ok: true, closed: true }),
+      retireHostEpoch: async () => ({ ok: true, closed: true }),
+      snapshot: () => ({ leases: {}, locked: true, disabled: [] }),
+    })) as any,
+  });
+  const failedBoot = await host.settleVaultBoot({
+    resumed: false,
+    onBootLocked: async () => ({ ok: false, error: 'dweb-self-stop-unconfirmed' }),
+  });
+  expect(lockCalls).toEqual([1]);
+  expect(failedBoot).toEqual({ ok: false, error: 'dweb-self-stop-unconfirmed' });
+  expect(bootLockedCalls).toEqual([]);
+});
+
+test('saved dweb lease recovery in reconcile does not hold hostLane while controller acquires a lease', async () => {
+  const env = makeEnvironment();
+  const store = makeStore();
+  const first = makeRuntime(env, store, 'kernel-reconcile-a');
+  await first.ready;
+  await first.acquire('dweb', { reason: 'feature-demand', durable: true });
+  // Simulate host loss so successor must start (not merely adopt) the saved dweb lease.
+  await env.closeOffscreen();
+  env.ports[0]?.onDisconnect.fire();
+
+  let releaseDwebStart!: () => void;
+  env.stallStart('dweb', new Promise<void>((resolve) => { releaseDwebStart = resolve; }));
+
+  const successor = makeRuntime(env, store, 'kernel-reconcile-b', { vaultUnlocked: false });
+  await successor.ready;
+  successor.enable('dweb');
+
+  const reconcilePromise = successor.reconcile();
+  // Wait until dweb start has actually entered startScope.
+  const startDeadline = Date.now() + 500;
+  while (env.starts.filter((scope) => scope === 'dweb').length < 2 && Date.now() < startDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(env.starts.filter((scope) => scope === 'dweb').length).toBe(2);
+
+  // Controller lease must NOT deadlock on hostLane while reconcile is starting dweb.
+  const controllerResult = await Promise.race([
+    successor.runWithLease('controller', async (lease: any) => ({ ran: true, scope: lease.scope })),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('reconcile-held-host-lane')), 300)),
+  ]);
+  expect(controllerResult).toEqual({ ran: true, scope: 'controller' });
+
+  releaseDwebStart();
+  const reconciled = await reconcilePromise;
+  expect(reconciled).toEqual([expect.objectContaining({ ok: true, scope: 'dweb' })]);
+});
+
+test('lock orphan cleanup does not stop a live coordinator-active vault-authority lease started concurrently', async () => {
+  const env = makeEnvironment();
+  const store = makeStore();
+  let lockStarted = false;
+  const controllerStopEntered = deferred<void>();
+  const controllerStopGate = deferred<void>();
+  let holdControllerStop = false;
+  const statusLeasesDuringLock: string[][] = [];
+  const stoppedLeaseIdsDuringLock: string[] = [];
+  const runtime = makeRuntime(env, store, 'kernel-lock-orphan-race', {
+    vaultUnlocked: true,
+    sendHostMessage: async (message: any) => {
+      if (holdControllerStop && message?.type === 'feature-lease/host-stop' && message?.lease?.scope === 'controller') {
+        holdControllerStop = false;
+        controllerStopEntered.resolve();
+        await controllerStopGate.promise;
+      }
+      const reply = await env.sendHostMessage(message);
+      if (lockStarted && message?.type === 'feature-lease/host-status' && Array.isArray(reply?.leases)) {
+        statusLeasesDuringLock.push(reply.leases.map((l: any) => l.leaseId));
+      }
+      if (lockStarted && message?.type === 'feature-lease/host-stop' && message?.lease?.leaseId) {
+        stoppedLeaseIdsDuringLock.push(message.lease.leaseId);
+      }
+      return reply;
+    },
+  });
+  await runtime.ready;
+  await runtime.acquire('dweb', { reason: 'feature-demand', durable: true });
+  await runtime.acquire('controller', { reason: 'feature-demand', durable: true });
+
+  // Acquire lease 1 on vault-authority and hold it open.
+  let enteredOp!: () => void;
+  const opEntered = new Promise<void>((resolve) => { enteredOp = resolve; });
+  let releaseOp!: () => void;
+  const opGate = new Promise<void>((resolve) => { releaseOp = resolve; });
+  let acquiredLease: any = null;
+
+  const vaultCheck = runtime.runWithLease('vault-authority', async (lease: any) => {
+    acquiredLease = lease;
+    enteredOp();
+    await opGate;
+    return { ok: true, leaseId: lease.leaseId };
+  });
+  await opEntered;
+
+  // Hold hostLane busy with a clean controller revoke so we can queue secondCheck
+  // AHEAD of lock()'s finishLock on hostLane while coordinator.lock() still
+  // runs ahead of secondCheck's coordinator.acquire().
+  holdControllerStop = true;
+  const controllerRevoke = runtime.revoke('controller', 'feature-disabled');
+  await controllerStopEntered.promise;
+
+  // Queue secondCheck on hostLane behind controllerRevoke, then call lock()
+  // so coordinator.lock() queues ahead of secondCheck while finishLock queues
+  // BEHIND secondCheck on hostLane.
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  let secondLease: any = null;
+  let secondEntered!: () => void;
+  const secondEnteredP = new Promise<void>((resolve) => { secondEntered = resolve; });
+
+  const secondCheck = runtime.runWithLease('vault-authority', async (lease: any) => {
+    secondLease = lease;
+    secondEntered();
+    await secondGate;
+    return { ok: true, leaseId: lease.leaseId };
+  });
+
+  lockStarted = true;
+  const lockPromise = runtime.lock();
+
+  // Release controllerRevoke (freeing hostLane) and lease 1's operation.
+  // Order on hostLane: controllerRevoke -> secondCheck.acquire (activates secondLease) -> finishLock (runs stopOrphans!).
+  controllerStopGate.resolve();
+  releaseOp();
+  await Promise.all([controllerRevoke, vaultCheck, lockPromise, secondEnteredP]);
+
+  // Prove secondLease was actually active on the host during stopOrphans' sweep!
+  expect(secondLease).not.toBeNull();
+  expect(secondLease.leaseId).not.toBe(acquiredLease.leaseId);
+  expect(statusLeasesDuringLock.some((ids) => ids.includes(secondLease.leaseId))).toBe(true);
+  // stopOrphans MUST NOT have stopped secondLease behind the coordinator's back!
+  expect(stoppedLeaseIdsDuringLock).not.toContain(secondLease.leaseId);
+  expect(env.host?.snapshot().leases.some((l: any) => l.leaseId === secondLease.leaseId)).toBe(true);
+  expect(runtime.snapshot().leases['vault-authority'].status).toBe('active');
+  expect(runtime.snapshot().leases['vault-authority'].leaseId).toBe(secondLease.leaseId);
+  expect(env.stops.filter((scope) => scope === 'vault-authority').length).toBe(1);
+
+  releaseSecond();
+  expect(await secondCheck).toEqual({ ok: true, leaseId: secondLease.leaseId });
+  expect(runtime.snapshot().leases['vault-authority'].status).toBe('revoked');
 });

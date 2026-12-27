@@ -110,7 +110,7 @@ describe('checkStores', () => {
     expect(memory?.mode).toBe('read-only');
     expect(memory?.versionClass).toBe('newer');
     expect(memory?.diagnosticId).toBe(`store-memory-newer-v${supported + 4}`);
-    expect(memory?.reason).toContain('newer than this peerd supports');
+    expect(memory?.reason).toContain('newer than this Peerd supports');
     // Independent versions (§11.1): the skew is memory's alone.
     expect(result.stores.find((s) => s.store === 'sessions')?.mode).toBe('read-write');
   });
@@ -265,7 +265,9 @@ describe('transfer carries the §12 durability labels', () => {
     if (!res.ok || !res.summary) throw new Error('expected ok summary'); // narrow the union for TS
     expect(res.summary.omittedDeviceBound).toContain('dpop-keys');
     expect(res.summary.durabilityTiers.memory).toBe(DURABILITY_TIERS.PORTABLE);
-    expect(res.summary.notices.some((n: string) => n.includes('Device-bound state'))).toBe(true);
+    expect(res.summary.notices).toContain('Some data stays on the original device. This backup does not include it.');
+    expect(res.summary.notices.some((n: string) => n.includes('Device-bound state'))).toBe(false);
+    expect(res.summary.notices.some((n: string) => n.includes('recreates it'))).toBe(false);
   });
 
   test('a LEGACY payload without the block still imports cleanly', () => {

@@ -35,6 +35,54 @@ describe('createAppRegistry', () => {
       .not.toHaveProperty('syncContentHash');
   });
 
+  test('new records ignore starterKey and legacy stored starter records still load, update, and delete', async () => {
+    const storage = createStorageStub();
+    await storage.set('apps.v1', {
+      schemaVersion: 1,
+      apps: {
+        'app-legacy': {
+          id: 'app-legacy',
+          name: 'Legacy starter',
+          tags: [],
+          entryFile: 'index.html',
+          fileKinds: { 'index.html': 'text' },
+          ownerSessionId: null,
+          createdAt: 10,
+          updatedAt: 10,
+          favorite: false,
+          source: 'imported',
+          thumbnail: null,
+          starterKey: 'csv-lab',
+        },
+      },
+      sessionDefaults: {},
+    });
+    const reg = createAppRegistry({ storage });
+    expect(await reg.create({ name: 'plain', starterKey: 'csv-lab' } as any)).not.toHaveProperty('starterKey');
+    expect(await reg.get('app-legacy')).toMatchObject({ id: 'app-legacy', name: 'Legacy starter', source: 'imported' });
+    expect(await reg.update('app-legacy', { name: 'Renamed legacy', favorite: true })).toMatchObject({
+      id: 'app-legacy', name: 'Renamed legacy', favorite: true,
+    });
+    expect(await reg.delete('app-legacy')).toBe(true);
+    expect(await reg.get('app-legacy')).toBeNull();
+  });
+
+  test('lastOpenedAt takes a finite time and an open does not count as an edit', async () => {
+    const reg = createAppRegistry({ storage: createStorageStub() });
+    const rec = await reg.create({ name: 'opened' });
+    const { updatedAt } = rec;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const opened = await reg.update(rec.id, { lastOpenedAt: 1234 } as any);
+    expect(opened).toMatchObject({ lastOpenedAt: 1234, updatedAt });
+    for (const lastOpenedAt of [-1, Number.NaN, Number.POSITIVE_INFINITY, '5', null]) {
+      expect((await reg.update(rec.id, { lastOpenedAt } as any))?.lastOpenedAt).toBe(1234);
+    }
+    expect((await reg.list())[0]).toMatchObject({ lastOpenedAt: 1234 });
+    const renamed = await reg.update(rec.id, { lastOpenedAt: 5000, name: 'renamed' } as any);
+    expect(renamed?.lastOpenedAt).toBe(5000);
+    expect(renamed!.updatedAt).toBeGreaterThan(updatedAt);
+  });
+
   test('a trusted install can reserve its final App id without overwriting another record', async () => {
     const reg = createAppRegistry({ storage: createStorageStub() });
     const id = 'app-12345678-abcd';
