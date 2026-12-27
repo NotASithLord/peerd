@@ -82,19 +82,19 @@ let vmDevMode = false;
 const bootLogLines = [];
 
 // why: no header bar to update -- status now lives in the tab title
-// ("peerd · <name>" while booting; "peerd · <name>" steady once ready).
+// ("<name> - <status> · Peerd" while booting; "<name> · Peerd" steady once ready).
 // Failed VMs surface in the boot card's is-failed styling, which the
 // caller toggles via DOM.bootCard.classList.
 const setStatus = (/** @type {string} */ text, /** @type {string} */ kind = '') => {
   if (!vmName) return;
   if (kind === 'failed') {
-    document.title = `peerd · ${vmName} — ${text}`;
+    document.title = `${vmName} - ${text} · Peerd`;
     DOM.bootCard.classList.add('is-failed');
   } else if (kind === 'ready') {
-    document.title = `peerd · ${vmName}`;
+    document.title = `${vmName} · Peerd`;
     DOM.bootCard.classList.remove('is-failed');
   } else {
-    document.title = `peerd · ${vmName} — ${text}`;
+    document.title = `${vmName} - ${text} · Peerd`;
   }
 };
 
@@ -1159,7 +1159,7 @@ const boot = async () => {
   vmId = record.id;
   vmName = record.name;
   diskOverlayKey = record.diskOverlayKey;
-  document.title = `peerd · ${vmName}`;
+  document.title = `${vmName} · Peerd`;
   // Export needs a loaded record (the SW reads it by id); unhide only
   // once one exists so the button can never fire against nothing.
   DOM.exportBtn.hidden = false;
@@ -1443,14 +1443,13 @@ const mountTerminal = () => {
     return;
   }
   term = new TerminalCtor({
-    // why: mirrors the boot console's monochrome phosphor (styles.css
-    // :root) so boot→shell reads as one continuous surface — the rainbow
-    // orb is the only color in the vm-tab; amber stays favicon-only.
+    // why: the same surface and text values as the boot console (styles.css
+    // :root), so boot→shell reads as one continuous surface.
     theme: {
-      background: '#080909',
-      foreground: '#F3F3EF',
-      cursor: '#F3F3EF',
-      selectionBackground: '#F3F3EF40',
+      background: '#10111A',
+      foreground: '#F7F8FC',
+      cursor: '#F7F8FC',
+      selectionBackground: '#F7F8FC40',
     },
     fontSize: 13,
     fontFamily: 'JetBrains Mono, ui-monospace, "SF Mono", Menlo, monospace',
@@ -1474,17 +1473,9 @@ const mountTerminal = () => {
   syncConsoleSize();
 
   // Opening banner — the live shell continues the boot console's look:
-  // the wordmark letters in their module colors (24-bit ANSI; same five
-  // as styles.css :root) on an otherwise-dim line. why: the wordmark and
-  // the orb are peerd's only color carriers (brand rule, CLAUDE.md) —
-  // the orb leaves with the boot card, the wordmark takes over in here.
-  const BRAND = [
-    ['p', '0;183;235'],   // cyan
-    ['e', '239;68;68'],   // red
-    ['e', '245;158;11'],  // amber
-    ['r', '34;197;94'],   // green
-    ['d', '217;70;239'],  // magenta
-  ].map(([ch, rgb]) => `\x1b[1m\x1b[38;2;${rgb}m${ch}\x1b[0m`).join('');
+  // the name in bold, in the default terminal color, on an otherwise-dim
+  // line. why text: a terminal cannot draw the wordmark.
+  const BRAND = '\x1b[1mPeerd\x1b[0m';
   const DIM = (/** @type {any} */ s) => `\x1b[2m${s}\x1b[0m`;
   term.write(`${BRAND} ${DIM('· webvm — linux on webassembly · tty0')}\r\n\r\n`);
 

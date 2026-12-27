@@ -2083,7 +2083,7 @@ export const makeControllerTurnBridge = ({
             origins: [origin],
             summary: intent.op === 'push'
               ? `Allow this one Pod job to push code and commit history to ${target}?`
-              : `Allow this one Pod job to ${intent.op} ${target} through peerd's audited Git transport?`,
+              : `Allow this one Pod job to ${intent.op} ${target} through Peerd's audited Git transport?`,
             }, run.signal), HOST_EFFECT_OUTCOME.confirmation,
           ));
           if (result?.ok === true

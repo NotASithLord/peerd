@@ -102,7 +102,7 @@ test('Explore searches the saved contact name a tile shows, keyed by the full di
 });
 
 
-test('Surprise me rotates publishers and immutable versions without implying availability', () => {
+test('a suggestion rotates publishers and immutable versions without implying availability', () => {
   const a = {dwapp_id:'a',publisher:'one',version_id:'v1'};
   const b = {dwapp_id:'b',publisher:'one',version_id:'v1'};
   const c = {dwapp_id:'c',publisher:'two',version_id:'v1'};
@@ -122,7 +122,7 @@ test('Surprise me rotates publishers and immutable versions without implying ava
 });
 
 
-test('Surprise me skips only fresh retrieval misses and restores eligibility after expiry', () => {
+test('a suggestion skips only fresh retrieval misses and restores eligibility after expiry', () => {
   const a = {dwapp_id:'a', publisher:'one', retrieval:{outcome:'no-provider-found',observedAt:100,expiresAt:200}};
   const b = {dwapp_id:'b', publisher:'two'};
   expect(nextSuggestion([a,b],new Set(),null,150)).toEqual(b);

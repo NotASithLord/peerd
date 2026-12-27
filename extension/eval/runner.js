@@ -675,7 +675,7 @@ async function preflight() {
     const s = /** @type {any} */ (await browser.runtime.sendMessage({ type: 'provider/status' }));
     const hasKey = Array.isArray(s?.providers) ? s.providers.some((/** @type {any} */ p) => p.hasKey) : !!s?.providers?.hasKey;
     if (!s?.ok || !hasKey) {
-      $('warn').textContent = '⚠ No provider key detected (or vault locked). Open the peerd side panel, unlock, ensure a key is set, then reload this page.';
+      $('warn').textContent = '⚠ No provider key detected (or vault locked). Open the Peerd side panel, unlock, ensure a key is set, then reload this page.';
     }
   } catch (e) {
     $('warn').textContent = `Could not reach the service worker: ${/** @type {{ message?: string }} */ (e)?.message ?? e}`;

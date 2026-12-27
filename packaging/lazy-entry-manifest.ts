@@ -42,7 +42,8 @@ export const PACKAGED_MANDATORY_LAZY_MODULE_ENTRIES = Object.freeze([
   'peerd-egress/ui.js',
   'sidepanel/components/vault-gate.js',
   'home/discover-section.js',
-  'sidepanel/components/vault-code-stream.js',
+  'home/library-section.js',
+  'home/start-section.js',
   'offscreen/repository-host.js',
   'offscreen/repository-worker.js',
   'offscreen/repository-app-files.js',
@@ -58,12 +59,15 @@ export const PACKAGED_MANDATORY_LAZY_MODULE_ENTRIES = Object.freeze([
   'offscreen/doc-extract.js',
   'offscreen/document-conversion-worker.js',
   'offscreen/web-extract.js',
+  // The offscreen supervisor loads the art sanitizer on the first picture.
+  'offscreen/app-art-sanitize.js',
   // Firefox event pages load this directly on first repository use; Chrome
   // reaches the same graph through repository-host.js.
   'peerd-engine/repository.js',
   'peerd-engine/export.js',
 
   // Vendor module roots selected by authored runtime loaders.
+  'vendor/mithril/mithril.js',
   'vendor/unkernel/web.mjs',
   'vendor/isomorphic-git/index.js',
   'vendor/muse-glimmer/muse-glimmer.js',
@@ -89,6 +93,8 @@ export const PACKAGED_MANDATORY_LAZY_MODULE_ENTRIES = Object.freeze([
   'engine-tabs/pod-tab/pod-job-worker.js',
   'engine-tabs/pod-tab/wasmer-worker.js',
   'engine-tabs/pod-tab/wasmer-thread-worker.js',
+  // The keyless art sanitizer decodes one app icon or picture in this Worker.
+  'offscreen/app-art-worker.js',
   // worker-source.js emits these URLs into generated module Worker source.
   'engine-tabs/notebook-tab/realm-seal.js',
   'engine-tabs/notebook-tab/notebook-std.js',

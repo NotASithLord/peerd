@@ -59,6 +59,58 @@ describe('state/get + audit/list', () => {
     const res = await r['audit/list']({ limit: 2 });
     expect(res).toEqual({ ok: true, entries: [{ id: 3 }, { id: 2 }], total: 3 });
   });
+  test('audit/list refuses while vault is locked', async () => {
+    let readCount = 0;
+    const r = makeRoutes(baseDeps({
+      vault: { isLocked: () => true },
+      auditLog: { list: async () => { readCount += 1; return [{ id: 1 }]; } },
+    }));
+    expect(await r['audit/list']({})).toEqual({ ok: false, error: 'locked' });
+    expect(readCount).toBe(0);
+  });
+  test('buildVaultKernelState carries only browsing settings while locked', async () => {
+    const { buildVaultKernelState, LOCKED_PROVIDER_AUTHORITY_VIEW } = await import('../../extension/background/vault-kernel-core.js');
+    const state = buildVaultKernelState({
+      kernel: { kernelEpoch: 'epoch-test-1234', bootId: 'boot-1', buildId: 'build-1' },
+      status: { initialized: true, locked: true, prfEnrolled: false, hasRecovery: true, unlockedAt: 0 },
+      initialized: true, locked: true, prfEnrolled: false, hasRecovery: true, unlockedAt: 0,
+      autoLockMs: 2_700_000,
+      generation: 1,
+      actorHost: 'offscreen-document-worker',
+      runtimeCapabilities: {},
+      settings: {
+        dwebEnabled: true,
+        dwebDiscoveryEnabled: true,
+        dwebChoiceMade: true,
+        firstTabEnabled: false,
+        firstTabOffered: true,
+        providerName: 'anthropic',
+        providerModel: 'claude-sonnet-4-5',
+        confirmWebWrites: false,
+        dwebAgentEnabled: true,
+        ollamaHost: 'http://127.0.0.1:11434',
+        spendLimitUsd: 50,
+      },
+      session: {
+        sessionId: null, messages: [], cost: null,
+        permission: { mode: 'act', confirmActions: false },
+        provider: null, customSystemPrompt: null, toolManifest: null, goalStopNote: null,
+        title: null, todos: null,
+      },
+      ...LOCKED_PROVIDER_AUTHORITY_VIEW,
+      profile: null,
+      actorProjection: null,
+      actorIsolation: null,
+    });
+    expect(state.settings).toEqual({
+      dwebEnabled: true,
+      dwebDiscoveryEnabled: true,
+      dwebChoiceMade: true,
+      firstTabEnabled: false,
+      firstTabOffered: true,
+      vaultAutoLockMs: 2_700_000,
+    });
+  });
   test('audit/list surfaces an error as ok:false', async () => {
     const r = makeRoutes(baseDeps({ auditLog: { list: async () => { throw new Error('idb'); } } }));
     expect(await r['audit/list']({})).toEqual({ ok: false, error: 'idb' });
@@ -92,9 +144,34 @@ describe('surfaces + sidepanel', () => {
     const r = makeRoutes(baseDeps());
     expect(await r['surfaces/get']()).toEqual({ ok: true, sidePanelOpen: true });
   });
-  test('sidepanel/close delegates', async () => {
+  test('B22: surfaces/get checks the caller window and sidepanel/close scopes to the caller window', async () => {
+    const closedWindows: unknown[] = [];
+    const r = makeRoutes(baseDeps({
+      uiPorts: {
+        hasNamed: (n: string) => n === 'sidepanel',
+        hasSidePanelOpen: (windowId: number | null) => windowId === 1,
+      },
+      closeSidePanel: async (windowId?: number) => {
+        closedWindows.push(windowId ?? null);
+        return { ok: true };
+      },
+    }));
+    expect(await r['surfaces/get']({ type: 'surfaces/get' }, { tab: { id: 10, windowId: 1 } }))
+      .toEqual({ ok: true, sidePanelOpen: true });
+    expect(await r['surfaces/get']({ type: 'surfaces/get' }, { tab: { id: 20, windowId: 2 } }))
+      .toEqual({ ok: true, sidePanelOpen: false });
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close' }, { tab: { id: 20, windowId: 2 } }))
+      .toEqual({ ok: true });
+    expect(closedWindows).toEqual([2]);
+
+    // Unknown window must not trigger an unscoped native close.
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close' }, {})).toEqual({ ok: true, closed: false });
+    expect(closedWindows).toEqual([2]);
+  });
+  test('sidepanel/close delegates when windowId is known and no-ops when unknown', async () => {
     const r = makeRoutes(baseDeps());
-    expect(await r['sidepanel/close']()).toEqual({ ok: true });
+    expect(await r['sidepanel/close']({ type: 'sidepanel/close', windowId: 7 })).toEqual({ ok: true });
+    expect(await r['sidepanel/close']()).toEqual({ ok: true, closed: false });
   });
 });
 

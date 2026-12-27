@@ -16,17 +16,51 @@ export const makeContactsRoutes = (deps) => {
 
   return {
     // --- contacts (known peers) -------------------------------------------
-    // vault-gated like apps/* + memory/* (the overlay is plaintext-IDB user
-    // content). The LIVE layer (currently linked / last seen on the mesh) is
-    // added by the UI from dweb/distributed/info.
+    // While locked, return only the public fields Home needs (did, display
+    // name, and installed apps from this maker); personal notes, tags,
+    // favorites, timestamps, and audit history stay gated behind unlock.
     'contacts/list': async () => {
-      if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
+      const publicRows = (/** @type {any} */ saved, /** @type {any} */ installedApps) => {
+        const publicSaved = (Array.isArray(saved) ? saved : []).map((/** @type {any} */ c) => ({
+          did: c?.did,
+          name: c?.name ?? null,
+        }));
+        return mergeContacts({ saved: publicSaved, installedApps, auditEntries: [] }).map((/** @type {any} */ row) => ({
+          did: row.did,
+          name: row.name ?? null,
+          notes: '',
+          tags: [],
+          favorite: false,
+          saved: false,
+          createdAt: null,
+          updatedAt: null,
+          activity: {
+            appsInstalled: row.activity?.appsInstalled ?? [],
+            appCount: row.activity?.appCount ?? 0,
+            installCount: 0,
+            updateCount: 0,
+            eventCount: 0,
+            firstEventAt: null,
+            lastEventAt: null,
+          },
+        }));
+      };
       try {
+        if (vault.isLocked()) {
+          const [saved, installedApps] = await Promise.all([
+            contacts.list(),
+            appRegistry.list(),
+          ]);
+          return { ok: true, contacts: publicRows(saved, installedApps) };
+        }
         const [saved, installedApps, auditEntries] = await Promise.all([
           contacts.list(),
           appRegistry.list(),
           auditLog.list(),
         ]);
+        if (vault.isLocked()) {
+          return { ok: true, contacts: publicRows(saved, installedApps) };
+        }
         return { ok: true, contacts: mergeContacts({ saved, installedApps, auditEntries }) };
       } catch (e) {
         return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };

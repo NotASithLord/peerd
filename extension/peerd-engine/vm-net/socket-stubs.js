@@ -40,7 +40,7 @@ const SANDBOX_DOC = 'docs/engine/VM-NETWORKING.md';
 export const stubMessage = (entry) =>
   `peerd: '${entry.cmd}' is not available in this sandbox — ${entry.reason}. ` +
   `This WebVM is HTTP(S)-native: curl, wget, and git clone work (routed through ` +
-  `peerd's audited egress); raw TCP/UDP/ICMP do not. Try: ${entry.instead}. ` +
+  `Peerd's audited egress); raw TCP/UDP/ICMP do not. Try: ${entry.instead}. ` +
   `See ${SANDBOX_DOC}.`;
 
 /**

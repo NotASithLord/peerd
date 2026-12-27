@@ -8,6 +8,10 @@ import { packBundle, unpackTransportBundle } from '../../extension/peerd-distrib
 import { buildManifest } from '../../extension/peerd-distributed/content/manifest.js';
 import { installAppBundle } from '../../extension/peerd-distributed/apps/loader.js';
 import { BUNDLE_TRANSPORT_CODEC } from '../../extension/shared/bundle/transport.js';
+import { verifyMeta } from '../../extension/peerd-distributed/apps/meta.js';
+import { artDigest, cardArtForFiles } from '../../extension/shared/app-art.js';
+import { declaredArt } from '../../extension/shared/app-declaration.js';
+import { buildAppManifest } from '../../extension/peerd-engine/app-manifest.js';
 
 const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (predicate: () => boolean, timeoutMs = 1_000) => {
@@ -233,6 +237,39 @@ describe('the dweb app store (base-network content + discovery)', () => {
     a.close(); b.close();
   });
 
+  test('share with art: the signed card carries only hashes and a subscribed peer verifies it', async () => {
+    const { a, b, ia } = await linkedPair();
+    a.start(); b.start();
+    await waitFor(() => a.discovery.subscriberCount() === 1
+      && b.discovery.subscriberCount() === 1);
+    const icon = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+      0, 0, 0, 64, 0, 0, 0, 64, 8, 6, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    const files = {
+      'index.html': 'x',
+      'peerd.json': JSON.stringify({ ...buildAppManifest({ entry: 'index.html' }), icon: 'icon.png' }),
+      'icon.png': icon,
+    };
+    const art = await cardArtForFiles(files, declaredArt(files));
+    expect(art).toEqual({ icon: { sha256: await artDigest(icon), size: icon.length, type: 'image/png' } });
+    const { uri, hash } = await a.publishApp({ name: 'art', entry: 'index.html', files });
+    const { dwapp_id, card } = await a.publishMeta({
+      slug: 'art', name: 'art', head: { version_id: hash, content_addr: uri, size: 1 }, art,
+    });
+    expect(card.value.art).toEqual(art!);
+    expect(JSON.stringify(card)).not.toContain('data:');
+    await waitFor(() => b.heardDwapps().some((r: any) => r.dwapp_id === dwapp_id));
+    const heard = await b.findDwapp(dwapp_id, ia.did, 'art');
+    expect(heard?.value.art).toEqual(art!);
+    expect(await verifyMeta(heard)).toBe(true);
+    // The picture file rides the content-addressed bundle like every other file.
+    const fetched = await b.fetchApp(uri);
+    const installed = await installAppBundle({ uri, ...fetched, install: async (app: any) => app });
+    expect(installed.files['icon.png']).toEqual(icon);
+    a.close(); b.close();
+  });
+
   test('a late joiner resolves a card it never had streamed, via the DHT (by publisher+slug)', async () => {
     const { a, b, ia, ib } = await linkedPair();
     a.start(); b.start();
@@ -443,6 +480,7 @@ describe('the dweb app store (base-network content + discovery)', () => {
     });
     expect(captured.dweb).toMatchObject({
       uri, publisher: ia.did, hash, version_id: hash, dwapp_id: 'dwapp-abc', slug: 'tracked', seq: 7,
+      size: manifest.size,
     });
     a.close(); b.close();
   });

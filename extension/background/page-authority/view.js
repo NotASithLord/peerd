@@ -82,7 +82,7 @@ export const captureOwnedTabPixelsAuthority = async (args, ctx) => {
       const afterTab = await resolveTargetTab({ tabId: tab.id }, /** @type {any} */ (ctx));
       if (!sameDocument(afterTab, tab, expectedDocument)) {
         return browserTargetRefusalReceipt(unverifiedBrowserTargetVerdict({
-          message: 'The page changed while peerd captured it. The screenshot was discarded.',
+          message: 'The page changed while Peerd captured it. The screenshot was discarded.',
         }), { effectCompleted: false });
       }
       if (data.length > CONTROLLER_PAGE_IMAGE_MAX_BASE64_CHARS) {

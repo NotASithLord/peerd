@@ -30,7 +30,8 @@ import { isRawProtocolClose } from './channel.js';
 // the same links: requests hit the served store, responses route to the
 // per-peer fetch in flight.
 
-import { buildEnvelope, envelopeBytes, signEnvelope, verifyEnvelope } from './envelope.js';
+import { buildEnvelope, envelopeBytes, envelopeHash, signEnvelope, verifyEnvelope } from './envelope.js';
+import { MAX_DATA_CHANNEL_FRAME_BYTES } from './peer.js';
 import { establishedAdmission, TRANSFER_PROTECTION_MS, NEIGHBOR_GRACE_MS, RoutingAdmissionBusyError } from './neighbor-policy.js';
 import { createContentResponder, fetchBundle } from '../content/transfer.js';
 import { dlog } from '../log.js';
@@ -89,10 +90,202 @@ const MAX_COOLDOWNS = 1_024;
 // Queueing preserves reliable delivery; local overload is not a DID offense.
 const VERIFY_PER_PEER = 32;
 const VERIFY_PER_MESH = 128;
-// Waiting work is bounded independently of active crypto. Overflow closes the
-// transport so requesters see failure instead of losing reliable frames silently.
+// Waiting work is bounded independently of active crypto. When full, the new
+// frame is dropped so bursts keep working links open while callers time out.
 const QUEUED_PER_PEER = 32;
 const QUEUED_PER_MESH = 128;
+// why 128/512: covers the 64/256 active+queued signature slots plus concurrent
+// hashing, cache-hit, and gossip fan-out bursts (48 announcements peak at ~384
+// pending frames across 9 links; 64 seedApp notices up to ~512), while dropping
+// overload BEFORE cloning, JCS canonicalization, or SHA-256 hashing.
+export const PENDING_VERIFY_FRAMES_PER_PEER = 128;
+export const PENDING_VERIFY_FRAMES_PER_MESH = 512;
+// why 2 MiB / 8 MiB: aligns with OUTGOING_LIMITS.linkBytes (2 MB) and
+// OUTGOING_LIMITS.realmBytes (8 MB), and fits a full per-peer verification
+// capacity (64 active+queued frames) or a full gossip rateBurst (40) of
+// max-size 32 KiB gossip envelopes (64 * 32 KiB = 2 MiB; 256 * 32 KiB = 8 MiB)
+// so valid room bursts (such as 24 x 14 KB integer messages or 36 x ~30 KB
+// text messages) deliver completely while bounding pre-hash retained bytes to
+// at most 2 max-size (1 MB) wire frames per link and 8 per mesh.
+export const PENDING_VERIFY_BYTES_PER_PEER = 2 * 1024 * 1024;
+export const PENDING_VERIFY_BYTES_PER_MESH = 8 * 1024 * 1024;
+// why 16 / 64 / 384: 16 matches DEFAULT_BUDGET (every neighbor in a room can
+// join one in-flight gossip frame once), 64 matches per-peer verify+queue slots
+// for one link's concurrent gossip forwards, and 384 covers 48 concurrent gossip
+// announcements across 8 forwarding links (48 * 8) while bounding waiter retention.
+export const VERIFY_WAITERS_PER_CHECK = 16;
+export const VERIFY_WAITERS_PER_PEER = 64;
+export const VERIFY_WAITERS_PER_MESH = 384;
+// why 2048: covers concurrent gossip and DHT bursts across a full room
+// (for example 64 announcements plus fan-out across 10-16 peers) so forwarded
+// duplicates skip repeat Ed25519 checks while capping memory to 2048 64-char
+// SHA-256 hex digests (~256 KiB).
+export const VERIFIED_FRAME_CACHE_SIZE = 2048;
+// why 2048: matches VERIFIED_FRAME_CACHE_SIZE so a link cannot replay any frame
+// still in the verified cache to bypass crypto and re-trigger handler dispatch
+// (such as DHT replies), while bounding per-link dedup state to 2048 digests.
+export const RECENT_DELIVERED_PER_PEER = VERIFIED_FRAME_CACHE_SIZE;
+// why 5s: keeps drop logging bounded during a burst while still surfacing
+// back-pressure within one poll cycle.
+export const VERIFY_DROP_LOG_INTERVAL_MS = 5_000;
+// why 256 drops in 10s: matches the 10s control-rate window and leaves a wide
+// margin above normal single-peer bursts (96-130 DHT lookups drop at most ~66
+// frames; 60 simultaneous publishes drop at most ~116; 24 announcements and 64
+// simultaneous seedApp deduplicate gossip copies and stay well below 60 drops
+// per peer), while disconnecting a peer that sustains an unverified or duplicate
+// flood past 256 drops in 10 seconds.
+export const VERIFY_OVERFLOW_WINDOW_MS = 10_000;
+export const VERIFY_OVERFLOW_DROP_THRESHOLD = 256;
+
+// why: bound object walk depth and total visited nodes separately from byte
+// size before structuredClone or recursive JCS canonicalization. Every JSON
+// value takes at least 1 byte plus 1 separator byte in any container (2*N - 1
+// bytes for N values, e.g. `[0,0,...]`), so any JSON frame accepted within
+// MAX_DATA_CHANNEL_FRAME_BYTES has at most ceil(MAX_DATA_CHANNEL_FRAME_BYTES / 2)
+// nodes. Deriving MAX_FRAME_WALK_NODES from the wire byte limit ensures no
+// valid wire frame is ever rejected by the node limit, while keeping the limit
+// finite to guard non-wire (in-memory) channels.
+export const MAX_FRAME_WALK_DEPTH = 64;
+export const MAX_FRAME_WALK_NODES = Math.ceil(MAX_DATA_CHANNEL_FRAME_BYTES / 2);
+
+/**
+ * Exact UTF-8 byte length of `JSON.stringify(str)` (including surrounding
+ * quotes), returning `Infinity` as soon as the running count exceeds `limit`.
+ *
+ * @param {string} str
+ * @param {number} limit
+ * @returns {number}
+ */
+const jsonUtf8StringBytes = (str, limit) => {
+  if (str.length + 2 > limit) return Infinity;
+  let bytes = 2;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x20) {
+      bytes += (c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d) ? 2 : 6;
+    } else if (c === 0x22 || c === 0x5c) {
+      bytes += 2;
+    } else if (c < 0x80) {
+      bytes += 1;
+    } else if (c < 0x800) {
+      bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const c2 = str.charCodeAt(i + 1);
+        if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 6;
+        }
+      } else {
+        bytes += 6;
+      }
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > limit) return Infinity;
+  }
+  return bytes;
+};
+
+/**
+ * Iteratively walk an inbound frame to bound object complexity (depth and node
+ * count) separately from byte size, and measure its exact canonical UTF-8 byte
+ * length before cloning, JCS canonicalization, or SHA-256 hashing.
+ *
+ * @param {unknown} root
+ * @param {number} limit
+ * @returns {{ ok: true, canonicalBytes: number } | { ok: false, reason: 'frame-complexity' | 'pending-bytes' }}
+ */
+const measureFrame = (root, limit) => {
+  if (limit < 0) return { ok: false, reason: 'pending-bytes' };
+  let bytes = 0;
+  let nodes = 0;
+  /** @type {Array<{ value: unknown, depth: number }>} */
+  const stack = [{ value: root, depth: 0 }];
+  while (stack.length > 0) {
+    const item = /** @type {{ value: unknown, depth: number }} */ (stack.pop());
+    const { value, depth } = item;
+    if (++nodes > MAX_FRAME_WALK_NODES || depth > MAX_FRAME_WALK_DEPTH) {
+      return { ok: false, reason: 'frame-complexity' };
+    }
+    if (value === null) {
+      bytes += 4;
+    } else if (value === undefined) {
+      // canonicalize() throws on undefined; count a small fixed size so invalid
+      // envelopes still reach signature rejection rather than byte-limit drops.
+      bytes += 9;
+    } else {
+      const t = typeof value;
+      if (t === 'string') {
+        const strBytes = jsonUtf8StringBytes(/** @type {string} */ (value), limit - bytes);
+        if (strBytes === Infinity) return { ok: false, reason: 'pending-bytes' };
+        bytes += strBytes;
+      } else if (t === 'number') {
+        bytes += String(value).length;
+      } else if (t === 'boolean') {
+        bytes += value ? 4 : 5;
+      } else if (t === 'object') {
+        if (value instanceof ArrayBuffer) {
+          bytes += Math.max(2, value.byteLength);
+        } else if (Array.isArray(value)) {
+          bytes += 2 + (value.length > 1 ? value.length - 1 : 0);
+          if (bytes > limit) return { ok: false, reason: 'pending-bytes' };
+          if (nodes + stack.length + value.length > MAX_FRAME_WALK_NODES) {
+            return { ok: false, reason: 'frame-complexity' };
+          }
+          for (let i = 0; i < value.length; i++) stack.push({ value: value[i], depth: depth + 1 });
+        } else {
+          const obj = /** @type {Record<string, unknown>} */ (value);
+          const keys = Object.keys(obj);
+          bytes += 2 + (keys.length > 1 ? keys.length - 1 : 0);
+          if (bytes > limit) return { ok: false, reason: 'pending-bytes' };
+          if (nodes + stack.length + keys.length > MAX_FRAME_WALK_NODES) {
+            return { ok: false, reason: 'frame-complexity' };
+          }
+          for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const keyBytes = jsonUtf8StringBytes(key, limit - bytes - 1);
+            if (keyBytes === Infinity) return { ok: false, reason: 'pending-bytes' };
+            bytes += keyBytes + 1;
+            stack.push({ value: obj[key], depth: depth + 1 });
+          }
+        }
+      } else {
+        return { ok: false, reason: 'frame-complexity' };
+      }
+    }
+    if (bytes > limit) return { ok: false, reason: 'pending-bytes' };
+  }
+  return { ok: true, canonicalBytes: bytes };
+};
+
+/**
+ * Freeze a private cloned frame tree iteratively so hashing, verification,
+ * and every handler observe identical immutable data.
+ *
+ * @param {any} root
+ * @returns {any}
+ */
+const freezeFrame = (root) => {
+  const stack = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) continue;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) continue;
+    Object.freeze(value);
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) stack.push(value[i]);
+    } else {
+      const keys = Object.keys(value);
+      for (let i = 0; i < keys.length; i++) stack.push(value[keys[i]]);
+    }
+  }
+  return root;
+};
 
 /** @typedef {{ did: string, sign: (bytes: Uint8Array) => Promise<Uint8Array> }} Identity */
 /** @typedef {((type: string, detail?: any) => void) | null} AuditFn */
@@ -117,9 +310,14 @@ const QUEUED_PER_MESH = 128;
  *   serving: number,
  *   queued: number,
  *   verifying: number,
+ *   waiting: number,
+ *   pendingFrames: number,
+ *   pendingBytes: number,
+ *   recentDelivered: Set<string>,
  *   contentHandlers: Set<(msg: any) => boolean | void>,
  *   ctrl: { windowStart: number, count: number },
  *   abuse: { windowStart: number, count: number },
+ *   verifyDrops: { windowStart: number, count: number, lastLogAt: number, droppedSinceLog: number },
  *   info?: any,
  *   offClose?: () => void,
  * }} Link
@@ -172,6 +370,7 @@ export const createRoomMesh = ({
     'topicControl', 'contentRequest', 'contentResponse', 'other'].map(name =>
     [name, createLocalCounters(['attempted', 'completed', 'failed'])]));
   const broadcasts = createLocalCounters(['calls', 'destinations', 'maxDestinations']);
+  const verification = createLocalCounters(['verified', 'cacheHits', 'inFlightJoins', 'dropped', 'overflowCloses', 'pendingDrops', 'waiterDrops', 'duplicateDrops']);
   /** @param {any} frame */
   const trafficFor = (frame) => {
     if (CONTENT_REQ.has(frame?.t)) return traffic.contentRequest;
@@ -210,8 +409,64 @@ export const createRoomMesh = ({
   let pingTimer = null;
   let closed = false;
   let verifying = 0;
+  let waiting = 0;
+  let pendingFrames = 0;
+  let pendingBytes = 0;
   /** @type {{ link: Link, resolve: (accepted: boolean) => void }[]} */
   const verificationQueue = [];
+  /** @type {Set<string>} */
+  const verifiedFrames = new Set(); // bounded LRU of SHA-256 hex digests of verified canonical envelopes
+  /** @type {Map<string, { waiters: Set<(result: boolean | null) => void>, links: Set<Link> }>} */
+  const inFlightVerifications = new Map(); // digest -> in-flight verification record
+  /** @param {string} hash */
+  const touchVerified = (hash) => {
+    verifiedFrames.delete(hash);
+    verifiedFrames.add(hash);
+  };
+  /** @param {string} hash */
+  const rememberVerified = (hash) => {
+    verifiedFrames.delete(hash);
+    if (verifiedFrames.size >= VERIFIED_FRAME_CACHE_SIZE) {
+      const oldest = verifiedFrames.values().next().value;
+      if (oldest !== undefined) verifiedFrames.delete(oldest);
+    }
+    verifiedFrames.add(hash);
+  };
+  /** @param {Link} link @param {string} hash */
+  const touchRecentDelivered = (link, hash) => {
+    link.recentDelivered.delete(hash);
+    link.recentDelivered.add(hash);
+  };
+  /** @param {Link} link @param {string} hash */
+  const rememberDelivered = (link, hash) => {
+    link.recentDelivered.delete(hash);
+    if (link.recentDelivered.size >= RECENT_DELIVERED_PER_PEER) {
+      const oldest = link.recentDelivered.values().next().value;
+      if (oldest !== undefined) link.recentDelivered.delete(oldest);
+    }
+    link.recentDelivered.add(hash);
+  };
+  /**
+   * Wait on an in-flight verification while detaching immediately if this link retires.
+   * @param {Link} link
+   * @param {{ waiters: Set<(result: boolean | null) => void> }} entry
+   * @returns {Promise<boolean | null>}
+   */
+  const joinInFlight = (link, entry) => new Promise((resolve) => {
+    let done = false;
+    /** @param {boolean | null} value */
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      entry.waiters.delete(finish);
+      link.retired.signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => finish(null);
+    if (link.retired.signal.aborted) { finish(null); return; }
+    link.retired.signal.addEventListener('abort', onAbort, { once: true });
+    entry.waiters.add(finish);
+  });
   const drainVerification = () => {
     for (let i = 0; i < verificationQueue.length && verifying < VERIFY_PER_MESH;) {
       const entry = verificationQueue[i];
@@ -426,6 +681,7 @@ export const createRoomMesh = ({
     link.introductions?.close();
     link.controlPacer.close();
     link.contentHandlers.clear();
+    link.recentDelivered.clear();
     cancelVerification(link);
     link.offClose?.();
     try { link.channel.close(); } catch { /* already down */ }
@@ -477,7 +733,7 @@ export const createRoomMesh = ({
         return;
       }
       case CTRL.PING:
-        if (linkLocal) await sendOnLink(link, await sign(0, CTRL.PONG, { nonce: env.body?.nonce }), { priority: 'control' });
+        if (linkLocal) await sendOnLink(link, await sign(0, CTRL.PONG, { nonce: env.body?.nonce ?? null }), { priority: 'control' });
         return;
       case CTRL.PONG:
         return; // lastSeen already updated on receipt
@@ -492,7 +748,7 @@ export const createRoomMesh = ({
         const waiters = rosterWaiters.get(link.did);
         if (waiters) {
           rosterWaiters.delete(link.did);
-          for (const res of waiters) res(env.body.members ?? []);
+          for (const res of waiters) res([...(env.body.members ?? [])]);
         }
         return;
       }
@@ -520,8 +776,57 @@ export const createRoomMesh = ({
     }
   };
 
-  /** @param {Link} link @param {any} msg */
-  const handle = async (link, msg) => {
+  /** @param {Link} link @param {any} msg @param {'pending-frames' | 'pending-bytes' | 'frame-complexity' | 'waiter-limit' | 'duplicate' | 'queue-full'} reason */
+  const recordVerifyDrop = (link, msg, reason) => {
+    const t = now();
+    verification.add('dropped');
+    if (reason === 'pending-frames' || reason === 'pending-bytes' || reason === 'frame-complexity') verification.add('pendingDrops');
+    else if (reason === 'waiter-limit') verification.add('waiterDrops');
+    else if (reason === 'duplicate') verification.add('duplicateDrops');
+    if (t - link.verifyDrops.windowStart >= VERIFY_OVERFLOW_WINDOW_MS) {
+      link.verifyDrops.windowStart = t;
+      link.verifyDrops.count = 0;
+    }
+    link.verifyDrops.count++;
+    link.verifyDrops.droppedSinceLog++;
+    const channel = Number.isInteger(msg?.ch) && msg.ch >= 0 && msg.ch <= RETRIEVAL_CHANNEL ? msg.ch : -1;
+    const claimedForwarded = msg?.ch === 4 && msg?.from !== link.did;
+    if (t - link.verifyDrops.lastLogAt >= VERIFY_DROP_LOG_INTERVAL_MS) {
+      const dropped = link.verifyDrops.droppedSinceLog;
+      link.verifyDrops.lastLogAt = t;
+      link.verifyDrops.droppedSinceLog = 0;
+      dlog('mesh', `peer ${(link.did || '').slice(-8)} verification ${reason} - dropped ${dropped} frame(s) (pending ${link.pendingFrames}/${pendingFrames}, active ${link.verifying}/${verifying}, queued ${link.queued}/${verificationQueue.length}, waiting ${link.waiting}/${waiting})`);
+      // Unverified frame bytes never enter diagnostics. Fixed-size occupancy
+      // and channel classification distinguish local pressure from peer floods.
+      audit?.('peer_verification_drop', {
+        did: link.did,
+        reason,
+        channel,
+        claimedForwarded,
+        dropped,
+        activePeer: link.verifying, activeMesh: verifying,
+        queuedPeer: link.queued, queuedMesh: verificationQueue.length,
+        pendingPeer: link.pendingFrames, pendingMesh: pendingFrames,
+        waitingPeer: link.waiting, waitingMesh: waiting,
+      });
+    }
+    if (link.verifyDrops.count > VERIFY_OVERFLOW_DROP_THRESHOLD) {
+      verification.add('overflowCloses');
+      audit?.('peer_verification_overflow', {
+        did: link.did,
+        channel,
+        claimedForwarded,
+        dropped: link.verifyDrops.count,
+        windowMs: VERIFY_OVERFLOW_WINDOW_MS,
+        activePeer: link.verifying, activeMesh: verifying,
+        queuedPeer: link.queued, queuedMesh: verificationQueue.length,
+      });
+      removeLink(link.did, 'verification-overflow');
+    }
+  };
+
+  /** @param {Link} link @param {any} msg @param {number} [wireBytes] */
+  const handle = async (link, msg, wireBytes) => {
     if (closed || links.get(link.did) !== link) return;
     if (link.purpose === 'directory' && !directoryFrame(msg)) { penalize(link, 'directory-link-scope', true); return; }
     if (link.purpose === 'lookup' && !(msg?.ch === 1 && !msg.t && (msg.typ === 0 || msg.typ === 1))) { penalize(link, 'lookup-link-scope', true); return; }
@@ -554,80 +859,212 @@ export const createRoomMesh = ({
     if (link.purpose === 'content') { penalize(link, 'content-link-scope', true); return; }
     if (msg.__t === 'HELLO') return; // stale handshake frame
     if (msg.v !== 1 || !msg.sig) { penalize(link, 'malformed-frame'); return; }
-    const incomingRetrievalOwner=msg.ch===RETRIEVAL_CHANNEL?retrievalOwner:null;
-    if(msg.ch===RETRIEVAL_CHANNEL){
-      if(!isRetrieval(msg)||!retrievalCarrierFor(link)||envelopeBytes(msg)>retrievalFrameLimit(link))return;
-      try{msg=structuredClone(msg);}catch{return;}
-    }
-    const incomingRoutingOwner=isRoutingControl(msg)?routingControlOwner:null;
-    if(isRoutingControl(msg)){
-      if(link.purpose!=='routing'||!link.routingWitness||!routingControlHandler)return;
-      if(envelopeBytes(msg)>routingFrameLimit(link))return;
-      // In-memory channels may share object references. Own the exact frame
-      // before awaiting crypto so a caller cannot mutate an authenticated plan.
-      try{msg=structuredClone(msg);}catch{return;}
-    }
-    // Charge before crypto: an invalid signature must not bypass this budget.
-    // Only charge the authenticated immediate neighbor, never the claimed signer.
+    // Charge before cloning, serialization, or crypto: an invalid signature
+    // must not bypass this budget. Only charge the immediate neighbor.
     if (msg.ch === 0 && !ctrlAllowed(link)) {
       audit?.('peer_ctrl_rate_limited', { did: link.did });
       penalize(link, 'control-rate', true);
       return;
     }
-    if (verifying >= VERIFY_PER_MESH || link.verifying >= VERIFY_PER_PEER) {
-      if (link.queued >= QUEUED_PER_PEER || verificationQueue.length >= QUEUED_PER_MESH) {
-        // Unverified frame bytes never enter diagnostics. Fixed-size occupancy
-        // and channel classification distinguish local pressure from peer floods.
-        audit?.('peer_verification_overflow', {
-          did: link.did,
-          channel: Number.isInteger(msg.ch) && msg.ch >= 0 && msg.ch <= RETRIEVAL_CHANNEL ? msg.ch : -1,
-          claimedForwarded: msg.ch === 4 && msg.from !== link.did,
-          activePeer: link.verifying, activeMesh: verifying,
-          queuedPeer: link.queued, queuedMesh: verificationQueue.length,
-        });
-        removeLink(link.did, 'verification-overflow');
+    const incomingRetrievalOwner = msg.ch === RETRIEVAL_CHANNEL ? retrievalOwner : null;
+    if (msg.ch === RETRIEVAL_CHANNEL) {
+      if (!isRetrieval(msg) || !retrievalCarrierFor(link)) return;
+    }
+    const incomingRoutingOwner = isRoutingControl(msg) ? routingControlOwner : null;
+    if (isRoutingControl(msg)) {
+      if (link.purpose !== 'routing' || !link.routingWitness || !routingControlHandler) return;
+    }
+    // Bound pending frames and bytes per link and per mesh BEFORE cloning,
+    // serializing, or hashing so a peer cannot exhaust CPU or heap ahead of
+    // the signature verification queue.
+    if (link.pendingFrames >= PENDING_VERIFY_FRAMES_PER_PEER || pendingFrames >= PENDING_VERIFY_FRAMES_PER_MESH) {
+      recordVerifyDrop(link, msg, 'pending-frames');
+      return;
+    }
+    const maxAllowedBytes = Math.min(
+      PENDING_VERIFY_BYTES_PER_PEER - link.pendingBytes,
+      PENDING_VERIFY_BYTES_PER_MESH - pendingBytes,
+    );
+    const measuredWireBytes = typeof wireBytes === 'number' && Number.isFinite(wireBytes) && wireBytes >= 0
+      ? wireBytes
+      : null;
+    if (measuredWireBytes !== null && measuredWireBytes > maxAllowedBytes) {
+      recordVerifyDrop(link, msg, 'pending-bytes');
+      return;
+    }
+    const measured = measureFrame(msg, maxAllowedBytes);
+    if (!measured.ok) {
+      recordVerifyDrop(link, msg, measured.reason);
+      return;
+    }
+    // Charge the larger of the measured wire frame size (carried from peer.js)
+    // and the exact canonical UTF-8 byte length that SHA-256 will hash, so
+    // neither whitespace-padded wire JSON nor canonical expansion exceeds the
+    // pending byte limits.
+    const frameBytes = measuredWireBytes !== null
+      ? Math.max(measuredWireBytes, measured.canonicalBytes)
+      : measured.canonicalBytes;
+    if (frameBytes > maxAllowedBytes) {
+      recordVerifyDrop(link, msg, 'pending-bytes');
+      return;
+    }
+    link.pendingFrames++;
+    pendingFrames++;
+    link.pendingBytes += frameBytes;
+    pendingBytes += frameBytes;
+    let pendingReleased = false;
+    const releasePending = () => {
+      if (pendingReleased) return;
+      pendingReleased = true;
+      link.pendingFrames--;
+      pendingFrames--;
+      link.pendingBytes -= frameBytes;
+      pendingBytes -= frameBytes;
+    };
+    let frame;
+    try {
+      // In-memory channels may share object references. Copy and freeze once
+      // before hashing so hashing, verification, and handler delivery observe
+      // identical immutable frame data.
+      try { frame = freezeFrame(structuredClone(msg)); } catch { return; }
+      if (frame.ch === RETRIEVAL_CHANNEL && envelopeBytes(frame) > retrievalFrameLimit(link)) return;
+      if (isRoutingControl(frame) && envelopeBytes(frame) > routingFrameLimit(link)) return;
+      const frameHash = await envelopeHash(frame);
+      if (closed || links.get(link.did) !== link) return;
+      let valid = false;
+      let verified = false;
+      if (frameHash !== null) {
+        while (true) {
+          if (link.recentDelivered.has(frameHash)) {
+            touchRecentDelivered(link, frameHash);
+            recordVerifyDrop(link, frame, 'duplicate');
+            return;
+          }
+          if (verifiedFrames.has(frameHash)) {
+            touchVerified(frameHash);
+            verification.add('cacheHits');
+            valid = true;
+            verified = true;
+            break;
+          }
+          const pending = inFlightVerifications.get(frameHash);
+          if (!pending) break;
+          if (pending.links.has(link)) {
+            recordVerifyDrop(link, frame, 'duplicate');
+            return;
+          }
+          if (pending.waiters.size >= VERIFY_WAITERS_PER_CHECK
+            || link.waiting >= VERIFY_WAITERS_PER_PEER
+            || waiting >= VERIFY_WAITERS_PER_MESH) {
+            recordVerifyDrop(link, frame, 'waiter-limit');
+            return;
+          }
+          verification.add('inFlightJoins');
+          pending.links.add(link);
+          link.waiting++;
+          waiting++;
+          let joined;
+          try {
+            joined = await joinInFlight(link, pending);
+          } finally {
+            pending.links.delete(link);
+            link.waiting--;
+            waiting--;
+          }
+          if (closed || links.get(link.did) !== link) return;
+          if (joined !== null) {
+            valid = joined;
+            verified = true;
+            break;
+          }
+        }
+      }
+      if (!verified) {
+        const queueFull = (verifying >= VERIFY_PER_MESH || link.verifying >= VERIFY_PER_PEER)
+          && (link.queued >= QUEUED_PER_PEER || verificationQueue.length >= QUEUED_PER_MESH);
+        if (queueFull) {
+          recordVerifyDrop(link, frame, 'queue-full');
+          return;
+        }
+        /** @type {{ waiters: Set<(result: boolean | null) => void>, links: Set<Link> } | null} */
+        let inFlight = null;
+        if (frameHash !== null) {
+          inFlight = { waiters: new Set(), links: new Set([link]) };
+          inFlightVerifications.set(frameHash, inFlight);
+        }
+        let slotAcquired = false;
+        /** @type {boolean | null} */
+        let inFlightResult = null;
+        try {
+          if (verifying >= VERIFY_PER_MESH || link.verifying >= VERIFY_PER_PEER) {
+            link.queued++;
+            const accepted = await new Promise((resolve) => verificationQueue.push({ link, resolve }));
+            if (!accepted) return;
+            slotAcquired = true;
+          } else {
+            verifying++;
+            link.verifying++;
+            slotAcquired = true;
+          }
+          if (closed || links.get(link.did) !== link) return;
+          verification.add('verified');
+          valid = await verifyEnvelope(frame);
+          inFlightResult = valid;
+          if (valid && frameHash !== null && !closed) rememberVerified(frameHash);
+        } finally {
+          if (frameHash !== null && inFlight !== null) {
+            if (inFlightVerifications.get(frameHash) === inFlight) inFlightVerifications.delete(frameHash);
+            const callbacks = [...inFlight.waiters];
+            inFlight.waiters.clear();
+            for (const cb of callbacks) cb(inFlightResult);
+          }
+          if (slotAcquired) {
+            verifying--;
+            link.verifying--;
+            drainVerification();
+          }
+        }
+      }
+      if (!valid) {
+        audit?.('peer_envelope_invalid', { via: link.did });
+        penalize(link, 'invalid-envelope');
         return;
       }
-      link.queued++;
-      const accepted = await new Promise((resolve) => verificationQueue.push({ link, resolve }));
-      if (!accepted) return;
-    } else {
-      verifying++;
-      link.verifying++;
+      if (closed || links.get(link.did) !== link) return;
+      if (frameHash !== null && link.recentDelivered.has(frameHash)) {
+        touchRecentDelivered(link, frameHash);
+        recordVerifyDrop(link, frame, 'duplicate');
+        return;
+      }
+      if (isRoutingControl(frame) && (!incomingRoutingOwner || routingControlOwner !== incomingRoutingOwner)) return;
+      if (frame.ch === RETRIEVAL_CHANNEL) {
+        if (!incomingRetrievalOwner || retrievalOwner !== incomingRetrievalOwner) return;
+        const carrier = retrievalCarrierFor(link);
+        if (!carrier) return;
+        if (frameHash !== null) rememberDelivered(link, frameHash);
+        releasePending();
+        // why: only the dedicated owner may interpret origin-signed routed
+        // traffic. It must validate path custody, freshness and correlation.
+        retrievalHandler?.({ env: frame, carrier });
+        return;
+      }
+      // Retrieval was exclusively dispatched above. For remaining non-control,
+      // flooded frames (ch=4) carry their ORIGIN in `from` (≠ link did, by
+      // design); everything else is link-local and must be signed by the
+      // neighbor itself.
+      if (frame.ch !== 0 && frame.ch !== 4 && frame.from !== link.did) {
+        audit?.('peer_envelope_misattributed', { via: link.did, claimed: frame.from });
+        penalize(link, 'misattributed-envelope');
+        return;
+      }
+      if (frameHash !== null) rememberDelivered(link, frameHash);
+      link.lastSeen = now();
+      releasePending();
+      if (frame.ch === 0) return handleControl(link, frame);
+      emit(envelopeCbs, { env: frame, via: link.did, purpose: link.purpose });
+    } finally {
+      releasePending();
     }
-    if (closed || links.get(link.did) !== link) {
-      verifying--; link.verifying--; drainVerification(); return;
-    }
-    let valid = false;
-    try { valid = await verifyEnvelope(msg); }
-    finally { verifying--; link.verifying--; drainVerification(); }
-    if (!valid) {
-      audit?.('peer_envelope_invalid', { via: link.did });
-      penalize(link, 'invalid-envelope');
-      return;
-    }
-    if (closed || links.get(link.did) !== link) return;
-    if(isRoutingControl(msg)&&(!incomingRoutingOwner||routingControlOwner!==incomingRoutingOwner))return;
-    if(msg.ch===RETRIEVAL_CHANNEL){
-      if(!incomingRetrievalOwner||retrievalOwner!==incomingRetrievalOwner)return;
-      const carrier=retrievalCarrierFor(link);
-      // why: only the dedicated owner may interpret origin-signed routed
-      // traffic. It must validate path custody, freshness and correlation.
-      if(carrier)retrievalHandler?.({env:msg,carrier});
-      return;
-    }
-    link.lastSeen = now();
-    if (msg.ch === 0) return handleControl(link, msg);
-    // Retrieval was exclusively dispatched above. For remaining non-control,
-    // flooded frames (ch=4) carry
-    // their ORIGIN in `from` (≠ link did, by design); everything else is
-    // link-local and must be signed by the neighbor itself.
-    if (msg.ch !== 4 && msg.from !== link.did) {
-      audit?.('peer_envelope_misattributed', { via: link.did, claimed: msg.from });
-      penalize(link, 'misattributed-envelope');
-      return;
-    }
-    emit(envelopeCbs, { env: msg, via: link.did, purpose: link.purpose });
   };
 
   const sweep = () => {
@@ -845,7 +1282,7 @@ export const createRoomMesh = ({
       if (links.has(did)) removeLink(did, 'replaced');
       /** @type {Link} */
       const link = { did, channel, purpose, routedRetrieval:purpose==='routing'&&info?.caps?.includes(ROUTED_RETRIEVAL)===true, routingWitness:purpose==='routing'&&info?.caps?.includes(ROUTING_WITNESS)===true, leases: 0, controlPacer:createControlPacer({now,timers}), introductions: purpose === 'directory' ? createDirectoryIntroductions({now}) : undefined, locallySelected: locallySelected || previous?.locallySelected || false,
-        admittedAt: timing?.admittedAt ?? now(), protectedUntil: timing?.protectedUntil ?? 0, serving: 0, retired: new AbortController(), contentHandlers: new Set(), verifying: 0, queued: 0, lastSeen: now(), ctrl: { windowStart: now(), count: 0 }, abuse: { windowStart: now(), count: 0 }, info };
+        admittedAt: timing?.admittedAt ?? now(), protectedUntil: timing?.protectedUntil ?? 0, serving: 0, retired: new AbortController(), contentHandlers: new Set(), verifying: 0, queued: 0, waiting: 0, pendingFrames: 0, pendingBytes: 0, recentDelivered: new Set(), lastSeen: now(), ctrl: { windowStart: now(), count: 0 }, abuse: { windowStart: now(), count: 0 }, verifyDrops: { windowStart: now(), count: 0, lastLogAt: -Infinity, droppedSinceLog: 0 }, info };
       // Own this exact generation before an already-closed channel can invoke
       // its immediate observer. A close during handoff must not become connected.
       recentNeighbors.delete(did);
@@ -860,14 +1297,15 @@ export const createRoomMesh = ({
     link.introductions?.close();
     link.controlPacer.close();
           link.contentHandlers.clear();
+          link.recentDelivered.clear();
           cancelVerification(link);
           try { audit?.('peer_link_closed', { did, why: 'channel-closed' }); }
           finally { if (link.purpose === 'routing') emit(goneCbs, { did, why: 'channel-closed' }); }
         }
       });
       if (links.get(did) !== link) { link.offClose(); return false; }
-      channel.setHandler((/** @type {any} */ msg) => {
-        handle(link, msg).catch(error => { if (!(error instanceof ControlPacingCapacityError) && links.get(did) === link) removeLink(did, 'service-or-send-failed'); });
+      channel.setHandler((/** @type {any} */ msg, /** @type {number | undefined} */ wireBytes) => {
+        handle(link, msg, wireBytes).catch(error => { if (!(error instanceof ControlPacingCapacityError) && links.get(did) === link) removeLink(did, 'service-or-send-failed'); });
       });
       if (links.get(did) !== link) return false;
       // why: continuous traffic cannot pin scarce temporary capacity forever.
@@ -949,6 +1387,7 @@ export const createRoomMesh = ({
     // signing stay in one place.
     sign,
     stats: () => ({ peerDegree: routingLinks().length, transferDegree: links.size - routingLinks().length, totalDegree: links.size, broadcasts: broadcasts.snapshot(),
+      verification: verification.snapshot(),
       sends: Object.fromEntries(Object.entries(traffic).map(([name, counts]) => [name, counts.snapshot()])) }),
     send: sendTo,
     /** @param {any} env @param {string | null} [exceptDid] */
@@ -1043,6 +1482,7 @@ export const createRoomMesh = ({
       routingControlHandler=null;routingControlOwner?.abort();routingControlOwner=null;
       cooldowns.clear();
       recentNeighbors.clear();
+      verifiedFrames.clear();
     },
   });
 };

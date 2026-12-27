@@ -20,7 +20,7 @@ const Fixture = {
     ? m(NoticeBar, {
         notices: [{
           id: 1,
-          text: 'peerd v0.7.0 is available (you have v0.6.0). Firefox installs preview updates on its own daily check, or install it now.',
+          text: 'Peerd v0.7.0 is available (you have v0.6.0). Firefox installs preview updates on its own daily check, or install it now.',
           action: {
             kind: 'open-url',
             label: 'Install update',

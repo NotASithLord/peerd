@@ -129,6 +129,10 @@ const extractionLoaders = Object.freeze({
     .then((module) => /** @type {ExtractionHandler} */ (module.handleDocExtract))),
   'web/extract': makeBoundedModuleLoader(() => import('./web-extract.js')
     .then((module) => /** @type {ExtractionHandler} */ (module.handleWebExtract))),
+  // why here: this document holds no vault key, and the decode itself runs in
+  // a Worker that the sanitizer starts for one picture.
+  'app-art/sanitize': makeBoundedModuleLoader(() => import('./app-art-sanitize.js')
+    .then((module) => /** @type {ExtractionHandler} */ (module.handleAppArtSanitize))),
 });
 /** @type {Map<string, {controller:AbortController,lease:unknown}>} */
 const documentExtractions = new Map();

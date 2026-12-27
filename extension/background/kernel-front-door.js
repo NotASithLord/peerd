@@ -26,6 +26,9 @@ export const decidePullIn = ({
   return 'home';
 };
 
+/** @param {unknown} value @returns {value is number} */
+const isValidWindowId = (value) => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
 /** @param {unknown} value @param {(cause:unknown)=>void} onError */
 const observe = (value, onError) => {
   if (value && typeof /** @type {any} */ (value).catch === 'function') {
@@ -38,9 +41,9 @@ const observe = (value, onError) => {
  * @param {any} deps.browser
  * @param {(key:string,event:any)=>any} deps.coldEvent
  * @param {()=>boolean} deps.isHomeOpen
- * @param {()=>boolean} deps.isPanelOpen
+ * @param {(windowId?:number|null)=>boolean} deps.isPanelOpen
  * @param {()=>('panel'|'home')} deps.getFrontDoorView
- * @param {()=>unknown} deps.closePanel
+ * @param {(windowId?:number|null)=>unknown} deps.closePanel
  * @param {()=>unknown} deps.openHome
  * @param {(cause:unknown)=>void} [deps.onError]
  */
@@ -66,7 +69,7 @@ export const createKernelFrontDoor = ({
 
   const refreshFocus = async () => {
     const window = await browser.windows?.getLastFocused?.();
-    if (typeof window?.id === 'number') lastFocusedWindowId = window.id;
+    if (isValidWindowId(window?.id)) lastFocusedWindowId = window.id;
     browserFocused = window?.focused === true;
     return Object.freeze({ lastFocusedWindowId, browserFocused });
   };
@@ -77,7 +80,7 @@ export const createKernelFrontDoor = ({
 
   coldEvent('windows.onFocusChanged', browser.windows?.onFocusChanged)
     ?.addListener((/** @type {number} */ windowId) => {
-      const none = windowId == null || windowId === browser.windows?.WINDOW_ID_NONE;
+      const none = !isValidWindowId(windowId) || windowId === browser.windows?.WINDOW_ID_NONE;
       browserFocused = !none;
       if (!none) lastFocusedWindowId = windowId;
     });
@@ -85,9 +88,10 @@ export const createKernelFrontDoor = ({
   const fallbackHome = () => observe(openHome(), onError);
   const pullIn = (/** @type {number|null|undefined} */ windowId,
     /** @type {boolean} */ fromShortcut) => {
+    const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
     const target = decidePullIn({
       homeOpen: isHomeOpen(),
-      panelOpen: isPanelOpen(),
+      panelOpen: scopedWindowId !== null && isPanelOpen(scopedWindowId),
       hasSidePanel: typeof browser.sidePanel?.open === 'function',
       hasSidebar: typeof browser.sidebarAction?.open === 'function',
       fromShortcut,
@@ -95,12 +99,12 @@ export const createKernelFrontDoor = ({
       nativePanelMirror: typeof browser.sidePanel?.setPanelBehavior === 'function',
     });
     if (target === 'close') {
-      observe(closePanel(), onError);
+      if (scopedWindowId !== null) observe(closePanel(scopedWindowId), onError);
       return 'close';
     }
     try {
-      if (target === 'panel' && typeof windowId === 'number') {
-        observe(browser.sidePanel.open({ windowId }), () => fallbackHome());
+      if (target === 'panel' && scopedWindowId !== null) {
+        observe(browser.sidePanel.open({ windowId: scopedWindowId }), () => fallbackHome());
         return 'panel';
       }
       if (target === 'sidebar') {
@@ -142,30 +146,24 @@ export const createKernelFrontDoor = ({
 
 /** @param {Record<string,any>} deps */
 export const attachKernelFrontDoor = (deps) => {
-  const closePanel = async () => {
+  const closePanel = async (/** @type {number | null | undefined} */ windowId = null) => {
     try {
+      const scopedWindowId = isValidWindowId(windowId) ? windowId : null;
+      if (scopedWindowId === null) return { ok: true, closed: false };
       if (deps.browser.sidebarAction?.close) {
         await deps.browser.sidebarAction.close();
         return { ok: true };
       }
       const sidePanel = deps.browser.sidePanel;
-      // why every window: the open flag is global (any side panel port), and
-      // Chrome 141+ closes a panel per window. A window with no panel resolves.
       if (typeof sidePanel?.close === 'function') {
-        const windows = await deps.browser.windows.getAll({ windowTypes: ['normal'] });
-        const closed = await Promise.allSettled(windows.map((/** @type {{id:number}} */ window) =>
-          sidePanel.close({ windowId: window.id })));
-        if (closed.length === 0 || closed.some(({ status }) => status === 'fulfilled')) {
-          return { ok: true };
+        try {
+          await sidePanel.close({ windowId: scopedWindowId });
+        } catch {
+          // No active panel in the caller's window; leave other windows untouched.
         }
+        return { ok: true };
       }
-      // Older Chrome has no close: disable the panel, then turn it back on.
-      if (!sidePanel?.setOptions) return { ok: false, error: 'no-sidepanel' };
-      await sidePanel.setOptions({ enabled: false });
-      setTimeout(() => {
-        sidePanel.setOptions({ enabled: true, path: 'sidepanel/sidepanel.html' }).catch(() => {});
-      }, 250);
-      return { ok: true };
+      return { ok: false, error: 'no-window-scoped-close' };
     } catch (error) {
       return {
         ok: false,
@@ -177,7 +175,9 @@ export const attachKernelFrontDoor = (deps) => {
     browser: deps.browser,
     coldEvent: (key, event) => deps.events.event(key, event, 'kernel-front-door'),
     isHomeOpen: () => deps.uiPorts.hasNamed('home'),
-    isPanelOpen: () => deps.uiPorts.hasNamed('sidepanel'),
+    isPanelOpen: (windowId) => typeof deps.uiPorts.hasSidePanelOpen === 'function'
+      ? deps.uiPorts.hasSidePanelOpen(windowId ?? null)
+      : (isValidWindowId(windowId) ? deps.uiPorts.hasNamed('sidepanel') : false),
     getFrontDoorView: () => deps.settingsStore.get().frontDoorView === 'home' ? 'home' : 'panel',
     closePanel,
     openHome: deps.openHome,

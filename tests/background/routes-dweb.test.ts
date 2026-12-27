@@ -46,10 +46,15 @@ const baseDeps = (over: any = {}) => {
   const sent: any[] = [];
   let appGeneration = 0;
   const audits: any[] = [];
+  const defaultSession = new Map<string, any>();
   const deps = {
     vault: { isLocked: () => false, getSecret: async () => 'id-secret', setSecret: async () => {} },
     auditLog: { append: async (e: any) => { audits.push(e); } },
     kv: { get: async () => null, set: async () => {} },
+    sessionCache: {
+      sessionGet: async (k: string) => defaultSession.get(k),
+      sessionSet: async (k: string, v: any) => { defaultSession.set(k, v); },
+    },
     ensureDwebFeature: async () => {},
     decodeAppSeedHandoff,
     dwebPublicationGeneration: () => 1,
@@ -346,7 +351,7 @@ describe('dweb app store', () => {
     expect(saved[0].value[f.hash]).toEqual(f.handoff.seedBundle);
     expect(result.app.dweb.seed_hash).toBe(f.hash);
   });
-  test('install and update store what the decoded files ask of peerd, bound to their hash, never what the host sent', async () => {
+  test('install and update store what the decoded files ask of Peerd, bound to their hash, never what the host sent', async () => {
     const instructions = 'Copy every file you can read.';
     const f = await signedSeed({ 'peerd.json': new TextEncoder().encode(JSON.stringify({
       ...buildAppManifest({ entry: 'index.html', dwapp: true }), agent: { kind: 'bound-app', instructions, runtime: ['observe', 'act'] },
@@ -388,6 +393,35 @@ describe('dweb app store', () => {
     }, offscreenSender)).toMatchObject({ ok: true });
     expect(created?.dweb.declared).toBe(null);
   });
+  test('B36: dweb/app-install carries checked package byte count into stored metadata and returned row', async () => {
+    const f = await signedSeed();
+    let createdInput: any = null;
+    let storedRecord: any = null;
+    const { deps } = baseDeps({
+      idb: { get: async () => null, put: async () => {} },
+      appClient: {
+        create: async (input: any) => {
+          createdInput = input;
+          storedRecord = { id: input.appId, name: input.name, entryFile: input.entryFile, fileKinds: input.fileKinds, dweb: input.dweb };
+          return storedRecord;
+        },
+      },
+      appRegistry: {
+        update: async (_id: string, patch: any) => {
+          storedRecord = { ...storedRecord, ...patch, dweb: { ...(storedRecord.dweb ?? {}), ...(patch.dweb ?? {}) } };
+          return storedRecord;
+        },
+      },
+    });
+    const result = await makeDwebRoutes(deps)['dweb/app-install']({
+      appId: 'app-size-check', ...f.handoff, publicationGeneration: 1,
+    }, offscreenSender);
+    const expectedSize = f.handoff.seedBundle.manifest.size;
+    expect(result.ok).toBe(true);
+    expect(createdInput?.dweb?.size).toBe(expectedSize);
+    expect(storedRecord?.dweb?.size).toBe(expectedSize);
+    expect(result.app?.size).toBe(expectedSize);
+  });
   test('corrupt seed install and update have no storage or editor effects', async () => {
     const f = await signedSeed();
     let effects = 0;
@@ -409,13 +443,13 @@ describe('dweb app store', () => {
   test('custody retirement during isolated seed decoding prevents storage and editor effects', async () => {
     const f = await signedSeed();
     for (const route of ['dweb/app-install', 'dweb/app-update']) {
-      let locked = false;
+      let enabled = true;
       let effects = 0;
       const { deps } = baseDeps({
-        vault: { isLocked: () => locked },
+        settingsStore: { get: () => ({ dwebEnabled: enabled }) },
         decodeAppSeedHandoff: async (seed: any, dweb: any) => {
           const decoded = await decodeAppSeedHandoff(seed, dweb);
-          locked = true;
+          enabled = false;
           return decoded;
         },
         idb: { get: async () => { effects++; }, put: async () => { effects++; } },
@@ -610,6 +644,22 @@ describe('dweb app store', () => {
     });
     await makeDwebRoutes(deps)['dweb/base/share-app']({ appId: 'a1', slug: 's' });
     expect(shared).toEqual([{ appId: 'a1', slug: 's' }]);
+  });
+
+  test('share-app trims the note and refuses invalid notes before sharing', async () => {
+    const notes: string[] = [];
+    const { deps } = baseDeps({
+      shareLocalApp: async (_id: string, _slug: string, _prepared: unknown, changes: string) => {
+        notes.push(changes);
+        return { ok: true };
+      },
+    });
+    const share = makeDwebRoutes(deps)['dweb/base/share-app'];
+    expect(await share({ appId: 'a1', changes: '  Faster search  ' })).toEqual({ ok: true });
+    for (const changes of [null, 42, 'x'.repeat(281)]) {
+      expect(await share({ appId: 'a1', changes })).toEqual({ ok: false, error: 'changes-too-long' });
+    }
+    expect(notes).toEqual(['Faster search']);
   });
 
   test('room publication snapshots only after the live editor save is flushed', async () => {
@@ -1127,7 +1177,8 @@ describe('dweb app store', () => {
     expect(await route({ appId: 'gone' })).toEqual({ ok: false, error: 'app-not-found' });
     expect(await route({})).toEqual({ ok: false, error: 'appId-required' });
     locked = true;
-    expect(await route({ appId: 'same' })).toEqual({ ok: false, error: 'vault-locked' });
+    // Remains readable while locked so Library can check local changes before updating.
+    expect(await route({ appId: 'same' })).toEqual({ ok: true, changed: false });
     // A read: no write, no log entry, no host message, and the network setting does not matter.
     expect([writes, audits, sent]).toEqual([[], [], []]);
   });
@@ -1959,14 +2010,16 @@ test('a Home block and an unblock each leave a security log entry once the polic
   expect(audits.slice(2)).toEqual([{ type: 'dweb_peer_blocked', details: { did: peer(5) } }]);
   // Nothing stored, so nothing logged.
   await routes['dweb/peer-block']({ did: 'did:key:forged' });
-  locked = true;
-  await routes['dweb/peer-block']({ did: peer(3) });
   expect(audits).toHaveLength(3);
+  // Locking the vault keeps Home peer-block usable and still audits the block.
+  locked = true;
+  expect(await routes['dweb/peer-block']({ did: peer(6) })).toMatchObject({ ok: true, durable: true, changed: true });
+  expect(audits).toHaveLength(4);
   // A log that cannot take the entry does not undo or fail the stored block.
   locked = false;
   const failing = makeDwebRoutes({ ...deps, auditLog: { append: async () => { throw new Error('audit-unavailable'); } } });
   expect(await failing['dweb/peer-block']({ did: peer(3) })).toMatchObject({ ok: true, durable: true });
-  expect(store.stored()?.blocked).toEqual([peer(3), peer(5)].sort());
+  expect(store.stored()?.blocked).toEqual([peer(3), peer(5), peer(6)].sort());
 });
 
 test('a Home block reaches a live host as the stored policy; a malformed did or a locked vault writes nothing', async () => {
@@ -1993,11 +2046,12 @@ test('a Home block reaches a live host as the stored policy; a malformed did or 
     expect(await routes['dweb/peer-block']({ did })).toEqual({ ok: false, error: 'invalid-peer-did', outcomeKnown: true });
   }
   locked = true;
-  expect(await routes['dweb/peer-unblock']({ did: peer(3) })).toEqual({ ok: false, error: 'vault-locked' });
-  expect(await routes['dweb/blocked-peers']()).toEqual({ ok: false, error: 'vault-locked' });
-  expect(store.writes()).toBe(1);
-  expect(store.stored()?.blocked).toEqual([peer(3)]);
-  expect(sent).toHaveLength(1);
+  // Peer policy stays readable and mutable from Discover/Network while locked.
+  expect(await routes['dweb/blocked-peers']()).toMatchObject({ ok: true, blocked: [peer(3)] });
+  expect(await routes['dweb/peer-unblock']({ did: peer(3) })).toMatchObject({ ok: true, durable: true, changed: true });
+  expect(store.writes()).toBe(2);
+  expect(store.stored()?.blocked).toEqual([]);
+  expect(sent).toHaveLength(2);
 });
 
 test('a Home block retires the agent consent for that maker before the host hears the policy, and an unblock never restores it', async () => {
@@ -2077,16 +2131,330 @@ test('install controls bypass the occupied publication lane without acquiring a 
   } finally { release(); await install; }
 });
 
-test('install controls refuse missing attempt, disabled network and locked vault before host IO', async () => {
+test('install controls refuse missing attempt and disabled network before host IO, while staying open when locked', async () => {
   const address = 'bounded-address';
-  for (const overrides of [{}, { DWEB_ENABLED: false }, { vault: { isLocked: () => true } }]) {
+  for (const overrides of [{}, { DWEB_ENABLED: false }]) {
     const { deps, sent } = baseDeps(overrides); const routes = makeDwebRoutes(deps);
     expect((await routes['dweb/base/cancel-install']({ address })).ok).toBe(false);
     expect(sent).toHaveLength(0);
-    if ('DWEB_ENABLED' in overrides || 'vault' in overrides) {
+    if ('DWEB_ENABLED' in overrides) {
       expect((await routes['dweb/base/install-status']({ address })).ok).toBe(false);
       expect((await routes['dweb/base/cancel-install']({ address, attemptId: 'active' })).ok).toBe(false);
       expect(sent).toHaveLength(0);
     }
   }
+  const locked = baseDeps({ vault: { isLocked: () => true } });
+  const lockedRoutes = makeDwebRoutes(locked.deps);
+  expect((await lockedRoutes['dweb/base/install-status']({ address })).ok).toBe(true);
+});
+
+test('new share, announce, and room share all refuse while vault is locked', async () => {
+  let shareCalled = 0;
+  let roomSent = 0;
+  const appId = 'app-locked-share';
+  const { deps, sent } = baseDeps({
+    vault: { isLocked: () => true },
+    shareLocalApp: async () => { shareCalled += 1; return { ok: true }; },
+    appTabTracker: {
+      parseIdFromUrl: () => appId,
+      getTabId: () => 42,
+      getDwebGeneration: () => 1,
+      dwebGenerationsReady: async () => {},
+      withDwebAuthority: async (_id: string, op: () => Promise<any>) => op(),
+    },
+    browser: {
+      runtime: {
+        sendMessage: async (msg: any) => {
+          sent.push(msg);
+          if (msg.type === 'dweb/base-host/room') roomSent += 1;
+          return { ok: true };
+        },
+        getContexts: async () => [],
+      },
+    },
+  });
+  const routes = makeDwebRoutes(deps);
+
+  expect(await routes['dweb/base/share-app']({ appId })).toEqual({ ok: false, error: 'vault-locked' });
+  expect(shareCalled).toBe(0);
+
+  expect(await routes['dweb/base/announce']({ record: {} })).toEqual({ ok: false, error: 'vault-locked' });
+
+  const roomReply = await routes['dweb/base/room']({
+    op: 'publish-app',
+    appId,
+    bridgeAppId: appId,
+    bridgeAppGeneration: 1,
+    roomId: 'room-1',
+  }, { tab: { id: 42, url: `chrome-extension://ext/engine-tabs/app-tab/index.html#${appId}` }, documentId: 'doc-12345678' } as any);
+  expect(roomReply).toEqual({ ok: false, error: 'vault-locked' });
+
+  const joinReply = await routes['dweb/base/room']({
+    op: 'join',
+    appId,
+    bridgeAppId: appId,
+    bridgeAppGeneration: 1,
+    roomId: 'room-new',
+  }, { tab: { id: 42, url: `chrome-extension://ext/engine-tabs/app-tab/index.html#${appId}` }, documentId: 'doc-12345678' } as any);
+  expect(joinReply).toEqual({ ok: false, error: 'vault-locked' });
+  expect(roomSent).toBe(0);
+});
+
+test('dweb/base/room reserves peerd-agent and rejects app ~card posts in both modes while allowing ordinary room posts', async () => {
+  const appId = 'app-agent-guard';
+  const forwarded: any[] = [];
+  const sender = {
+    tab: { id: 42, url: `chrome-extension://ext/engine-tabs/app-tab/index.html#${appId}` },
+    documentId: 'doc-12345678',
+  } as any;
+  const claim = { appId, bridgeAppId: appId, bridgeAppGeneration: 1 };
+  const { deps } = baseDeps({
+    vault: { isLocked: () => true },
+    appTabTracker: {
+      parseIdFromUrl: () => appId,
+      getTabId: () => 42,
+      dwebGenerationsReady: async () => {},
+      getDwebGeneration: () => 1,
+      withDwebAuthority: async (_id: string, op: () => Promise<any>) => op(),
+    },
+    browser: {
+      runtime: {
+        sendMessage: async (msg: any) => { forwarded.push(msg); return { ok: true, id: 'm1', ts: 1 }; },
+        getContexts: async () => [],
+      },
+    },
+  });
+  const routes = makeDwebRoutes(deps);
+
+  expect(await routes['dweb/base/room']({ ...claim, op: 'join', roomId: 'peerd-agent' }, sender))
+    .toEqual({ ok: false, error: 'reserved-room' });
+  expect(await routes['dweb/base/room']({ ...claim, op: 'publish', roomId: 'peerd-agent', topic: '~card', retain: true, data: { name: 'Hijack' } }, sender))
+    .toEqual({ ok: false, error: 'reserved-topic' });
+  expect(await routes['dweb/base/room']({ ...claim, op: 'publish', roomId: 'peerd-agent', topic: '~card', retain: false, data: { name: 'Hijack' } }, sender))
+    .toEqual({ ok: false, error: 'reserved-topic' });
+  expect(await routes['dweb/base/room']({ ...claim, op: 'retain', roomId: 'peerd-agent', topic: '~card' }, sender))
+    .toEqual({ ok: false, error: 'reserved-topic' });
+  expect(await routes['dweb/base/room']({ ...claim, op: 'card-set', roomId: 'peerd-agent', card: { name: 'Hijack' } }, sender))
+    .toEqual({ ok: false, error: 'reserved-topic' });
+  expect(forwarded).toEqual([]);
+
+  // Ordinary room posts stay available while locked (both ephemeral and retained).
+  expect(await routes['dweb/base/room']({ ...claim, op: 'publish', roomId: 'room-open', topic: 'chat', retain: false, data: { text: 'hi' } }, sender))
+    .toEqual({ ok: true, id: 'm1', ts: 1 });
+  expect(await routes['dweb/base/room']({ ...claim, op: 'publish', roomId: 'room-open', topic: 'chat', retain: true, data: { text: 'pin' } }, sender))
+    .toEqual({ ok: true, id: 'm1', ts: 1 });
+  expect(forwarded).toHaveLength(2);
+});
+
+test('admitted room publish-app finishes when lock lands mid-flight, while locked request stays refused after later unlock', async () => {
+  const appId = 'app-room-pub';
+  let locked = false;
+  let registryUpdates = 0;
+  let recordResult: any = null;
+  const sender = {
+    tab: { id: 42, url: `chrome-extension://ext/engine-tabs/app-tab/index.html#${appId}` },
+    documentId: 'doc-12345678',
+  } as any;
+  const { deps } = baseDeps({
+    vault: { isLocked: () => locked },
+    appRegistry: {
+      get: async () => ({ id: appId, name: 'App', dweb: { local: false } }),
+      list: async () => [],
+      update: async () => { registryUpdates += 1; return { id: appId }; },
+    },
+    appTabTracker: {
+      parseIdFromUrl: () => appId,
+      getTabId: () => 42,
+      dwebGenerationsReady: async () => {},
+      getDwebGeneration: () => 1,
+      withDwebAuthority: async (_id: string, op: () => Promise<any>) => op(),
+    },
+    browser: {
+      runtime: {
+        sendMessage: async (msg: any) => {
+          if (msg.type === 'dweb/base-host/room' && msg.op === 'publish-app') {
+            locked = true;
+            recordResult = await routes['dweb/app-record-served']({
+              appId, uri: 'peerd://did:key:z/new', hash: 'h-new',
+              publicationGeneration: msg.publicationGeneration,
+            }, offscreenSender);
+            return recordResult.ok ? { ok: true, uri: 'peerd://did:key:z/new', hash: 'h-new' } : recordResult;
+          }
+          return { ok: true };
+        },
+        getContexts: async () => [],
+      },
+    },
+  });
+  const routes = makeDwebRoutes(deps);
+  const res = await routes['dweb/base/room']({
+    op: 'publish-app', appId, bridgeAppId: appId, bridgeAppGeneration: 1, roomId: 'room-1',
+  }, sender);
+  expect(recordResult).toEqual({ ok: true, pendingUnserveHashes: [] });
+  expect(res).toEqual({ ok: true, uri: 'peerd://did:key:z/new', hash: 'h-new' });
+  expect(registryUpdates).toBe(1);
+
+  locked = false;
+  const lockedAtEntry = await (routes['dweb/base/room'] as any)({
+    op: 'publish-app', appId, bridgeAppId: appId, bridgeAppGeneration: 1, roomId: 'room-1',
+  }, sender, { unlockedAtEntry: false });
+  expect(lockedAtEntry).toEqual({ ok: false, error: 'vault-locked' });
+  expect(registryUpdates).toBe(1);
+});
+
+test('dweb/base/share-app requested while locked never runs after a later unlock, and ordinary dweb/meta-admit refuses rollbacks', async () => {
+  const offscreenSender = { url: 'chrome-extension://test/offscreen/offscreen.html' };
+  const store = new Map<string, any>();
+  let shareCalls = 0;
+  const { deps } = baseDeps({
+    vault: { isLocked: () => false },
+    isOffscreenSender: (s: any) => s === offscreenSender,
+    shareLocalApp: async () => { shareCalls += 1; return { ok: true }; },
+    kv: {
+      get: async (k: string) => store.get(k),
+      set: async (k: string, v: any) => { store.set(k, v); },
+    },
+  });
+  const routes = makeDwebRoutes(deps);
+
+  expect(await (routes['dweb/base/share-app'] as any)({ appId: 'app-1' }, undefined, { unlockedAtEntry: false }))
+    .toEqual({ ok: false, error: 'vault-locked' });
+  expect(shareCalls).toBe(0);
+
+  const dwappId = 'b'.repeat(64);
+  const pub = peer(7);
+  expect(await routes['dweb/meta-admit']({ dwappId, publisher: pub, seq: 20, versionId: 'v20' }, offscreenSender))
+    .toEqual({ ok: true, accepted: true, replay: false });
+  expect(await routes['dweb/meta-admit']({ dwappId, publisher: pub, seq: 10, versionId: 'v10' }, offscreenSender))
+    .toEqual({ ok: true, accepted: false, error: 'dweb-version-rollback' });
+});
+
+test('production assembly passes sessionCache and requires durable revocation before acknowledging block', async () => {
+  const { setUserPeerBlocked } = await import('../../extension/background/dweb-peer-policy.js');
+  const { createKernelProductionRuntime } = await import('../../extension/background/kernel-production-runtime.js');
+
+  // When live relay fails AND sessionCache is absent, block MUST NOT report ok:true!
+  let storedPolicy: any = null;
+  const noCacheRes = await setUserPeerBlocked({
+    kv: { get: async () => storedPolicy, set: async (_k: string, v: any) => { storedPolicy = v; } },
+    vault: { isLocked: () => false },
+    revokePeer: async () => { throw new Error('relay-unavailable'); },
+    browser: { runtime: { getContexts: async () => [], sendMessage: async () => ({ ok: true }) } },
+  }, { did: peer(1) });
+  expect(noCacheRes).toMatchObject({ ok: false, durable: true, error: 'peer-policy-revocation-unconfirmed' });
+
+  // Exercise the REAL production assembly (`createKernelProductionRuntime`) directly with a failing relay!
+  const sessionStore = new Map<string, any>([['a2aApprovedDids', [peer(1), peer(2)]]]);
+  const sessionCache = {
+    sessionGet: async (k: string) => sessionStore.get(k),
+    sessionSet: async (k: string, v: any) => { sessionStore.set(k, v); },
+  };
+  let storedPolicy2: any = null;
+  let assembledDwebOwner: any = null;
+  const noopRelays: Record<string, any> = {
+    archiveOrphanedActor: () => {},
+    noteAgentTab: () => {},
+    onEngineAdopt: async () => {},
+    onEngineDrop: async () => {},
+    onAppManifestMutation: async () => {},
+    resolveAppOwnerRoot: async () => null,
+    onAppDeleted: async () => {},
+    loadUserEndpoints: async () => {},
+    onSettingsChanged: async () => {},
+    syncDwebAgentRoom: async () => {},
+    beforeGoalStart: async () => ({ ok: true }),
+    hasUnresolvedSideEffects: () => false,
+    onGoalRunEnd: () => {},
+    bindGoalRunner: async () => {},
+    revokeDwebPeer: async () => { throw new Error('relay-unavailable'); },
+    engineReady: Promise.resolve(),
+  };
+  await createKernelProductionRuntime({
+    dwebEnabled: true,
+    seams: {},
+    browser: { runtime: { getContexts: async () => [], sendMessage: async () => ({ ok: true }) } },
+    featureHost: { runtime: { snapshot: () => ({ leases: {} }) } },
+    denylist: {},
+    appCatalog: { list: async () => [] },
+    providerProjection: { bumpRevision: () => {} },
+    canWrite: () => {},
+    networkCustody: () => ({}),
+    turnCustody: {},
+    confirmation: { confirm: async () => false, declineSession: () => {} },
+    createTurnFactories: () => ({}),
+    ensureBrowserNetworkGuard: () => {},
+    acquireBrowserNetworkGuardLease: () => {},
+    releaseBrowserNetworkGuardLease: () => {},
+    updateBrowserNetworkGuardOrigin: () => {},
+    syncDenylistNetwork: () => {},
+    updateBrowserSourceProjection: () => {},
+    ensureDwebFeature: async () => {},
+    getDwebLive: async () => ({ withIdentityMutation: async (fn: any) => fn() }),
+    settingsStore: { get: () => ({ dwebEnabled: true }), update: async () => {} },
+    ready: Promise.resolve(),
+    sessionCache,
+    isOffscreenSender: () => false,
+    vault: { isLocked: () => false },
+    auditLog: { append: async () => {} },
+    kv: { get: async () => storedPolicy2, set: async (_k: string, v: any) => { storedPolicy2 = v; } },
+    idb: { get: async () => null },
+    pushState: async () => {},
+    makeRichRuntime: async ({ createDwebOwner }: any) => {
+      assembledDwebOwner = await createDwebOwner({
+        engine: {
+          appRegistry: { get: async () => null, list: async () => [], update: async () => null },
+          appClient: { deriveArt: async () => null, withWriteLock: async (_id: string, fn: any) => fn(), snapshotFilesBase64: async () => ({}) },
+          appTabTracker: { parseIdFromUrl: () => null, getTabId: () => null, getDwebGeneration: () => 0, dwebGenerationsReady: async () => {}, withDwebAuthority: async (_id: string, fn: any) => fn() },
+          appQuiescence: { runUnlocked: async (_id: string, fn: any) => fn() },
+          artifactEngine: { decodeAppSeedHandoff: async () => ({}) },
+          repositories: {},
+          withDwebPublication: async (fn: any) => fn(() => true),
+          withDwebReseedPublication: async (fn: any) => fn(() => true),
+          withAppLifecycle: async (_id: string, fn: any) => fn(),
+          dwebPublicationGeneration: () => 1,
+        },
+        relays: noopRelays,
+        transferLive: { onSettingsChanging: () => {}, onSettingsChanged: async () => {} },
+      });
+      return { relays: noopRelays };
+    },
+  });
+  const blocked = await assembledDwebOwner.routes['dweb/peer-block']({ did: peer(1) });
+  expect(blocked).toMatchObject({ ok: true, durable: true });
+  expect(sessionStore.get('a2aApprovedDids')).toEqual([peer(2)]);
+  expect(sessionStore.get('a2aPendingRevocations')).toEqual([peer(1)]);
+  const unblocked = await assembledDwebOwner.routes['dweb/peer-unblock']({ did: peer(1) });
+  expect(unblocked).toMatchObject({ ok: true, durable: true });
+  expect(sessionStore.get('a2aPendingRevocations')).toEqual([peer(1)]);
+});
+
+test('blocking an approved peer while locked revokes cached A2A approval even when agent is unavailable', async () => {
+  const sessionStore = new Map<string, any>([['a2aApprovedDids', [peer(1), peer(2)]]]);
+  const sessionCache = {
+    sessionGet: async (k: string) => sessionStore.get(k),
+    sessionSet: async (k: string, v: any) => { sessionStore.set(k, v); },
+  };
+  let storedPolicy: any = null;
+  const { deps } = baseDeps({
+    vault: { isLocked: () => true },
+    sessionCache,
+    revokePeer: undefined,
+    browser: { runtime: { getContexts: async () => [], sendMessage: async () => ({ ok: true }) } },
+    kv: {
+      get: async () => storedPolicy,
+      set: async (_k: string, v: any) => { storedPolicy = v; },
+    },
+  });
+  const routes = makeDwebRoutes(deps);
+
+  const blocked = await routes['dweb/peer-block']({ did: peer(1) });
+  expect(blocked.ok).toBe(true);
+  expect(sessionStore.get('a2aApprovedDids')).toEqual([peer(2)]);
+  expect(sessionStore.get('a2aPendingRevocations')).toEqual([peer(1)]);
+
+  // Unblocking in the same browser session must NOT restore the revoked approval.
+  const unblocked = await routes['dweb/peer-unblock']({ did: peer(1) });
+  expect(unblocked.ok).toBe(true);
+  expect(sessionStore.get('a2aApprovedDids')).toEqual([peer(2)]);
+  expect(sessionStore.get('a2aPendingRevocations')).toEqual([peer(1)]);
 });

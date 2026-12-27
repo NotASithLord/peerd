@@ -611,16 +611,28 @@ const HOME_VISIBLE_EXPRESSION = `(() => {
     && style.visibility !== 'hidden' && style.display !== 'none'
     && style.pointerEvents !== 'none';
 })()`;
-const HOME_ACTIONABLE_EXPRESSION = `(() => {
-  return [...document.querySelectorAll('.gate-card button')].some((button) => {
-    const rect = button.getBoundingClientRect();
-    const style = getComputedStyle(button);
-    const label = (button.textContent || '').trim().replace(/\\s+/g, ' ').toLowerCase();
-    return button instanceof HTMLButtonElement && button.isConnected && !button.disabled
-      && label.startsWith('create vault') && rect.width > 0 && rect.height > 0
+export const HOME_ACTIONABLE_EXPRESSION = `(() => {
+  const isActionable = (el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return el.isConnected && !el.disabled && rect.width > 0 && rect.height > 0
       && style.visibility !== 'hidden' && style.display !== 'none'
       && style.pointerEvents !== 'none';
-  });
+  };
+  if ([...document.querySelectorAll('.gate-card button')].some((button) => {
+    const label = (button.textContent || '').trim().replace(/\\s+/g, ' ').toLowerCase();
+    return button instanceof HTMLButtonElement && button.isConnected && !button.disabled
+      && label.startsWith('create vault') && isActionable(button);
+  })) return true;
+  if (document.querySelector('.gate-card, .vault-prompt-backdrop')) return false;
+  const shell = document.querySelector('.home-shell');
+  if (!shell) return false;
+  const navReady = [...shell.querySelectorAll('nav.home-rail button.home-nav-item')].some((button) =>
+    button instanceof HTMLButtonElement && isActionable(button));
+  const composerReady = [...shell.querySelectorAll('.home-content form.input-bar textarea')].some((field) =>
+    field instanceof HTMLTextAreaElement && !field.readOnly && !field.hasAttribute('readonly')
+      && isActionable(field));
+  return navReady && composerReady;
 })()`;
 
 const enableChromePrfFixture = async (page) => {
@@ -651,6 +663,7 @@ const runChromeProcess = async ({ extensionDir, wakeSamples }) => {
   const remaining = () => Math.max(1, deadlineAt - hostNowMs());
   const chromeArgs = [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--use-mock-keychain', '--password-store=basic',
     '--disable-gpu', `--user-data-dir=${profile}`,
     '--remote-debugging-port=0', `--disable-extensions-except=${extensionDir}`,
     `--load-extension=${extensionDir}`, 'about:blank',

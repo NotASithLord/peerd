@@ -643,4 +643,155 @@ describe('sealed administrative root cutover', () => {
     ]]);
     semantic.close();
   });
+
+  test('administrative routes refuse while locked and re-check lock before committing after waits', async () => {
+    let locked = true;
+    let commits = 0;
+    const lockedHarness = makeHarness({
+      isVaultLocked: () => locked,
+      commitSkill: async () => { commits += 1; return {}; },
+    });
+    expect(await lockedHarness.control.routes['hooks/list']()).toEqual({ ok: false, error: 'vault-locked' });
+    expect(await lockedHarness.control.routes['hooks/save']({ markdown: hookMarkdown('locked-hook') }))
+      .toEqual({ ok: false, error: 'vault-locked' });
+    expect(await lockedHarness.control.routes['hooks/remove']({ id: 'h1' }))
+      .toEqual({ ok: false, error: 'vault-locked' });
+    expect(await lockedHarness.control.routes['hooks/toggle']({ id: 'h1', enabled: false }))
+      .toEqual({ ok: false, error: 'vault-locked' });
+    expect(await lockedHarness.control.routes['skills/installLocal']({ text: '---\nname: x\n---\nhi' }))
+      .toEqual({ ok: false, error: 'vault-locked' });
+    expect(lockedHarness.control.routes['memory/init']()).toEqual({ ok: false, error: 'vault-locked' });
+    expect(lockedHarness.stored.size).toBe(0);
+    expect(commits).toBe(0);
+
+    // Vault locks AFTER dispatch while awaiting confirmation -> commit MUST be refused!
+    locked = false;
+    const raceHarness = makeHarness({
+      isVaultLocked: () => locked,
+      assertMemoryInitAllowed: async () => { if (locked) throw new Error('vault-locked'); },
+      confirm: async () => {
+        locked = true;
+        return 'yes_once';
+      },
+    });
+    const initResult = await raceHarness.control.runMemoryInit();
+    expect(initResult.ok).toBe(false);
+    expect(raceHarness.memory.size).toBe(0);
+  });
+
+  test('delayed database read inside skill and memory persistence aborts on lock before writing', async () => {
+    const { createKernelSkillPersistence } = await import('../../extension/background/kernel-skill-persistence.js');
+    const { createKernelAdministrativeMemory } = await import('../../extension/background/kernel-administrative-memory.js');
+
+    // 1. Skill persistence: lock fires DURING delayed IDB get() inside commit, setEnabled, and remove.
+    let locked = false;
+    let aborted = 0;
+    const metaRows = new Map<string, any>();
+    const bodyRows = new Map<string, any>();
+    const storesByName: Record<string, Map<string, any>> = { meta: metaRows, bodies: bodyRows };
+    let lockOnNextGet = false;
+    const fakeIdbFactory: any = {
+      open: () => {
+        const req: any = {};
+        const db: any = {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            let isAborted = false;
+            const pendingWrites: Array<() => void> = [];
+            const tx: any = {
+              abort: () => { isAborted = true; aborted += 1; queueMicrotask(() => tx.onabort?.()); },
+              objectStore: (name: string) => ({
+                get: (key: string) => {
+                  const r: any = {};
+                  setTimeout(() => {
+                    if (lockOnNextGet) { locked = true; lockOnNextGet = false; }
+                    r.result = storesByName[name].get(key);
+                    r.onsuccess?.();
+                  }, 5);
+                  return r;
+                },
+                put: (row: any) => { pendingWrites.push(() => { if (!isAborted) storesByName[name].set(row.id, row); }); },
+                delete: (key: string) => { pendingWrites.push(() => { if (!isAborted) storesByName[name].delete(key); }); },
+              }),
+            };
+            setTimeout(() => {
+              if (!isAborted) {
+                for (const fn of pendingWrites) fn();
+                tx.oncomplete?.();
+              }
+            }, 30);
+            return tx;
+          },
+        };
+        queueMicrotask(() => { req.result = db; req.onsuccess?.(); });
+        return req;
+      },
+    };
+    const skills = createKernelSkillPersistence({
+      idbFactory: fakeIdbFactory,
+      isVaultLocked: () => locked,
+    });
+    const skillText = '---\nname: delayed-skill\ndescription: test\n---\nbody';
+    lockOnNextGet = true;
+    await expect(skills.commit(skillText)).rejects.toThrow('vault-locked');
+    expect(metaRows.size).toBe(0);
+    expect(aborted).toBeGreaterThanOrEqual(1);
+
+    // Seed one skill unlocked, then lock during delayed get() inside setEnabled and remove.
+    locked = false;
+    await skills.commit(skillText);
+    expect(metaRows.get('delayed-skill')?.enabled).toBe(true);
+
+    lockOnNextGet = true;
+    await expect(skills.setEnabled('delayed-skill', false)).rejects.toThrow('vault-locked');
+    expect(metaRows.get('delayed-skill')?.enabled).toBe(true);
+
+    locked = false;
+    lockOnNextGet = true;
+    await expect(skills.remove('delayed-skill')).rejects.toThrow('vault-locked');
+    expect(metaRows.has('delayed-skill')).toBe(true);
+
+    // 2. Administrative memory: lock fires DURING delayed IDB memory.get() inside commitInit transaction.
+    locked = false;
+    const memStore = new Map<string, any>();
+    let txAborted = false;
+    const mem = createKernelAdministrativeMemory({
+      idb: {
+        get: async (_s: string, id: string) => memStore.get(id) ?? null,
+        transact: async (_stores: string[], op: any) => {
+          return await new Promise((resolve, reject) => {
+            const tx: any = {
+              abort: () => { txAborted = true; reject(new Error('tx-aborted')); },
+            };
+            const store: any = {
+              get: (key: string) => {
+                const req: any = {};
+                setTimeout(() => {
+                  locked = true;
+                  req.result = memStore.get(key) ?? null;
+                  req.onsuccess?.();
+                  if (!txAborted) resolve(getResult());
+                }, 5);
+                return req;
+              },
+              put: (row: any) => { if (!txAborted) memStore.set(row.id, row); },
+              delete: (key: string) => { if (!txAborted) memStore.delete(key); },
+            };
+            const getResult = op({ agents_memory: store }, tx);
+          });
+        },
+      },
+      confirm: async () => 'yes_once',
+      currentSessionId: async () => 'sess-1',
+      canWrite: () => {},
+      assertAllowed: async () => {},
+      isVaultLocked: () => locked,
+    });
+    const memRes = await mem.commitInit({
+      workspace: 'proj-a', body: '# Project A', checklist: ['item'],
+    }, new AbortController().signal, 'sess-1');
+    expect(memRes).toEqual({ ok: false, error: 'vault-locked' });
+    expect(txAborted).toBe(true);
+    expect(memStore.size).toBe(0);
+  });
 });

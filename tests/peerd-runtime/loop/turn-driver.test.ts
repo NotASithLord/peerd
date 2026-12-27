@@ -538,7 +538,7 @@ describe('runAgentTurn credential custody', () => {
   test('the custody refusal keeps stable model-facing recovery language', () => {
     expect(ACTOR_CREDENTIAL_BOUNDARY_FAILURE).toContain('model request was not run');
     expect(ACTOR_CREDENTIAL_BOUNDARY_FAILURE).toContain('Do not retry automatically');
-    expect(ACTOR_CREDENTIAL_BOUNDARY_FAILURE).toContain('Ask the user to reload peerd');
+    expect(ACTOR_CREDENTIAL_BOUNDARY_FAILURE).toContain('Ask the user to reload Peerd');
     expect(ACTOR_CREDENTIAL_BOUNDARY_FAILURE).not.toContain('no egress');
   });
 

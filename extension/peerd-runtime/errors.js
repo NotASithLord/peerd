@@ -52,8 +52,8 @@ export class ActorCredentialBoundaryError extends TypedError {
 
 export const ACTOR_CREDENTIAL_BOUNDARY_FAILURE = 'actor-provider-boundary-blocked: '
   + 'The actor model request was not run because its provider boundary blocked direct access. '
-  + 'Do not retry automatically. Ask the user to reload peerd before another actor attempt.';
+  + 'Do not retry automatically. Ask the user to reload Peerd before another actor attempt.';
 
 export const ACTOR_CREDENTIAL_BOUNDARY_USER_FAILURE = 'The actor model request was not run because '
-  + 'its provider boundary blocked direct access. Reload peerd, then try again. '
+  + 'its provider boundary blocked direct access. Reload Peerd, then try again. '
   + '(actor-provider-boundary-blocked)';
