@@ -124,7 +124,7 @@ export const makeKernelComposerRoutes = ({
   appFiles = createKernelAppFileReader({ idb, sessionCache }),
 }) => {
   return Object.freeze({
-    'denylist/list': async () => denylist.snapshot(),
+    'denylist/list': async () => (vault.isLocked() ? { ok: false, error: 'vault-locked' } : denylist.snapshot()),
     'commands/list': async () => ({ ok: true, commands: await commands.list() }),
     'composer/files': async () => {
       if (vault.isLocked()) return { ok: true, files: [] };

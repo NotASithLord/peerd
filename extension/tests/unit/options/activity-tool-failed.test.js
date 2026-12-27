@@ -60,6 +60,7 @@ describe('options.activity: host-derived semantic verdicts', () => {
       if (outcome === 'unknown') {
         expect(root.querySelector('.log-detail')?.textContent).toContain('unknown');
         expect(root.querySelector('.log-warn') !== null).toBe(true);
+        expect(root.querySelector('.log-severity')?.textContent).toBe('Unknown');
       }
     } finally { unmount(); }
   });
@@ -145,6 +146,9 @@ describe('options.activity: host-derived semantic verdicts', () => {
       expect(root.querySelectorAll('.log-warn').length >= 2).toBe(true);
       expect(root.querySelectorAll('.log-ok').length).toBe(1);
       expect(root.querySelectorAll('.log-danger').length).toBe(1);
+      const unverifiedRow = [...root.querySelectorAll('.log-row')]
+        .find((row) => row.querySelector('.log-label')?.textContent === 'semantic call outcome unverified');
+      expect(unverifiedRow?.querySelector('.log-severity')?.textContent).toBe('Unknown');
       const refresh = /** @type {HTMLButtonElement} */ (root.querySelector('button[title="Refresh"]'));
       expect(refresh.getAttribute('aria-label')).toBe('Refresh');
       refresh.click();

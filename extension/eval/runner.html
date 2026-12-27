@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>peerd · eval</title>
+  <title>Eval · Peerd</title>
+  <link rel="stylesheet" href="/shared/coop.css">
   <style>
     :root {
       color-scheme: dark;
@@ -13,22 +14,22 @@
     body { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--bg); color: var(--fg); margin: 0; padding: 18px; }
     h1 { font-size: 16px; margin: 0 0 4px; }
     p { color: var(--secondary); margin: 0 0 12px; max-width: 70ch; }
-    button { font: inherit; padding: 7px 16px; background: #00B7EB; color: #001016; border: 0; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    button { font: inherit; padding: 7px 16px; background: #91A5FF; color: #171824; border: 0; border-radius: 6px; cursor: pointer; font-weight: 600; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.secondary { background: var(--surface-2); color: var(--fg); }
     .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .cfg { font: inherit; padding: 6px 9px; background: var(--surface-1); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; min-width: 200px; }
     #abresults { color: var(--fg); }
-    #warn { color: #F59E0B; margin: 8px 0; min-height: 1em; }
-    #summary { margin: 12px 0; font-weight: 700; color: #22C55E; min-height: 1em; }
+    #warn { color: #F2BE5C; margin: 8px 0; min-height: 1em; }
+    #summary { margin: 12px 0; font-weight: 700; color: #6FD39A; min-height: 1em; }
     #delta { margin: 4px 0 12px; white-space: pre-wrap; color: var(--secondary); font-weight: 600; min-height: 1em; }
-    #delta.regress { color: #F87171; }
-    #delta.ok { color: #22C55E; }
+    #delta.regress { color: #ffa899; }
+    #delta.ok { color: #6FD39A; }
     pre { background: var(--inset); border: 1px solid var(--border); border-radius: 6px; padding: 12px; white-space: pre-wrap; word-break: break-word; max-height: 68vh; overflow: auto; margin: 8px 0 0; }
   </style>
 </head>
 <body>
-  <h1>peerd · eval harness</h1>
+  <h1>Peerd · eval harness</h1>
   <p>Runs the task suite against the live agent and scores the end state.
      <strong>Unlock the vault in the side panel first</strong> (the loop needs the provider key),
      and don't touch the side panel while a run is in flight — this page takes over the SW port.</p>
@@ -59,7 +60,7 @@
   </div>
   <div class="controls" style="margin-top:6px">
     <button id="dl" class="secondary">⬇ Download local model (Gemma 4 E2B)</button>
-    <progress id="dlbar" max="100" value="0" style="display:none; width:280px; height:14px; accent-color:#00B7EB"></progress>
+    <progress id="dlbar" max="100" value="0" style="display:none; width:280px; height:14px; accent-color:#91A5FF"></progress>
     <span id="dlstatus" style="color:var(--secondary)"></span>
   </div>
   <div id="summary"></div>

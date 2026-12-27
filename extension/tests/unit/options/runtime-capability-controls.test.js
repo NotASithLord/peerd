@@ -248,23 +248,23 @@ for (const closing of ['Cancel', 'Escape', 'backdrop']) {
       }) });
       try {
         const trigger = /** @type {HTMLButtonElement} */ ([...root.querySelectorAll('button')]
-          .find((button) => button.textContent === 'Upgrade to on-device (Moonshine)'));
+          .find((button) => button.textContent === 'Upgrade to on-device'));
         trigger.focus(); trigger.click();
         await settle();
         const dialog = /** @type {HTMLElement} */ (root.querySelector('.peerd-modal'));
         const cancel = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.secondary'));
         const approve = /** @type {HTMLButtonElement} */ (dialog.querySelector('button:not(.secondary)'));
-        const link = /** @type {HTMLAnchorElement} */ (dialog.querySelector('a'));
+        const detailsSummary = /** @type {HTMLElement} */ (dialog.querySelector('details summary'));
         expect(dialog.getAttribute('aria-modal')).toBe('true');
         expect(dialog.getAttribute('aria-labelledby')).toBe('voice-confirm-title');
         expect(root.querySelector('#voice-confirm-title')?.textContent).toBe('Download on-device voice model?');
         expect(document.activeElement).toBe(cancel);
         expect(approve.disabled).toBe(false);
-        link.focus();
-        link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+        detailsSummary.focus();
+        detailsSummary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
         expect(document.activeElement).toBe(approve);
         approve.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-        expect(document.activeElement).toBe(link);
+        expect(document.activeElement).toBe(detailsSummary);
         m.redraw.sync();
         if (closing === 'Escape') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         else if (closing === 'Cancel') cancel.click();
@@ -294,7 +294,7 @@ for (const closing of ['Cancel', 'Escape', 'backdrop']) {
         await settle();
         const trigger = /** @type {HTMLButtonElement} */ (root.querySelector('button'));
         expect(trigger.disabled).toBe(true);
-        expect(trigger.textContent).toBe('OCR not available in this build yet');
+        expect(trigger.textContent).toBe('Not available yet');
         // why: the shipped trigger is disabled. Render its existing state branch
         // without changing integrity values, the store or the download guard.
         prior.focus(); ui.confirmOpen = true; m.redraw.sync();
@@ -303,7 +303,7 @@ for (const closing of ['Cancel', 'Escape', 'backdrop']) {
         const approve = /** @type {HTMLButtonElement} */ (dialog.querySelector('button:not(.secondary)'));
         expect(dialog.getAttribute('aria-modal')).toBe('true');
         expect(dialog.getAttribute('aria-labelledby')).toBe('ocr-confirm-title');
-        expect(root.querySelector('#ocr-confirm-title')?.textContent).toBe('Download on-device OCR engine?');
+        expect(root.querySelector('#ocr-confirm-title')?.textContent).toBe('Download on-device scanned PDF reader?');
         expect(approve.disabled).toBe(true);
         expect(trigger.disabled).toBe(true);
         expect(document.activeElement).toBe(cancel);

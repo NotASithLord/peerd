@@ -9,11 +9,12 @@ const BODY_STORE = 'bodies';
 /**
  * @param {Object} deps
  * @param {(sender:unknown)=>boolean} deps.isAllowed
+ * @param {()=>boolean} [deps.isVaultLocked]
  * @param {IDBFactory} [deps.idbFactory]
  * @param {string} [deps.dbName]
  */
 export const createKernelSiteClientRoutes = ({
-  isAllowed, idbFactory = globalThis.indexedDB, dbName = DB_NAME,
+  isAllowed, isVaultLocked = () => false, idbFactory = globalThis.indexedDB, dbName = DB_NAME,
 }) => {
   /** @type {Promise<IDBDatabase>|null} */ let pending = null;
   const open = () => {
@@ -70,6 +71,7 @@ export const createKernelSiteClientRoutes = ({
       /** @type {any} */ _message = {}, /** @type {unknown} */ sender = undefined,
     ) => {
       if (!isAllowed(sender)) return { ok: false, error: 'site-client-unauthorized' };
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       try {
         const rows = /** @type {any[]} */ (await listMeta());
         return { ok: true, clients: rows.filter((row) => row && typeof row === 'object'
@@ -89,6 +91,7 @@ export const createKernelSiteClientRoutes = ({
       /** @type {unknown} */ sender = undefined,
     ) => {
       if (!isAllowed(sender)) return { ok: false, error: 'site-client-unauthorized' };
+      if (isVaultLocked()) return { ok: false, error: 'vault-locked' };
       if (typeof origin !== 'string' || !origin) return { ok: false, error: 'origin-required' };
       try { await remove(origin); return { ok: true }; }
       catch (cause) {

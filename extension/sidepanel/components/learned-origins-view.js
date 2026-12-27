@@ -22,8 +22,8 @@ import m from '/vendor/mithril/mithril.js';
 
 /** How a learned reason reads to a person. */
 const REASON_COPY = {
-  'password-field': 'a sign-in form was on a page peerd read',
-  'confirmed-write': 'you approved peerd sending data to it',
+  'password-field': 'a sign-in form was on a page Peerd read',
+  'confirmed-write': 'you approved Peerd sending data to it',
 };
 
 const UNKNOWN_MUTATION_COPY = 'Peerd could not confirm whether that change finished. '
@@ -132,13 +132,13 @@ export const LearnedOriginsView = {
 
     return m('div.learned-sites', [
       m('h3', { tabindex: -1, 'data-learned-role': 'heading' }, 'Hosts that may share your browser session'),
-      m('p', 'peerd learns these from ordinary use. A helper that browses the open web '
+      m('p', 'Peerd learns these from ordinary use. A helper that browses the open web '
         + 'is not allowed onto them. It hands the work to a helper bound to the exact '
         + 'site instead. Remove a host here if the guess was wrong.'),
       m('p.hint', 'Each entry covers this host on every port and its subdomains.'),
-      m('p.hint', 'Removing a host does not make it unprotected: a site on peerd’s '
+      m('p.hint', 'Removing a host does not make it unprotected: a site on Peerd’s '
         + 'built-in shared-document list, or one you have stored a key for, stays '
-        + 'protected either way. peerd can also learn the same host again next time '
+        + 'protected either way. Peerd can also learn the same host again next time '
         + 'it reads a sign-in form there.'),
 
       // `p.key-msg.ok` / `.err` — the same banner DenylistView and HooksView use.

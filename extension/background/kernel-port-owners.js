@@ -184,6 +184,19 @@ export const createKernelUiPortOwner = ({
       }
       let live = true;
       uiPorts.add(port);
+      if (port.name === 'sidepanel' && typeof port.onMessage?.addListener === 'function'
+          && typeof uiPorts.setSurface === 'function') {
+        port.onMessage.addListener((/** @type {any} */ message) => {
+          if (!live || message?.type !== 'sidepanel/surface') return;
+          if (uiPorts.setSurface(port, {
+            windowId: typeof message.windowId === 'number' && Number.isInteger(message.windowId) && message.windowId >= 0
+              ? message.windowId : undefined,
+            visible: typeof message.visible === 'boolean' ? message.visible : undefined,
+          })) {
+            broadcastSurfaces();
+          }
+        });
+      }
       port.onDisconnect.addListener(() => {
         if (!live) return;
         live = false;

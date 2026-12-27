@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { createKernelDwebVaultEffects } from '../../extension/background/kernel-preview-addon.js';
 import { encodeDidKey } from '../../extension/peerd-distributed/identity/did.js';
+import { generateIdentity } from '../../extension/peerd-distributed/identity/keypair.js';
+import { packTransportBundle } from '../../extension/peerd-distributed/content/bundle.js';
+import { buildManifest } from '../../extension/peerd-distributed/content/manifest.js';
+import { prepareAppBundle } from '../../extension/peerd-distributed/apps/loader.js';
+import { appSeedHandoff, decodeAppSeedHandoff } from '../../extension/shared/app-seed-handoff.js';
+import { createAppRegistry } from '../../extension/peerd-engine/app-registry.js';
 
 const makeFixture = (overrides: any = {}) => {
   let stored: string | null = overrides.stored ?? null;
@@ -75,6 +81,83 @@ describe('dweb identity custody', () => {
     expect(await fixture.custody.handle('set', { value: 'replacement-root' }))
       .toEqual({ ok: false, error: 'identity-in-use' });
     expect(fixture.writes).toBe(0);
+  });
+
+  test('real signed peer install pipeline records peer origin and does not block first identity setup while uncertain ownership still does', async () => {
+    // End-to-end production peer install: signed bundle -> prepareAppBundle ->
+    // appSeedHandoff -> decodeAppSeedHandoff -> appRegistry create + install lineage update.
+    const peerIdentity = await generateIdentity();
+    const { payload, descriptor } = await packTransportBundle({
+      entry: 'index.html',
+      files: { 'index.html': new TextEncoder().encode('<!doctype html><h1>Peer App</h1>') },
+    });
+    const { manifest, hash } = await buildManifest({
+      payload, type: 'app', entry: 'index.html', identity: peerIdentity, bundle: descriptor,
+    });
+    const uri = `peerd://${peerIdentity.did}/${hash}`;
+    const prepared = await prepareAppBundle({ uri, manifest, payload, name: 'Peer App' });
+    expect(prepared.dweb.local).toBe(false);
+
+    const handoff = appSeedHandoff(prepared, manifest, payload);
+    const decoded = await decodeAppSeedHandoff(handoff.seedBundle, handoff.dweb);
+    const storage = new Map<string, any>();
+    const registry = createAppRegistry({
+      storage: {
+        get: async (k: string) => storage.get(k),
+        set: async (k: string, v: any) => { storage.set(k, v); },
+      },
+    });
+    const created = await registry.create({
+      id: 'app-peer-installed-1',
+      name: handoff.name,
+      entryFile: decoded.entryFile,
+      fileKinds: decoded.fileKinds,
+      source: 'dweb',
+      dweb: handoff.dweb,
+    });
+    const storedInstall = await registry.update(created.id, {
+      shared: true,
+      dweb: {
+        ...handoff.dweb,
+        seed_hash: handoff.dweb.hash,
+        git_oid: 'a'.repeat(40),
+        release_entry_file: created.entryFile,
+        release_file_kinds: { ...(created.fileKinds ?? {}) },
+      },
+    });
+    expect(storedInstall?.dweb?.local).toBe(false);
+
+    const peerFixture = makeFixture({ apps: [storedInstall] });
+    expect(await peerFixture.custody.handle('set', { value: 'first-owner-root' }))
+      .toEqual({ ok: true });
+    expect(peerFixture.stored).toBe('first-owner-root');
+    expect(peerFixture.writes).toBe(1);
+
+    // Existing pre-fix peer copy (omits `local`, carries verified `seed_hash === hash` + matching URI):
+    const legacyPeerCopy = {
+      ...storedInstall,
+      dweb: { ...storedInstall!.dweb },
+    };
+    delete legacyPeerCopy.dweb.local;
+    const legacyPeerFixture = makeFixture({ apps: [legacyPeerCopy] });
+    expect(await legacyPeerFixture.custody.handle('set', { value: 'first-owner-root' }))
+      .toEqual({ ok: true });
+
+    // Uncertain ownership (missing seed_hash AND missing local, or mismatched URI, or local:true) MUST remain blocked.
+    const pub = new Uint8Array(32).fill(9);
+    const peerDid = encodeDidKey(pub);
+    for (const blockedApp of [
+      { id: 'app-uncertain-1', source: 'dweb', shared: true, dweb: { publisher: peerDid, hash, uri: `peerd://${peerDid}/${hash}` } },
+      { id: 'app-uncertain-2', source: 'dweb', shared: true, dweb: { local: false } },
+      { id: 'app-uncertain-3', source: 'dweb', shared: true, dweb: { local: false, publisher: peerDid, hash, uri: `peerd://${peerIdentity.did}/${hash}` } },
+      { id: 'app-uncertain-4', source: 'local', shared: true, dweb: { local: false, publisher: peerDid, hash, uri: `peerd://${peerDid}/${hash}`, seed_hash: hash } },
+      { id: 'app-local', source: 'dweb', shared: true, dweb: { local: true, publisher: peerDid, hash, uri: `peerd://${peerDid}/${hash}`, manifest_created: 1 } },
+    ]) {
+      const blockedFixture = makeFixture({ apps: [blockedApp] });
+      expect(await blockedFixture.custody.handle('set', { value: 'first-owner-root' }))
+        .toEqual({ ok: false, error: 'identity-in-use' });
+      expect(blockedFixture.writes).toBe(0);
+    }
   });
 
   test('blocks legacy root minting on an enrolled certificate-only device', async () => {

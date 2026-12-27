@@ -45,7 +45,7 @@ export const pageCodeTool = composeTool("page_code", {
           error: 'page_code_ended_for_host_policy',
           content: typeof result.endTurnContent === 'string' && result.endTurnContent
             ? result.endTurnContent
-            : 'peerd stopped this page run because the tab entered a user-controlled sign-in step.',
+            : 'Peerd stopped this page run because the tab entered a user-controlled sign-in step.',
           endTurn: true,
           outcomeKind: result.endTurnOutcomeKind === 'pre-effect-failure'
             ? 'pre-effect-failure'

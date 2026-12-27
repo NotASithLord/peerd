@@ -61,7 +61,7 @@ export async function runVaultKernelPasskeyFloor({
       beforePanelNavigate: installVirtualPasskey,
       // Home is the production tab-hosted human authority surface. Opening
       // sidepanel.html as a tab must not broaden its one-shot vault authority.
-      panelPath: 'home/home.html',
+      panelPath: 'home/home.html#actors',
     });
     const launchStartedAt = ctx.bootTimeline.launchStartedAt;
     const sinceLaunch = () => roundMs(hostMonotonicMs() - launchStartedAt);

@@ -340,7 +340,7 @@ const uiSnapshot = (driver) => executeJson(driver, `(() => {
 })()`);
 
 const ensurePassphraseForm = async (driver) => waitFor(async () => executeJson(driver, `(() => {
-  if (document.documentElement.dataset.peerdBootStage !== 'vault-ready') return null;
+  if (document.documentElement.dataset.peerdBootStage !== 'app-ready') return null;
   const root = document.querySelector('#app');
   const rootRect = root?.getBoundingClientRect();
   const rootStyle = root ? getComputedStyle(root) : null;
@@ -1154,7 +1154,7 @@ export async function runFirefoxProductionCutover({
     bindings.runtimeIdentity = driver.runtimeIdentity;
     const installed = await driver.installAddon(artifactPath);
     if (installed !== ADDON_ID) throw new Error(`unexpected Firefox add-on id: ${installed}`);
-    await driver.navigate(HOME_URL);
+    await driver.navigate(new URL('#actors', HOME_URL).href);
     mainHandle = await driver.windowHandle();
     const bootstrap = await call(driver, { type: 'bootstrap/ready' });
     const cutover = bootstrap?.assembly;

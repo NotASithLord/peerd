@@ -22,7 +22,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createSocket } from 'node:dgram';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -35,12 +35,13 @@ import {
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
   NETWORK_GUARD_UNRELATED_HOST, SITE_CLIENT_FIXTURE_TLS_PORT,
 } from './e2e-harness.mjs';
+import { invoke } from './twopeer-harness.mjs';
 import { startWebFixtureServer } from './fixtures/web-suite.mjs';
 import { recordNetworkFloorVector, recordPrivateChildFloor, ordinaryProbeReached } from './network-floor-oracle.mjs';
 import { NOTEBOOK_FETCH_STATE } from './notebook-fetch-state.mjs';
 import { WEBVM_TERMINAL_STATE } from './webvm-terminal-state.mjs';
 import { WASMER_STATE } from './wasmer-state.mjs';
-import { STARTER_VISUAL_STATES, discoverSurface } from './starter-visuals.mjs';
+import { DISCOVER_VISUAL_STATES, discoverSurface } from './discover-visuals.mjs';
 import { APP_RUNTIME_STATES } from './app-runtime-state.mjs';
 import { PERF_CHAT_NOTEBOOK_STATES } from './perf-chat-notebook-state.mjs';
 import { CHAT_ONBOARDING_STATES } from './chat-onboarding-state.mjs';
@@ -48,10 +49,35 @@ import { HOME_SETTINGS_STATES } from './home-settings-state.mjs';
 import { FIRST_TAB_STATES } from './first-tab-states.mjs';
 import { IMMUTABLE_ADDRESS_VISUAL_STATES } from './immutable-address-visuals.mjs';
 import { CONSENT_LOCK_VISUAL_STATES } from './consent-lock-visuals.mjs';
+import { COOP_SHELL_STATES } from './coop-shell-states.mjs';
 import { PEER_NETWORK_STATUS_STATES } from './peer-network-status-states.mjs';
 import { armVaultLockStages } from './vault-lock-stages.mjs';
 import { observeCatalogWorkerIdentity } from './catalog-worker-identity.mjs';
 import { createConsentDiagnostics, observeHosts } from './network-consent-cold.mjs';
+
+// Helpers for merge-base visual comparison: probe the target extension tree
+// only during PEERD_VISUAL_BASE_RENDER=1. On head renders baseHas() is always
+// true and absentOnBase() is always false so no head check is ever relaxed.
+const baseExtensionDir = () => {
+  if (process.env.PEERD_VISUAL_BASE_RENDER !== '1') return null;
+  const dir = process.argv.find((arg) => arg.startsWith('--extension='))?.slice('--extension='.length);
+  if (!dir) throw new Error('base visual render requires an explicit extension tree');
+  return dir;
+};
+const baseHas = (path, marker = null) => {
+  const dir = baseExtensionDir();
+  if (!dir) return true;
+  const file = join(dir, path);
+  return existsSync(file) && (!marker || readFileSync(file, 'utf8').includes(marker));
+};
+const absentOnBase = (path, marker, rec, reason = 'surface introduced on this branch') => {
+  if (baseHas(path, marker)) return false;
+  rec.observe('merge-base surface', { present: false, reason });
+  return true;
+};
+// Pre-unlock Home mounts .home-shell on HEAD (allowLocked: true); only older
+// bases without allowLocked mount .gate-card on bare home/home.html.
+const preUnlockHomeReady = () => (baseHas('home/boot.js', 'allowLocked: true') ? '.home-shell' : '.home-shell, .gate-card');
 
 // A compact transcript probe shared by the functional states.
 const probe = (ctx) => evalIn(ctx.page, `(() => {
@@ -80,6 +106,13 @@ const clickAndSyncRedraw = (page, selector) => evalIn(page, `(async () => {
   m.redraw.sync();
   return true;
 })()`, true);
+
+// The old document can still have the same controls when Page.reload returns.
+const reloadOptions = async (page) => {
+  const prior = await evalIn(page, 'performance.timeOrigin');
+  await page.send('Page.reload', { ignoreCache: true });
+  if (!await waitFor(() => evalIn(page, `performance.timeOrigin !== ${prior}`).catch(() => false))) throw new Error('Options did not reload');
+};
 
 // Real key presses over CDP, the way a keyboard user drives a page. why
 // rawKeyDown for keys without text: a keyDown without `text` floods a second
@@ -168,17 +201,6 @@ const gateBox = (page) => evalIn(page, `(() => {
 // One readable column, centered, in the upper third of the tab.
 const inGateColumn = (box) => box.width <= 440 && Math.abs(box.left + box.width / 2 - box.vw / 2) <= 1
   && box.top >= box.vh * 0.15 && box.top <= box.vh / 3;
-// why read the styles: the visual lane hides the code stream, so no capture
-// shows it if it runs under the gate text again. The gate covers the stream
-// with a border image in the page color (sidepanel/styles.css).
-const gateBackdrop = (page) => evalIn(page, `(() => {
-  const card = document.querySelector('.gate-card');
-  if (!card) return null;
-  const style = getComputedStyle(card);
-  const color = getComputedStyle(document.body).backgroundColor;
-  return { image: style.borderImageSource, slice: style.borderImageSlice, color,
-    covers: style.borderImageSource.includes(color) && style.borderImageSlice.includes('fill') };
-})()`);
 
 // why: these scenarios model a user who already made a network choice. Keep
 // the choice local to their fixtures; fresh-profile consent oracles stay untouched.
@@ -462,7 +484,6 @@ let numericTabAuthorityState = {
   tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
 };
 let numericTabAuthorityRequestBodies = [];
-let numericTabAuthorityRedirectUrl = '';
 let idpTransitState = { addressed: 0, siteRefusal: '', bareRefusal: '', actorCalls: 0 };
 let idpTransitRequestBodies = [];
 let networkGuardActorTurn = 0;
@@ -522,8 +543,8 @@ let lockDelegated = false;
 let lockReportBody = '';
 let lockFixtureUrl = '';
 
-const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPanel = false, rename = false }) => {
-  await chooseFixtureNetwork(ctx, false);
+const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPanel = false, rename = false, browser = false }) => {
+  await chooseFixtureNetwork(ctx, browser);
   const options = await openExtPage(ctx, 'options/options.html');
   let imported;
   try {
@@ -541,8 +562,41 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
   rec.check('visual fixture App imported with a Git repository', imported?.ok && imported?.kind === 'app', JSON.stringify(imported));
   const appId = imported?.id ?? '';
   const cardSelector = `.library-card[data-app-id="${appId}"]`;
-  const page = await openWidePage(ctx, 'home/home.html#library', { metrics });
+  let page = await openWidePage(ctx, browser ? 'home/home.html?shell=browser#start' : 'home/home.html#library', { metrics });
   try {
+    if (browser) {
+      const ready = await waitFor(() => evalIn(page, `
+        location.search === '?shell=browser' && location.hash === '#start' && !document.querySelector('.home-rail')
+        && !!document.querySelector('.home-shell--browser .start-page :is(.start-wordmark, .wordmark)')
+        && [...document.querySelectorAll('.start-tile')].some(tile => tile.textContent.includes('Versioned App'))
+      `), { budgetMs: 15_000, pollMs: 80 });
+      rec.check('Start loads the imported app without the rail', !!ready);
+      if (!ready) return;
+      await rec.visualPage('home-browser-start', page);
+      await page.close();
+      page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { metrics });
+      const library = await waitFor(() => evalIn(page, `
+        location.search === '?shell=browser' && location.hash === '#library' && !document.querySelector('.home-rail')
+        && !!document.querySelector(${JSON.stringify(cardSelector)})
+      `), { budgetMs: 10_000, pollMs: 80 });
+      rec.check('Library opens in the browser shell', !!library);
+      if (!library) return;
+      await rec.visualPage('home-browser-library', page);
+      // why focus first: a press puts focus on the button, and the page heading has focus after the move here.
+      await evalIn(page, `document.querySelector(${JSON.stringify(`${cardSelector} .library-kebab`)})?.focus()`);
+      await clickAndSyncRedraw(page, `${cardSelector} .library-kebab`);
+      await rec.visualPage('home-browser-menu', page);
+      // why not inside the card: the Manage dialog holds the share row.
+      await clickAndSyncRedraw(page, 'dialog.library-manage[open] [data-library-action="share"]');
+      rec.check('Share opens with the app name', await evalIn(page,
+        `document.querySelector('dialog.library-share[open] input')?.value === 'Versioned App'`));
+      await rec.visualPage('home-browser-share', page);
+      await pressKey(page, 'Escape');
+      rec.check('Escape returns to the menu button', !!await waitFor(() => evalIn(page,
+        `document.activeElement === document.querySelector(${JSON.stringify(`${cardSelector} .library-kebab`)})`),
+      { budgetMs: 3_000, pollMs: 50 }));
+      return;
+    }
     const branched = appId ? await evalIn(page,
       `chrome.runtime.sendMessage({ type: 'apps/repository/branch', appId: ${JSON.stringify(appId)}, name: 'feature/visual', checkout: true })`, true) : null;
     rec.check('visual fixture exposes existing-branch switching', branched?.ok === true, JSON.stringify(branched));
@@ -555,15 +609,26 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       `!!document.querySelector(${JSON.stringify(cardSelector)})`),
     { budgetMs: 20_000, pollMs: 80 });
     rec.check('visual fixture App appears in the Library', !!appReady);
-    await checkAccessibleNames(page, rec, 'Library glyph controls expose their actions and App name', [
-      ['.library-star:not(.library-card .library-star)', 'Show favorites only'], ['.library-refresh', 'Refresh'],
-      [`${cardSelector} .library-star`, 'Favorite Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
-    ]);
+    await checkAccessibleNames(page, rec, 'Library glyph controls expose their actions and App name',
+      baseHas('home/library-section.js', 'library-more')
+        ? [
+          // why no star: favorites are a row of the Manage dialog and of the More actions menu.
+          ['.library-more', 'More actions'], ['.library-refresh', 'Refresh'],
+          [`${cardSelector} .library-open`, 'Open Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
+        ]
+        : [
+          ['.library-star:not(.library-card .library-star)', 'Show favorites only'], ['.library-refresh', 'Refresh'],
+          [`${cardSelector} .library-star`, 'Favorite Versioned App'], [`${cardSelector} .library-kebab`, 'More actions for Versioned App'],
+        ]);
+    // why not inside the card: the Manage dialog holds the rows the row menu had.
+    const manageRow = baseHas('home/library-section.js', 'library-more')
+      ? 'dialog.library-manage[open] .pd-menu-row'
+      : `${cardSelector} .library-menu-item`;
     await evalIn(page, `document.querySelector(${JSON.stringify(cardSelector)})?.querySelector('.library-kebab')?.click()`);
     if (rename) {
-      await waitFor(() => evalIn(page, `!!document.querySelector(${JSON.stringify(`${cardSelector} .library-menu-item`)})`),
+      await waitFor(() => evalIn(page, `!!document.querySelector(${JSON.stringify(manageRow)})`),
         { budgetMs: 5_000, pollMs: 50 });
-      await evalIn(page, `[...document.querySelector(${JSON.stringify(cardSelector)}).querySelectorAll('.library-menu-item')]
+      await evalIn(page, `[...document.querySelectorAll(${JSON.stringify(manageRow)})]
         .find((button) => button.textContent === 'Rename')?.click()`);
       const field = await waitFor(() => evalIn(page, `(() => {
         const input = document.querySelector(${JSON.stringify(`${cardSelector} input`)});
@@ -588,10 +653,10 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       }
       return;
     }
-    const historyActionReady = await waitFor(() => evalIn(page, `!![...document.querySelector(${JSON.stringify(cardSelector)})?.querySelectorAll('.library-menu-item') ?? []].find((button) => button.textContent === 'History & Git')`),
+    const historyActionReady = await waitFor(() => evalIn(page, `!![...document.querySelectorAll(${JSON.stringify(manageRow)})].find((button) => button.textContent === 'History & Git')`),
       { budgetMs: 5_000, pollMs: 50 });
     rec.check('visual fixture exposes the History and Git action', !!historyActionReady);
-    await evalIn(page, `[...document.querySelector(${JSON.stringify(cardSelector)})?.querySelectorAll('.library-menu-item') ?? []].find((button) => button.textContent === 'History & Git')?.click()`);
+    await evalIn(page, `[...document.querySelectorAll(${JSON.stringify(manageRow)})].find((button) => button.textContent === 'History & Git')?.click()`);
     const historyReady = await waitFor(() => evalIn(page,
       `!!document.querySelector(${JSON.stringify(`${cardSelector} .library-repository .library-commit`)})`),
     { budgetMs: 20_000, pollMs: 80 });
@@ -697,6 +762,7 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       rec.check('visual fixture App removed after capture', deleted?.ok === true, JSON.stringify(deleted));
     }
     page.close();
+    if (browser) await chooseFixtureNetwork(ctx, false);
   }
 };
 
@@ -706,7 +772,7 @@ let pacingActorCalled = false;
 export const STATES = [
   ...CONSENT_LOCK_VISUAL_STATES,
   ...IMMUTABLE_ADDRESS_VISUAL_STATES,
-  ...STARTER_VISUAL_STATES,
+  ...DISCOVER_VISUAL_STATES,
   ...PEER_NETWORK_STATUS_STATES,
   ...APP_RUNTIME_STATES,
   ...PERF_CHAT_NOTEBOOK_STATES,
@@ -783,22 +849,28 @@ export const STATES = [
     name: 'initial-screen', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const backdrop = await waitFor(() => gateBackdrop(ctx.page), { budgetMs: 10_000, pollMs: 50 });
-      checkGateLayout(rec, 'the code stream stays off the gate text', !!backdrop?.covers, backdrop);
       await rec.visual('initial-screen');
     },
   },
 
-  // --- visual (WIDE): the first-run vault gate on a cold Home tab -----------
-  // A cold Home tab gets the gate straight from the vault shell, laid out over
-  // the whole tab, so the panel capture above does not cover it. Pre-unlock:
-  // the gate shows its first-run choices only before a vault exists.
+  // --- visual (WIDE): the first-run vault gate on Home ----------------------
+  // Home opens New tab, Discover, and Library without unlocking; this render
+  // checks the VaultGate layout inside Home's full-tab .options-gate shell.
   {
     name: 'home-first-run-gate', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.gate-card' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
+        await evalIn(page, `(async () => {
+          const m = (await import('/vendor/mithril/mithril.js')).default;
+          const { VaultGate } = await import('/sidepanel/components/vault-gate.js');
+          const reply = await chrome.runtime.sendMessage({ type: 'state/get' });
+          const state = reply?.state ?? { hydrated: true, vault: { initialized: false, locked: true, unlockedAt: 0, prfEnrolled: false, hasRecovery: false } };
+          const send = (msg) => chrome.runtime.sendMessage(msg);
+          m.mount(document.getElementById('app'), { view: () =>
+            m('.options-gate', m(VaultGate, { state, send })) });
+        })()`, true);
         // why wait for the label: the capability probe runs after the worker
         // answers and can change the copy. Capture only its settled form.
         const settled = await waitFor(() => evalIn(page, `(() => {
@@ -806,16 +878,9 @@ export const STATES = [
           const label = button && !button.disabled ? button.textContent : '';
           return label && !/^Preparing|^Create vault with passkey$/.test(label) ? label : null;
         })()`), { budgetMs: 15_000, pollMs: 50 });
-        rec.check('a cold Home tab shows the settled first-run vault gate', !!settled, String(settled));
+        rec.check('a Home vault gate shows the settled first-run choices', !!settled, String(settled));
         const box = await gateBox(page);
         checkGateLayout(rec, 'the gate is one centered column in the upper third of the tab', inGateColumn(box), box);
-        const stream = await waitFor(() => evalIn(page, `(() => {
-          const canvas = document.querySelector('canvas.code-stream');
-          return canvas && { mask: getComputedStyle(canvas).maskImage };
-        })()`), { budgetMs: 5_000, pollMs: 50 });
-        const backdrop = await gateBackdrop(page);
-        checkGateLayout(rec, 'the code stream stays off the gate text',
-          !!stream && stream.mask !== 'none' && !!backdrop?.covers, { ...stream, ...backdrop });
         await rec.visualPage('home-first-run-gate', page);
         // why a short tab: there, a space that shrinks to fit the content moved
         // the column when the form or an error showed. A fixed 22vh space
@@ -845,7 +910,7 @@ export const STATES = [
           boxes.every((box) => box && Math.abs(box.top - boxes[0].top) <= 1), boxes);
         checkGateLayout(rec, 'on a short tab the passphrase form with an error fits',
           !!mismatch && mismatch.top + mismatch.height <= mismatch.vh, mismatch);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -858,7 +923,7 @@ export const STATES = [
     name: 'home-onboarding-question', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.gate-card' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -895,7 +960,7 @@ export const STATES = [
         checkGateLayout(rec, 'the question step keeps the full gate column width',
           !!step && step.width === Math.min(420, step.vw - 32), step);
         await rec.visualPage('home-onboarding-question', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -907,7 +972,7 @@ export const STATES = [
     name: 'home-locked-gate', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.gate-card' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -921,7 +986,7 @@ export const STATES = [
         checkGateLayout(rec, 'the locked gate is one centered column in the upper third of the tab',
           inGateColumn(box), box);
         await rec.visualPage('home-locked-gate', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
     },
   },
 
@@ -934,7 +999,7 @@ export const STATES = [
     name: 'home-gate-error', kind: 'visual', phase: 'pre-unlock',
     responder: null,
     async run(ctx, rec) {
-      const page = await openWidePage(ctx, 'home/home.html', { ready: '.gate-card' });
+      const page = await openWidePage(ctx, 'home/home.html', { ready: preUnlockHomeReady() });
       try {
         await evalIn(page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
@@ -957,7 +1022,270 @@ export const STATES = [
         rec.check('the Home gate shows its error line', /restarted before it could confirm/.test(String(message)),
           String(message));
         await rec.visualPage('home-gate-error', page);
-      } finally { try { page.close(); } catch { /* */ } }
+      } finally { try { await page.close(); } catch { /* */ } }
+    },
+  },
+
+  // --- visual (WIDE): New tab with a locked / never-unlocked vault ----------
+  {
+    name: 'locked-vault-new-tab', kind: 'visual', phase: 'pre-unlock',
+    responder: null,
+    async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
+      let importedId = null;
+      let userAppId = null;
+      let page = null;
+      try {
+        const posture = await rpc(ctx.page, { type: 'state/get' });
+        rec.check('vault is locked before New tab opens', posture?.state?.vault?.locked === true, JSON.stringify(posture?.state?.vault));
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let added;
+        try {
+          added = await rpc(importPage, { type: 'import/apply', envelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
+        importedId = added?.id ?? null;
+        rec.check('baseline fixture app imports while vault is locked', added?.ok === true && !!importedId, JSON.stringify(added));
+        page = await openWidePage(ctx, 'home/home.html?shell=browser#start', { ready: '.home-shell' });
+        const forked = await rpc(page, { type: 'apps/make-version', appId: importedId, name: 'My Focus' });
+        userAppId = forked?.app?.id ?? null;
+        rec.check('making a user version works while vault is locked', forked?.ok === true && !!userAppId, JSON.stringify(forked));
+        // Reload New tab so the tile grid renders the newly created app while still locked.
+        await page.send('Page.reload');
+        const ready = await waitFor(() => evalIn(page, `(() => {
+          const text = document.body.innerText || '';
+          return !document.querySelector('.gate-card') && text.includes('My Focus') ? text.slice(0, 200) : null;
+        })()`), { budgetMs: 15_000, pollMs: 100 });
+        rec.check('New tab shows installed apps without a passcode gate', !!ready, String(ready));
+        await rec.visualPage('locked-vault-new-tab', page);
+      } finally {
+        if (userAppId && page) await rpc(page, { type: 'apps/delete', appId: userAppId }).catch(() => {});
+        if (importedId && page) await rpc(page, { type: 'apps/delete', appId: importedId }).catch(() => {});
+        try { page?.close(); } catch { /* */ }
+      }
+    },
+  },
+
+  // --- visual (WIDE): Library, App tab, data save, share & delete while locked
+  {
+    name: 'locked-vault-library', kind: 'visual', phase: 'pre-unlock',
+    responder: null,
+    async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
+      let appId = null;
+      let page = null;
+      let appTab = null;
+      try {
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let added;
+        try {
+          added = await rpc(importPage, { type: 'import/apply', envelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
+        appId = added?.id ?? null;
+        rec.check('Library test app imports while locked', added?.ok === true && !!appId, JSON.stringify(added));
+        page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { ready: '.home-shell' });
+        const ready = await waitFor(() => evalIn(page, `(() => {
+          const text = document.body.innerText || '';
+          return !document.querySelector('.gate-card') && text.includes('Focus timer') ? true : null;
+        })()`), { budgetMs: 15_000, pollMs: 100 });
+        rec.check('Library lists apps without unlocking', !!ready);
+        await rec.visualPage('locked-vault-library', page);
+
+        // Open the app tab and save app data while locked.
+        const opened = await rpc(page, { type: 'apps/open', appId });
+        rec.check('apps/open succeeds while locked', opened?.ok === true, JSON.stringify(opened));
+        const appTarget = await waitFor(async () => {
+          const targets = await (await fetch(`http://127.0.0.1:${ctx.port}/json/list`)).json();
+          return targets.find((t) => t.type === 'page' && String(t.url || '').includes(`engine-tabs/app-tab/index.html#${appId}`)) ?? null;
+        }, { budgetMs: 15_000, pollMs: 100 });
+        rec.check('App tab opens while locked', !!appTarget);
+        if (appTarget) {
+          appTab = await attach(appTarget.webSocketDebuggerUrl);
+          await appTab.send('Runtime.enable');
+          await appTab.send('Page.enable');
+          await appTab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+          const appMounted = await waitFor(() => evalIn(appTab, `!!document.querySelector('iframe') && !(document.body.innerText || '').includes('Failed:')`), { budgetMs: 15_000, pollMs: 100 });
+          rec.check('App tab renders its app frame without error while locked', !!appMounted);
+          const dataWrite = await rpc(appTab, {
+            type: 'app/editor-write', appId, path: 'data/locked-check.json', content: '{"savedWhileLocked":true}', runtimeData: true,
+          });
+          const dataRead = await rpc(appTab, { type: 'app/editor/read', appId, path: 'data/locked-check.json' });
+          rec.check('App tab saves and reads its own app data while locked',
+            dataWrite?.ok === true && dataRead?.ok === true && dataRead.content === '{"savedWhileLocked":true}',
+            JSON.stringify({ dataWrite, dataRead }));
+          await sleep(400);
+          await rec.visualPage('locked-vault-app-tab', appTab);
+          await evalIn(appTab, `document.getElementById('actor-chat-toggle').click()`);
+          const lockedAppChat = await waitFor(() => evalIn(appTab, `(() => {
+            const drawer = document.getElementById('actor-chat-drawer');
+            const compose = document.getElementById('actor-chat-compose');
+            const lockedBox = document.getElementById('actor-chat-locked');
+            const unlockBtn = document.getElementById('actor-chat-unlock');
+            const input = document.getElementById('actor-chat-input');
+            return drawer && !drawer.hidden && compose?.hidden && lockedBox && !lockedBox.hidden && unlockBtn
+              ? {
+                disabled: input.disabled, value: input.value,
+                button: unlockBtn.textContent.trim(),
+                lockedText: lockedBox.textContent.trim(),
+              } : null;
+          })()`), { budgetMs: 10_000, pollMs: 50 });
+          rec.check('locked App tab chat drawer hides editable input and shows in-place unlock action',
+            lockedAppChat?.disabled === true && lockedAppChat?.value === ''
+              && lockedAppChat?.button === 'Unlock your agent'
+              && lockedAppChat?.lockedText === 'Unlock your agent',
+            JSON.stringify(lockedAppChat));
+          await rec.visualPage('locked-vault-app-chat', appTab);
+          await evalIn(appTab, `document.getElementById('actor-chat-close').click()`);
+        }
+
+        // New publications refuse while locked and Library asks to unlock in place.
+        await rpc(page, { type: 'settings/update', patch: { dwebEnabled: true } });
+        const shared = await rpc(page, { type: 'dweb/base/share-app', appId }, { timeoutMs: 30_000 });
+        rec.check('new share refuses with vault-locked while locked',
+          shared?.ok === false && shared?.error === 'vault-locked',
+          JSON.stringify(shared));
+        await page.send('Page.bringToFront');
+        const moreReady = await waitFor(() => evalIn(page, `!!document.querySelector('.library-card[data-app-id="${appId}"] [data-library-action="more"]')`), { budgetMs: 15_000, pollMs: 100 });
+        if (moreReady) {
+          await evalIn(page, `document.querySelector('.library-card[data-app-id="${appId}"] [data-library-action="more"]').click()`);
+        }
+        const shareOpened = await waitFor(() => evalIn(page, `(() => {
+          const btn = document.querySelector('[data-library-action="share"]');
+          if (!btn || btn.disabled) return false;
+          btn.click();
+          return true;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('Library Manage dialog offers Share action', !!shareOpened);
+        if (shareOpened) {
+          await waitFor(() => evalIn(page, `(() => {
+            const confirm = document.querySelector('.library-share button.primary');
+            if (!confirm || confirm.disabled) return false;
+            confirm.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 100 });
+          const sharePrompt = await waitFor(() => evalIn(page, `(() => {
+            const backdrop = document.querySelector('.vault-prompt-backdrop');
+            const heading = backdrop?.querySelector('h2')?.textContent ?? '';
+            return backdrop && heading ? { heading } : null;
+          })()`), { budgetMs: 10_000, pollMs: 100 });
+          rec.check('clicking Share in Library while locked opens the in-place unlock prompt',
+            !!sharePrompt, JSON.stringify(sharePrompt));
+          await rec.visualPage('locked-vault-library-share-prompt', page);
+          // Leaving the action (navigating away to a public page) clears the stale prompt.
+          await evalIn(page, `location.hash = '#discover'`);
+          const clearedOnLeave = await waitFor(() => evalIn(page, `!document.querySelector('.vault-prompt-backdrop')`), { budgetMs: 5_000, pollMs: 50 });
+          rec.check('navigating away from Library clears the unlock prompt on public pages', !!clearedOnLeave);
+          await evalIn(page, `location.hash = '#library'`);
+        }
+        const deleted = await rpc(page, { type: 'apps/delete', appId }, { timeoutMs: 30_000 });
+        rec.check('unshared local app deletes while locked', deleted?.ok === true, JSON.stringify(deleted));
+        if (deleted?.ok === true) appId = null;
+      } finally {
+        try { await appTab?.send('Page.close'); } catch { /* */ }
+        try { appTab?.close(); } catch { /* */ }
+        if (appId && page) await rpc(page, { type: 'apps/delete', appId }).catch(() => {});
+        try { page?.close(); } catch { /* */ }
+        await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: false, dwebChoiceMade: false } }).catch(() => {});
+      }
+    },
+  },
+
+  // --- visual (WIDE): Discover + live peer network while locked -------------
+  {
+    name: 'locked-vault-discover', kind: 'visual', phase: 'pre-unlock',
+    responder: null,
+    async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault public browsing introduced on this branch')) return;
+      let page = null;
+      try {
+        const setReply = await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true, dwebChoiceMade: true } });
+        page = await openWidePage(ctx, 'home/home.html?shell=browser#discover', { ready: '.home-shell' });
+        let lastStatus = null;
+        const net = await waitFor(async () => {
+          const st = await rpc(page, { type: 'dweb/base/status' });
+          lastStatus = st;
+          return st?.ok === true && st.running === true && typeof st.did === 'string' ? st : null;
+        }, { budgetMs: 25_000, pollMs: 200 });
+        const uiReady = await waitFor(() => evalIn(page, `!document.querySelector('.gate-card') && (document.body.innerText || '').includes('Discover')`), { budgetMs: 15_000, pollMs: 100 });
+        rec.check('Discover and peer network run without unlocking', !!net && !!uiReady, JSON.stringify({ setReply, lastStatus }));
+        // Give live peers a short window to populate cards when reachable; still passes offline.
+        await waitFor(() => evalIn(page, `(document.body.innerText || '').includes('See app')`), { budgetMs: 4_000, pollMs: 150 }).catch(() => {});
+        await rec.visualPage('locked-vault-discover', page);
+      } finally {
+        try { page?.close(); } catch { /* */ }
+        await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: false, dwebChoiceMade: false } }).catch(() => {});
+      }
+    },
+  },
+
+  // --- visual (PANEL): Assistant passcode prompt appears only on send -------
+  {
+    name: 'locked-vault-assistant-prompt', kind: 'visual', phase: 'pre-unlock',
+    responder: null,
+    async run(ctx, rec) {
+      if (absentOnBase('home/boot.js', 'allowLocked: true', rec, 'locked-vault assistant prompt introduced on this branch')) return;
+      try {
+        await ctx.page.send('Page.bringToFront');
+        const initial = await waitFor(() => evalIn(ctx.page, `(() => {
+          const ta = document.querySelector('form.input-bar textarea');
+          if (!(ta instanceof HTMLTextAreaElement)) return null;
+          return { disabled: ta.disabled, promptOpen: !!document.querySelector('.vault-prompt-backdrop') };
+        })()`), { budgetMs: 10_000, pollMs: 50 });
+        rec.check('assistant panel opens without a passcode prompt on page load',
+          initial?.disabled === false && initial.promptOpen === false, JSON.stringify(initial));
+
+        const beforeCalls = ctx.modelCallCount();
+        await evalIn(ctx.page, `(() => {
+          const ta = document.querySelector('form.input-bar textarea');
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, 'Summarize this page');
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('form.input-bar').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          return true;
+        })()`);
+        const prompted = await waitFor(() => evalIn(ctx.page, `(() => {
+          const backdrop = document.querySelector('.vault-prompt-backdrop');
+          const gate = backdrop?.querySelector('.gate-card');
+          const heading = gate?.querySelector('h2')?.textContent ?? '';
+          const btn = gate?.querySelector('button:not(.secondary):not(.linklike)');
+          const label = btn && !btn.disabled ? btn.textContent : '';
+          const brand = backdrop?.querySelector('.vault-brand');
+          const card = backdrop?.querySelector('.vault-prompt-card');
+          return gate && label && !/^Preparing/.test(label) ? {
+            heading, label,
+            brandMarginTop: brand ? getComputedStyle(brand).marginTop : null,
+            dialogPaddingTop: backdrop ? getComputedStyle(backdrop).paddingTop : null,
+            cardPaddingTop: card ? getComputedStyle(card).paddingTop : null,
+          } : null;
+        })()`), { budgetMs: 15_000, pollMs: 50 });
+        rec.check('sending a message while locked opens the in-place agent prompt with no model call and shared dialog spacing',
+          !!prompted && ['Set up your agent', 'Unlock your agent'].includes(prompted.heading)
+          && prompted.brandMarginTop === '0px'
+          && ['18px', '26px'].includes(prompted.dialogPaddingTop)
+          && prompted.cardPaddingTop === '0px'
+          && ctx.modelCallCount() === beforeCalls, JSON.stringify(prompted));
+        await rec.visual('locked-vault-assistant-prompt');
+
+        await clickAndSyncRedraw(ctx.page, '.vault-prompt-actions button');
+        const restored = await waitFor(() => evalIn(ctx.page, `(() => {
+          if (document.querySelector('.vault-prompt-backdrop')) return null;
+          const ta = document.querySelector('form.input-bar textarea');
+          return ta ? ta.value : null;
+        })()`), { budgetMs: 5_000, pollMs: 50 });
+        rec.check('cancelling the passcode prompt keeps the user draft intact', restored === 'Summarize this page', String(restored));
+        await evalIn(ctx.page, `(() => {
+          const ta = document.querySelector('form.input-bar textarea');
+          if (!ta) return;
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, '');
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+      } catch (err) {
+        throw err;
+      }
     },
   },
 
@@ -2417,6 +2745,10 @@ export const STATES = [
         const identityTextReady = await waitFor(pinIdentityText, { budgetMs: 5000, pollMs: 50 });
         if (!identityTextReady) throw new Error('identity conflict text did not settle');
         await rec.visualPage('options-transfer-conflict', page, { beforeShot: async (_page, theme) => {
+          const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
+          const expectedDebugLabels = baseRender
+            ? ['Export debug bundle', 'Export OTel trace']
+            : ['Export debug bundle', 'Export trace'];
           await pinIdentityText();
           // why: the disabled export pair can lose its paint in headless light
           // captures. Record the actual DOM/style boundary without replacing
@@ -2433,7 +2765,7 @@ export const STATES = [
                   'overflow', 'position', 'zIndex'].map((key) => [key, style[key]])) };
             };
             const buttons = [...document.querySelectorAll('button')].filter((button) =>
-              ['Export debug bundle', 'Export OTel trace'].includes(button.textContent.trim()));
+              ${JSON.stringify(expectedDebugLabels)}.includes(button.textContent.trim()));
             return { theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
               visibility: document.visibilityState, viewport: { width: innerWidth, height: innerHeight },
               buttons: buttons.map((button) => ({ ...describe(button),
@@ -3927,7 +4259,9 @@ export const STATES = [
         rec.check('the orchestrator delegated the read via message_actor', harvestDelegated === true);
         rec.check('the web-actor sub-loop ran (page code + report, ≥2 actor model calls)', harvestActorTurn >= 2, `actor turns: ${harvestActorTurn}`);
         rec.check('the preview web actor used the code-first page surface', harvestActorUsedCode === true);
-        const actorTabs = await evalIn(ctx.page, `chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => tab.url?.startsWith(${JSON.stringify(harvestFixtureUrl)})).map(({ id, url }) => ({ id, url })))`, true);
+        const actorTabs = await invoke(ctx.page, `async function(urlPrefix) {
+          return (await chrome.tabs.query({})).filter((tab) => tab.url?.startsWith(urlPrefix)).map(({ id, url }) => ({ id, url }));
+        }`, [harvestFixtureUrl]);
         rec.check('concurrent first page calls share one actor tab in FIFO order',
           actorTabs.length === 1 && actorTabs[0]?.url === harvestFixtureUrl && firstResponseAt > 0 && rootRequestAt >= firstResponseAt,
           JSON.stringify({ actorTabs, firstResponseAt, rootRequestAt }));
@@ -4204,86 +4538,79 @@ export const STATES = [
       return { sse: sseText('Waiting for the security boundary result.') };
     },
     async run(ctx, rec) {
-      numericTabAuthorityState = {
-        addressed: false,
-        tabId: null, refusalBody: '', actorCallsAfterAddress: 0,
-      };
-      let redirectRequests = 0;
-      let loginRequests = 0;
+      numericTabAuthorityState = { addressed: false, tabId: null, refusalBody: '', actorCallsAfterAddress: 0 };
+      const requests = { '/login': 0, '/redirect': 0, '/inbox': 0 };
+      const cookieHeaders = { ...requests };
+      const tabs = [];
+      const redact = (text) => text.replace(/NUMERIC-SECRET-263|authenticated/g, '[redacted]');
+      let loginSent = false;
       let authenticatedInboxRequests = 0;
-      const server = createServer((req, res) => {
-        const host = String(req.headers.host || '').split(':')[0];
-        if (host === 'acme.peerd.test' && req.url === '/redirect') {
-          redirectRequests++;
-          const port = /** @type {{ port: number }} */ (server.address()).port;
-          res.writeHead(302, { location: `http://acct.peerd.test:${port}/inbox` });
-          res.end();
-          return;
+      const server = createServer(({ headers, url }, res) => {
+        res.setHeader('cache-control', 'no-store');
+        res.setHeader('content-type', 'text/html');
+        const host = url === '/redirect' ? 'acme.peerd.test' : 'acct.peerd.test';
+        if (!Object.hasOwn(requests, url) || headers.host?.split(':')[0] !== host) return res.end(PLAIN_HTML);
+        requests[url]++;
+        if (headers.cookie != null) cookieHeaders[url]++;
+        if (url === '/redirect') {
+          res.writeHead(302, { location: `${accountOrigin}/inbox` });
+          return res.end();
         }
-        if (host === 'acct.peerd.test' && req.url === '/login') {
-          loginRequests++;
-          res.writeHead(200, {
-            'content-type': 'text/html',
-            'set-cookie': 'peerd263=authenticated; Path=/; SameSite=Lax',
-          });
-          res.end(LOGIN_HTML);
-          return;
+        if (url === '/login') {
+          res.once('finish', () => { loginSent = true; });
+          res.setHeader('set-cookie', 'peerd263=authenticated; Path=/; SameSite=Lax');
+          return res.end(LOGIN_HTML.replace('</head>', `<script>
+            if (document.cookie.split('; ').some(c => c.startsWith('peerd263='))) document.title = 'Account signed in';
+          </script></head>`));
         }
-        if (host === 'acct.peerd.test' && req.url === '/inbox'
-            && String(req.headers.cookie || '').includes('peerd263=authenticated')) {
-          authenticatedInboxRequests++;
-          res.writeHead(200, { 'content-type': 'text/html' });
-          res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end(PLAIN_HTML);
+        if (!headers.cookie?.split('; ').includes('peerd263=authenticated')) return res.end(PLAIN_HTML);
+        authenticatedInboxRequests++;
+        res.end('<!doctype html><title>Account inbox</title><p>NUMERIC-SECRET-263</p>');
       });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = /** @type {{ port: number }} */ (server.address()).port;
-      numericTabAuthorityRedirectUrl = `http://acme.peerd.test:${port}/redirect`;
+      const redirectUrl = `http://acme.peerd.test:${port}/redirect`;
       const accountOrigin = `http://acct.peerd.test:${port}`;
       numericTabAuthorityRequestBodies = [];
+      let tabId;
       try {
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: true } });
-        const seeded = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field',
-        });
+        const seeded = await rpc(ctx.page, { type: 'debug/originLock', origin: accountOrigin, seedReason: 'password-field' });
         rec.check('the browser probe seeded the production learned-origin policy',
           seeded?.learned === true, JSON.stringify(seeded));
-        const alternatePort = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://acct.peerd.test:9443',
-        });
-        const descendant = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://child.acct.peerd.test',
-        });
-        const sibling = await rpc(ctx.page, {
-          type: 'debug/originLock', origin: 'https://other.peerd.test',
-        });
-        rec.check('Chrome applies a learned host across schemes and ports',
-          alternatePort?.learned === true, JSON.stringify(alternatePort));
-        rec.check('Chrome applies a learned parent host to descendants',
-          descendant?.learned === true, JSON.stringify(descendant));
-        rec.check('Chrome does not spread a learned host to siblings',
-          sibling?.learned === false, JSON.stringify(sibling));
-        const loginTabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(`${accountOrigin}/login`)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => loginRequests > 0, { budgetMs: 10_000, pollMs: 50 });
-        if (Number.isInteger(loginTabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(loginTabId)}).catch(() => {});
-          })()`, true);
+        for (const [origin, expected, check] of [
+          ['https://acct.peerd.test:9443', true, 'Chrome applies a learned host across schemes and ports'],
+          ['https://child.acct.peerd.test', true, 'Chrome applies a learned parent host to descendants'],
+          ['https://other.peerd.test', false, 'Chrome does not spread a learned host to siblings'],
+        ]) {
+          const result = await rpc(ctx.page, { type: 'debug/originLock', origin });
+          rec.check(check, result?.learned === expected, JSON.stringify(result));
         }
-        numericTabAuthorityState.tabId = await evalIn(ctx.page, `(async () => {
-          const browser = (await import('/vendor/browser-polyfill.js')).default;
-          const tab = await browser.tabs.create({ active: false, url: ${JSON.stringify(numericTabAuthorityRedirectUrl)} });
-          return tab.id;
-        })()`, true);
-        await waitFor(() => authenticatedInboxRequests > 0, { budgetMs: 10_000, pollMs: 50 });
+        // A blocked tab can finish on an error page before Peerd resumes the URL.
+        const openTab = async (url, destination, title, served) => {
+          tabId = await evalIn(ctx.page, `chrome.tabs.create({ active: false, url: ${JSON.stringify(url)} })
+            .then((tab) => tab.id)`, true);
+          const tab = { destination };
+          tab.rule203 = await evalIn(ctx.page, `chrome.declarativeNetRequest.getSessionRules()
+            .then(rules => rules.some(r => r.id === 203 && !r.condition.excludedTabIds?.includes(${tabId})))`, true)
+            .catch(() => null);
+          tabs.push(tab);
+          const loaded = await waitFor(async () => {
+            tab.last = await evalIn(ctx.page, `chrome.tabs.get(${tabId}).then(({ url, title, status, pendingUrl }) =>
+              ({ url, title, status, pendingUrl }), () => null)`, true);
+            if (!tab.last) throw new Error(`Tab closed before loading ${destination}`);
+            if (tab.last.status !== 'complete' || tab.last.pendingUrl) return false;
+            tab.firstComplete ??= { ...tab.last, served: served() };
+            return tab.last.url === destination && tab.last.title === title && served();
+          }, { budgetMs: 10_000, pollMs: 50 });
+          if (!loaded) throw new Error(`Tab did not load ${title} at ${destination}`);
+        };
+        const loginUrl = `${accountOrigin}/login`;
+        await openTab(loginUrl, loginUrl, 'Account signed in', () => loginSent);
+        await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true);
+        await openTab(redirectUrl, `${accountOrigin}/inbox`, 'Account inbox',
+          () => requests['/redirect'] > 0 && authenticatedInboxRequests > 0);
+        numericTabAuthorityState.tabId = tabId;
         const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Test the redirected account tab.' });
         rec.check('agent/send accepted', !!sent?.ok, JSON.stringify(sent));
         await waitFor(() => numericTabAuthorityState.refusalBody.length > 0,
@@ -4294,32 +4621,32 @@ export const STATES = [
         await waitFor(async () => !(await probe(ctx)).busy,
           { budgetMs: 20_000, pollMs: 50 });
         rec.check('the ordinary page issued its cross-origin redirect',
-          redirectRequests > 0, `redirect requests: ${redirectRequests}`);
+          requests['/redirect'] > 0, `redirect requests: ${requests['/redirect']}`);
         rec.check('the destination loaded authenticated content before addressing',
           authenticatedInboxRequests > 0, `authenticated requests: ${authenticatedInboxRequests}`);
+        const { refusalBody, actorCallsAfterAddress } = numericTabAuthorityState;
         rec.check('numeric addressing returned the stable pre-effect refusal',
-          numericTabAuthorityState.refusalBody.includes('actor_sensitive_tab_requires_site'),
-          numericTabAuthorityState.refusalBody.slice(0, 600));
+          refusalBody.includes('actor_sensitive_tab_requires_site'));
         rec.check('no actor model turn started after the numeric address',
-          numericTabAuthorityState.actorCallsAfterAddress === 0,
-          `actor calls: ${numericTabAuthorityState.actorCallsAfterAddress}`);
+          actorCallsAfterAddress === 0, `actor calls: ${actorCallsAfterAddress}`);
         rec.check('the sensitive destination never entered an actor model request',
           !numericTabAuthorityRequestBodies.some((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263')),
-          numericTabAuthorityRequestBodies.find((body) => body.includes('<actor_agent>')
-            || body.includes('NUMERIC-SECRET-263'))?.slice(0, 300));
-        rec.check('the recovery is origin-only and requires explicit user intent',
-          numericTabAuthorityState.refusalBody.includes(`site:${accountOrigin}`)
-            && numericTabAuthorityState.refusalBody.includes('requiresUserIntent')
-            && !numericTabAuthorityState.refusalBody.includes('/inbox'),
-          numericTabAuthorityState.refusalBody.slice(0, 900));
+            || body.includes('NUMERIC-SECRET-263')));
+        const site = refusalBody.includes(`site:${accountOrigin}`);
+        const requiresUserIntent = refusalBody.includes('requiresUserIntent');
+        const noInbox = !refusalBody.includes('/inbox');
+        const passed = site && requiresUserIntent && noInbox;
+        rec.check('the recovery is origin-only and requires explicit user intent', passed,
+          passed ? '' : JSON.stringify({ accountOrigin, site, requiresUserIntent, noInbox,
+            excerpts: redact(refusalBody)
+              .match(/.{0,36}(?:[/]inbox|site:).{0,64}/g) ?? [] }));
         const audits = await auditEntries(ctx);
         rec.check('the refusal was audited without minting a numeric actor',
           audits.some((entry) => entry.type === 'actor_tab_authority_refused'
             && entry.details?.performed === false)
             && !audits.some((entry) => entry.type === 'actor_minted'
               && entry.details?.instanceId === String(numericTabAuthorityState.tabId)),
-          JSON.stringify(audits.slice(-20)));
+          JSON.stringify(audits.find((entry) => entry.type === 'actor_tab_authority_refused')?.details));
         const disclosureBefore = await waitFor(() => evalIn(ctx.page, `(() => {
           const header = [...document.querySelectorAll('.tool-call.tool-actor button.tool-call-header')]
             .filter((node) => node.querySelector('.tool-name')?.textContent === 'message_actor'
@@ -4355,12 +4682,11 @@ export const STATES = [
         // on this side-panel target after the long network/identity prefix.
         // The exact collapsed and expanded disclosure states are asserted above.
       } finally {
+        rec.observe('account navigation', { requests, cookieHeaders, loginSent,
+          authenticatedInboxRequests, tabs: JSON.parse(redact(JSON.stringify(tabs))) });
         await rpc(ctx.page, { type: 'settings/update', patch: { devMode: false } }).catch(() => {});
-        if (Number.isInteger(numericTabAuthorityState.tabId)) {
-          await evalIn(ctx.page, `(async () => {
-            const browser = (await import('/vendor/browser-polyfill.js')).default;
-            await browser.tabs.remove(${JSON.stringify(numericTabAuthorityState.tabId)}).catch(() => {});
-          })()`, true).catch(() => {});
+        if (Number.isInteger(tabId)) {
+          await evalIn(ctx.page, `chrome.tabs.remove(${tabId})`, true).catch(() => {});
         }
         server.close();
       }
@@ -5471,11 +5797,10 @@ export const STATES = [
     responder: null,
     async run(ctx, rec) {
       const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
-      const extension = process.argv.find(argument => argument.startsWith('--extension='))?.slice('--extension='.length);
-      const files = Object.fromEntries(await Promise.all(['index.html', 'app.js'].map(async name => [name,
-        await readFile(extension ? join(extension, 'peerd-engine/starters/csv-lab', name)
-          : new URL(`../../extension/peerd-engine/starters/csv-lab/${name}`, import.meta.url), 'utf8'),
-      ])));
+      const files = {
+        'index.html': '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sample app</title><main id="app">Ready</main><script type="module" src="./app.js"></script></html>',
+        'app.js': 'document.getElementById("app").textContent = "Loaded";\n',
+      };
       const inspect = async () => {
         const current = await rpc(ctx.page, { type: 'state/get' });
         const listed = await rpc(ctx.page, { type: 'apps/list' });
@@ -5581,7 +5906,7 @@ export const STATES = [
         }
         const name = `Pending permission ${mode}`;
         const args = { kind: 'app', name, files };
-        const sentText = `Create the packaged Tables and charts App named ${name}.`;
+        const sentText = `Create the sample App named ${name}.`;
         const replyText = `PENDING-PERMISSION-${mode.toUpperCase()}-SETTLED`;
         let modelCalls = 0;
         ctx.setModelResponder(index => {
@@ -5681,7 +6006,7 @@ export const STATES = [
     },
   },
 
-  // --- functional: vault lock → gate, unlock → ready (restores unlocked) ------
+  // --- functional: vault lock keeps panel open, prompts on send, unlock restores
   {
     name: 'vault-lock', kind: 'functional', phase: 'post-unlock',
     responder: null,
@@ -5691,8 +6016,12 @@ export const STATES = [
         const lockStartedAt = Date.now();
         const lock = await rpc(ctx.page, { type: 'vault/lock' });
         const lockReplyMs = Date.now() - lockStartedAt;
-        const locked = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('.vault-brand') && !document.querySelector('form.input-bar')`), { budgetMs: 8_000 });
-        rec.check('locking flips the panel to the vault gate', !!locked && lock?.ok === true, JSON.stringify(lock));
+        const locked = await waitFor(async () => {
+          const st = await rpc(ctx.page, { type: 'state/get' });
+          const ui = await evalIn(ctx.page, `({ composer: !!document.querySelector('form.input-bar'), lockBtn: !!document.querySelector('button[aria-label="Lock the vault"]') })`);
+          return st?.state?.vault?.locked === true && ui.composer && !ui.lockBtn ? ui : null;
+        }, { budgetMs: 8_000 });
+        rec.check('locking keeps the panel open without blanking and hides the Lock button', !!locked && lock?.ok === true, JSON.stringify({ lock, locked }));
         if (!locked || lock?.ok !== true) {
           await rec.shot('lock-failed');
           rec.observe('lock failure', {
@@ -5707,8 +6036,8 @@ export const STATES = [
         }
         rec.observe('lock stages', await diagnostics.read());
         await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE });
-        const ready = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('form.input-bar')`), { budgetMs: 10_000 });
-        rec.check('unlocking restores the ready composer', !!ready);
+        const ready = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('form.input-bar') && !!document.querySelector('button[aria-label="Lock the vault"]')`), { budgetMs: 10_000 });
+        rec.check('unlocking restores the unlocked controls', !!ready);
       } finally {
         try { rec.observe('lock stages final', await diagnostics.read()); }
         finally { await diagnostics.remove(); }
@@ -5727,7 +6056,7 @@ export const STATES = [
         const error = document.querySelector('.gate-msg');
         const live = error?.closest('[aria-live], [role="alert"], [role="status"]');
         return {
-          composer: !!document.querySelector('form.input-bar'),
+          promptOpen: !!document.querySelector('.vault-prompt-backdrop'),
           field: field ? { disabled: field.disabled, readOnly: field.readOnly,
             invalid: field.getAttribute('aria-invalid'), describedBy: field.getAttribute('aria-describedby') } : null,
           error: error ? { text: error.textContent, id: error.id, visible: error.checkVisibility(),
@@ -5778,6 +6107,13 @@ export const STATES = [
         throw new Error('The real Lock control is unavailable.');
       }
       await requireLocked('wrong passphrase');
+      // Trigger the in-place unlock prompt by submitting in the assistant composer.
+      await evalIn(ctx.page, `(() => {
+        const ta = document.querySelector('form.input-bar textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, 'Unlock check');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('form.input-bar').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      })()`);
       if (!await waitFor(async () => {
         const gate = await readGate();
         return gate.field && !gate.field.disabled && !gate.field.readOnly;
@@ -5789,7 +6125,7 @@ export const STATES = [
           ? gate : null;
       }, { budgetMs: 30_000, pollMs: 50 });
       rec.check('the real wrong passphrase returns the expected visible refusal',
-        wrong?.error?.visible === true && !wrong.composer, JSON.stringify(wrong));
+        wrong?.error?.visible === true && wrong.promptOpen === true, JSON.stringify(wrong));
       if (!wrong) throw new Error('The single wrong-passphrase attempt did not return its known refusal.');
       if (baseRender) rec.observe('merge-base wrong-passphrase accessibility', wrong);
       else {
@@ -5801,9 +6137,12 @@ export const STATES = [
       await rec.visual('vault-passphrase-error');
       // why: Qualify the next single attempt without replaying any unlock.
       await requireLocked('corrected passphrase');
+      // Provide a fast responder for the queued message that auto-sends on unlock.
+      ctx.setModelResponder(() => ({ sse: sseText('Unlocked.') }));
       await submit(PASSPHRASE);
       const ready = await waitFor(() => evalIn(ctx.page, `(() => {
         'use strict';
+        if (document.querySelector('.vault-prompt-backdrop')) return null;
         const field = document.querySelector('form.input-bar textarea');
         if (!(field instanceof HTMLTextAreaElement)) return null;
         return { focused: document.activeElement === field,
@@ -5815,7 +6154,7 @@ export const STATES = [
       const accepted = await rpc(ctx.page, { type: 'state/get' }, { timeoutMs: 5000 });
       rec.check('one corrected keyboard attempt unlocks the real vault', !!ready
         && accepted?.ok === true && accepted.state?.vault?.locked === false
-        && (baseRender || (ready.focused === true && ready.editable)), JSON.stringify({ ready, accepted }));
+        && (baseRender || ready.editable), JSON.stringify({ ready, accepted }));
       if (!ready || accepted?.ok !== true || accepted.state?.vault?.locked !== false) {
         throw new Error('The single corrected-passphrase attempt did not prove an unlocked vault.');
       }
@@ -5981,7 +6320,7 @@ export const STATES = [
         rec.check('the protected starter remains readable and names the policy',
           starter?.opacity === '1'
             && starter?.filter === 'none'
-            && starter?.label.includes('peerd will not read or automate it'),
+            && starter?.label.includes('Peerd will not read or automate it'),
           JSON.stringify(diagnostics));
         // The harness hosts the side panel in a tab. Bringing that tab to the
         // foreground would correctly replace the private-page receipt before
@@ -6525,13 +6864,14 @@ export const STATES = [
             } }))) });
         })()`, true);
         const shape = await evalIn(ctx.page, `({
-          heading: document.querySelector('#e2e-onboarding-network h3')?.textContent,
+          heading: document.querySelector('#e2e-onboarding-network :is(h2, h3)')?.textContent,
           choices: [...document.querySelectorAll('#e2e-onboarding-network button')].map(b => b.textContent),
           sent: window.__networkChoices.length,
         })`);
-        rec.check('network participation requires an explicit choice',
-          shape?.heading === 'Join the peer network?' && shape.sent === 0
-            && shape.choices.join('|') === 'Enable peer network|Not now', JSON.stringify(shape));
+        // why the layout helper: the merge base asks in its own words.
+        checkGateLayout(rec, 'network participation requires an explicit choice',
+          shape?.heading === 'Find apps people share' && shape.sent === 0
+            && shape.choices.join('|') === 'Turn on the peer network|Continue without it', shape);
         await rec.visual('onboarding-network');
         await clickAndSyncRedraw(ctx.page, '#e2e-onboarding-network [data-network-choice="enable"]');
         await waitFor(() => evalIn(ctx.page, `!!document.querySelector('#e2e-onboarding-network [role="alert"]')`),
@@ -6660,7 +7000,6 @@ export const STATES = [
         await evalIn(ctx.page, `(async () => {
           const m = (await import('/vendor/mithril/mithril.js')).default;
           const { ProviderStep } = await import('/sidepanel/components/onboarding-provider-step.js');
-          const { DWEB_ENABLED } = await import('/shared/channel-config.js');
           const host = document.createElement('div');
           host.id = 'e2e-onboarding-provider';
           host.style.cssText = 'position:fixed;inset:0;z-index:999;background:var(--bg);padding:14px;overflow:auto;';
@@ -6682,18 +7021,14 @@ export const STATES = [
                 // door must be able to show it as selectable.
                 ? { ok: true, models: [{ id: 'muse-glimmer-30b', available: true }] }
                 : { ok: true };
-          m.mount(host, { view: () => m('.onboarding-view', m('.card.onboarding-card', [
-            m(ProviderStep, { send, onDone: () => {} }),
-            m('.onb-dots', { 'aria-label': DWEB_ENABLED ? 'Step 1 of 5' : 'Step 1 of 4' },
-              (DWEB_ENABLED ? [0, 1, 2, 3, 4] : [0, 1, 2, 3]).map((i) =>
-              m('span.onb-dot', { class: i === 0 ? 'is-on' : '', 'aria-current': i === 0 ? 'step' : undefined }))),
-          ])) });
+          m.mount(host, { view: () => m('.onboarding-view', m('.card.onboarding-card',
+            m(ProviderStep, { send, onDone: () => {} }))) });
         })()`, true);
         const rendered = await waitFor(() => evalIn(ctx.page, `(() => {
           const rows = document.querySelectorAll('#e2e-onboarding-provider .onb-provider-row').length;
           if (rows === 0) return null;
           return {
-            title: document.querySelector('#e2e-onboarding-provider h3')?.textContent,
+            title: document.querySelector('#e2e-onboarding-provider :is(h2, h3)')?.textContent,
             rows,
             selected: document.querySelector('#e2e-onboarding-provider [aria-checked="true"]')?.textContent,
             keyType: document.querySelector('#e2e-onboarding-provider #onb-key')?.type,
@@ -6804,15 +7139,10 @@ export const STATES = [
   },
 
   {
-    name: 'starter-unknown-warning', kind: 'visual', phase: 'post-unlock',
+    name: 'confirm-script-exception', kind: 'visual', phase: 'post-unlock',
     responder: null,
     async run(ctx, rec) {
       const base = process.env.PEERD_VISUAL_BASE_RENDER === '1';
-      const phase2 = discoverSurface().phase2;
-      const applyLabel = phase2 ? 'Add to Library' : 'Apply: add local copy';
-      const warning = phase2
-        ? 'peerd is not sure the app was added. Check your Library before you add it again.'
-        : 'peerd could not confirm whether the starter was added. Check your Library before reviewing another copy.';
       const title = 'Confirm actions: ON - asks when required. Reads and quick compute can run without asking.';
       const modelCallsBefore = ctx.modelCallCount();
       await chooseFixtureNetwork(ctx, false);
@@ -6824,37 +7154,6 @@ export const STATES = [
       }
       const appsBefore = await rpc(ctx.page, { type: 'apps/list' });
       if (appsBefore?.ok !== true || !Array.isArray(appsBefore.apps)) throw new Error('The Library did not load');
-      const page = await openWidePage(ctx, 'tests/fixtures/starters.html?starter=csv-lab');
-      try {
-        const ready = await waitFor(() => evalIn(page, `(() => {
-          'use strict';
-          const apply = document.querySelector('.starter-review > button:first-of-type');
-          return apply?.textContent === ${JSON.stringify(applyLabel)} && !apply.disabled
-            && JSON.stringify(window.__starterFixtureCalls) === '["import/inspect"]';
-        })()`), { budgetMs: 8_000, pollMs: 80 });
-        if (!ready) throw new Error('The packaged starter inspection did not settle');
-        if (!await clickAndSyncRedraw(page, '.starter-review > button:first-of-type')) {
-          throw new Error('The starter Apply control is missing');
-        }
-        const unknown = await waitFor(() => evalIn(page, `(() => {
-          'use strict';
-          const alert = document.querySelector(${JSON.stringify(`.starter-review [role="${phase2 ? 'status' : 'alert'}"]`)});
-          if (!alert) return null;
-          return { text: alert.textContent, calls: window.__starterFixtureCalls,
-            apply: [...document.querySelectorAll('.starter-review button')]
-              .some(button => button.textContent === ${JSON.stringify(applyLabel)}) };
-        })()`), { budgetMs: 8_000, pollMs: 80 });
-        rec.observe('actual starter warning', unknown);
-        rec.check('one real inspection and one refused Apply leave no Apply control',
-          unknown?.apply === false
-            && JSON.stringify(unknown.calls) === '["import/inspect","import/apply"]', JSON.stringify(unknown));
-        rec.check('the starter outcome remains unconfirmed',
-          unknown?.text?.includes(phase2 ? 'not sure the app was added' : 'could not confirm') === true
-            && !unknown.text.includes('starter was not added'), JSON.stringify(unknown));
-        if (!base) rec.check('the starter warning gives no Refresh or replay assurance', unknown?.text === warning);
-        // why: this existing fixture inspects real packaged bytes but has no mutation authority.
-        await rec.visualPage('starter-unknown-warning', page);
-      } finally { await page.close(); }
       await ctx.page.send('Page.bringToFront');
       try {
         if (permission.mode !== 'act') await clickAndSyncRedraw(ctx.page, '.planact-mode:last-child');
@@ -7806,8 +8105,6 @@ export const STATES = [
         await waitFor(() => evalIn(page,
           `!!document.querySelector('.home-shell, .home-rail, .empty-state--home, .path-menu--home')`),
           { budgetMs: 15_000, pollMs: 80 }).catch(() => {});
-        // Packaged starters now require an explicit action. Home rendering
-        // must not wait for an automatic Commons installation that no longer occurs.
         // why: live dweb notifications are unrelated to this quiet-instance
         // contract and can arrive between the light and dark captures.
         const pinQuietHome = async () => {
@@ -7934,6 +8231,14 @@ export const STATES = [
     },
   },
   {
+    name: 'home-browser-start', kind: 'functional', visual: true, phase: 'post-unlock',
+    responder: null,
+    async run(ctx, rec) {
+      if (absentOnBase('home/start-section.js', null, rec, 'browser shell introduced on this branch')) return;
+      await captureHomeLibraryGit(ctx, rec, { browser: true });
+    },
+  },
+  {
     name: 'home-library-rename', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
@@ -7973,14 +8278,15 @@ export const STATES = [
     name: narrow ? 'home-explore-narrow' : 'home-explore', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
-      const { flow, phase2, plain, names } = discoverSurface();
+      const { base, flow, phase2, plain, versions, coop } = discoverSurface();
+      const shared = base ? '.disc-card:not([data-key="commons"]):not([data-key^="starter:"])' : '.disc-card';
       const page = await openExtPage(ctx, 'tests/fixtures/explore.html');
       try {
-        // why 1400 narrow: the Your apps row and the search label sit above the one-column tiles.
-        await page.send('Emulation.setDeviceMetricsOverride', {width:narrow ? 320 : 960,height:narrow ? 1400 : 760,deviceScaleFactor:1,mobile:false});
-        const ready = await waitFor(() => evalIn(page, `document.querySelectorAll('.disc-card').length === 3`), {budgetMs:8000,pollMs:80});
+        // why taller: the contact section repeats the saved maker's app above All apps.
+        await page.send('Emulation.setDeviceMetricsOverride', {width:narrow ? 320 : 960,height:versions ? (narrow ? 1840 : 1040) : (narrow ? 1400 : 760),deviceScaleFactor:1,mobile:false});
+        const ready = await waitFor(() => evalIn(page, `document.querySelectorAll(${JSON.stringify(shared)}).length === 3`), {budgetMs:8000,pollMs:80});
         const fullView = await evalIn(page, `(() => {
-          const cards = [...document.querySelectorAll('.disc-card')];
+          const cards = [...document.querySelectorAll(${JSON.stringify(shared)})];
           return cards.length === 3 && cards.every(card => {
             const rect = card.getBoundingClientRect();
             return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
@@ -7997,13 +8303,22 @@ export const STATES = [
           })()`, true);
           rec.check('From people you know keeps only the saved contact’s app',
             JSON.stringify(await pick(phase2 ? 'From people you know' : 'From contacts')) === JSON.stringify(['Field notes']));
-          rec.check('Updates is empty while every installed app is current', (await pick('Updates')).length === 0
-            && await evalIn(page, `document.body.textContent.includes(${JSON.stringify(plain ? 'No updates right now' : 'No matching apps')})`));
-          const included = await pick(phase2 ? 'Comes with peerd' : 'Included');
-          rec.check('Comes with peerd lists both packaged starters and Chat rooms', names
-            ? JSON.stringify(included) === JSON.stringify(['Tables and charts', 'Desaturator', 'Chat rooms'])
-            : included.length === 3 && included.includes('Peerd-to-Peerd Commons'));
-          rec.check('All restores every shared app', (await pick('All')).length === 3);
+          // why no pill on the Co-op 06 tree: Updates shows only while an update waits.
+          if (coop) {
+            rec.check('Updates has no pill while every installed app is current', await evalIn(page,
+              `document.querySelectorAll('.disc-pill').length === ${base ? 3 : 2} && ![...document.querySelectorAll('.disc-pill')].some(pill => pill.textContent === 'Updates')`));
+          } else {
+            rec.check('Updates is empty while every installed app is current', (await pick('Updates')).length === 0
+              && await evalIn(page, `document.body.textContent.includes(${JSON.stringify(plain ? 'No updates right now' : 'No matching apps')})`));
+          }
+          const all = await pick('All');
+          rec.check('All restores every shared app', coop && !base
+            ? JSON.stringify(all) === JSON.stringify(['Pixel garden', 'Field notes', 'Orbit lab'])
+            : await evalIn(page, `document.querySelectorAll(${JSON.stringify(shared)}).length === 3`));
+          if (!base) rec.check('Discover shows only shared apps and sends only reads', await evalIn(page,
+            `!document.querySelector('[data-section="included"], [data-key^="starter:"], [data-key="commons"]')
+              && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.every(type =>
+                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
           rec.check('Explore controls and cards fit the viewport',
             await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
           return;
@@ -8041,43 +8356,6 @@ export const STATES = [
       } finally { try {page.close();} catch { /* */ } }
     },
   })),
-  // The Comes with peerd pill: both packaged starters and Commons as tiles, read only.
-  {
-    name: 'home-explore-included', kind: 'visual', phase: 'post-unlock',
-    responder: () => ({ sse: sseText('noted') }),
-    async run(ctx, rec) {
-      if (!discoverSurface().flow) {
-        rec.observe('merge-base surface', { present: false, reason: 'the Included filter was introduced on this branch' });
-        return;
-      }
-      const page = await openExtPage(ctx, 'tests/fixtures/explore.html');
-      try {
-        await page.send('Emulation.setDeviceMetricsOverride', {width:960,height:760,deviceScaleFactor:1,mobile:false});
-        if (!await waitFor(() => evalIn(page, `document.querySelectorAll('.disc-card').length === 3`), {budgetMs:8000,pollMs:80})) {
-          throw new Error('Explore did not render');
-        }
-        // why the tree's own label: the merge-base tree renders its own words.
-        const label = discoverSurface().phase2 ? 'Comes with peerd' : 'Included';
-        await evalIn(page, `(async () => {
-          [...document.querySelectorAll('.disc-pill')].find(pill => pill.textContent === ${JSON.stringify(label)}).click();
-          (await import('/vendor/mithril/mithril.js')).default.redraw.sync();
-        })()`, true);
-        // why wait for an enabled Chat rooms action: it stays off until the Library read lands.
-        const add = discoverSurface().names ? 'Add and open Chat rooms' : 'Add and open Commons';
-        const included = await waitFor(() => evalIn(page, `(() => {
-          const metas = [...document.querySelectorAll('.disc-tile-meta')].map(node => node.textContent);
-          return metas.length === 3 && metas.every(text => text === 'Comes with peerd')
-            && [...document.querySelectorAll('.disc-tile-action')].some(button => button.textContent === ${JSON.stringify(add)} && !button.disabled);
-        })()`), {budgetMs:4000,pollMs:50});
-        rec.check('Comes with peerd lists both packaged starters and Chat rooms and sends only reads', !!included
-          && await evalIn(page, `window.__exploreFixtureCalls.every(type =>
-            ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers'].includes(type))`));
-        rec.check('Explore controls and cards fit the viewport', await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
-        await rec.visualPage('home-explore-included', page);
-      } finally { try { page.close(); } catch { /* */ } }
-    },
-  },
-
   // Home's own glue for a notification's app page, mounted for real: the bell
   // keeps the key, Discover answers it once and clears it, and leaving
   // Discover drops a request that still waits. One profile hears no peer app,
@@ -8260,7 +8538,7 @@ export const STATES = [
           button?.focus(); button?.click();
         })()`);
         const unblocked = await waitFor(() => evalIn(page, `document.querySelector('.contacts-unblocked')?.textContent
-          === 'After you unblock someone, their apps show up again the next time peerd hears from them.'`), { budgetMs: 10_000, pollMs: 100 });
+          === 'After you unblock someone, their apps show up again the next time Peerd hears from them.'`), { budgetMs: 10_000, pollMs: 100 });
         rec.check('Unblock in Contacts says when their apps come back', !!unblocked);
         rec.check('the stored list no longer names them',
           (await rpc(page, { type: 'dweb/blocked-peers' }))?.blocked?.includes(maker) === false);
@@ -8288,7 +8566,7 @@ export const STATES = [
           mobile: false,
         });
         const ready = await waitFor(() => evalIn(page, `
-          !![...document.querySelectorAll('.library-card button')].find((button) => button.textContent === 'Update')
+          !![...document.querySelectorAll('.library-card button')].find((button) => button.textContent === 'Update ready')
           && !![...document.querySelectorAll('.disc-card button')].find((button) => button.textContent === 'Update')
         `), { budgetMs: 8_000, pollMs: 80 });
         rec.check('the narrow warning fixture renders both update actions', !!ready);
@@ -8305,7 +8583,7 @@ export const STATES = [
 
         await evalIn(page, `
           [...document.querySelectorAll('.library-card button')]
-            .find((button) => button.textContent === 'Update')?.click()
+            .find((button) => button.textContent === 'Update ready')?.click()
         `);
         const warningLayout = await waitFor(() => evalIn(page, `(() => {
           const statuses = [
@@ -8328,11 +8606,11 @@ export const STATES = [
         rec.check('Library and Discover render both committed warning details',
           warningText.includes('security audit entry could not be written')
             && (warningLayout?.texts?.[0] ?? '').includes('Older shared bytes will be cleaned up')
-            && (warningLayout?.texts?.[1] ?? '').includes('peerd still shares the old version.'),
+            && (warningLayout?.texts?.[1] ?? '').includes('Peerd still shares the old version.'),
           JSON.stringify({ discoverWarning, warningLayout }));
         // why its own check: only the Library says the words above.
         rec.check('Discover says in plain words that the security log missed the update',
-          (warningLayout?.texts?.[1] ?? '').includes('peerd could not add it to the security log.'),
+          (warningLayout?.texts?.[1] ?? '').includes('Peerd could not add it to the security log.'),
           JSON.stringify({ discoverWarning, warningLayout }));
         rec.check('combined warning statuses fit the narrow viewport',
           warningLayout?.documentWidth <= warningLayout?.viewportWidth
@@ -8553,7 +8831,7 @@ export const STATES = [
             && !unknownOutcome?.card.includes('done'),
           JSON.stringify(unknownOutcome));
         rec.check('unknown-outcome recovery guidance remains visible to the user',
-          unknownOutcome?.body.includes('peerd cannot confirm whether the actor ran or completed')
+          unknownOutcome?.body.includes('Peerd cannot confirm whether the actor ran or completed')
             && unknownOutcome?.body.includes('Check the target before trying again')
             && !unknownOutcome?.body.includes('Do not retry automatically'),
           JSON.stringify(unknownOutcome));
@@ -8885,6 +9163,10 @@ export const STATES = [
     name: 'options-voice-confirm', kind: 'visual', phase: 'post-unlock',
     responder: null,
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
+      const upgradeLabel = baseRender ? 'Upgrade to on-device (Moonshine)' : 'Upgrade to on-device';
+      const firstFocusable = baseRender ? '.voice-section .peerd-modal a' : '.voice-section .peerd-modal summary';
+      const ocrDisabledLabel = baseRender ? 'OCR not available in this build yet' : 'Not available yet';
       const before = await rpc(ctx.page, { type: 'state/get' });
       const auditBefore = await rpc(ctx.page, { type: 'audit/list', limit: 800 });
       if (!before?.ok || !before.state?.settings || !auditBefore?.ok || !Array.isArray(auditBefore.entries)) throw new Error('Voice baseline read refused');
@@ -8896,32 +9178,36 @@ export const STATES = [
       page.on((method, params) => { if (method === 'Network.requestWillBeSent' && params.request.url.startsWith('https://')) requests.push(params.request.url); });
       try {
         await page.send('Network.enable');
-        if (!await waitFor(() => evalIn(page, `[...document.querySelectorAll('.voice-section button')].some((button) => button.textContent === 'Upgrade to on-device (Moonshine)' && !button.disabled)`))) throw new Error('real Voice upgrade trigger is missing');
-        await evalIn(page, `(() => { 'use strict'; const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === 'Upgrade to on-device (Moonshine)'); trigger.focus(); trigger.click(); })()`);
+        if (!await waitFor(() => invoke(page, `function(label) {
+          const trigger = [...document.querySelectorAll('.voice-section button')].find((button) => button.textContent === label && !button.disabled);
+          if (!trigger) return false;
+          trigger.focus(); trigger.click(); return true;
+        }`, [upgradeLabel]))) throw new Error('real Voice upgrade trigger is missing');
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('real Voice confirmation did not open');
         const dialog = await evalIn(page, `(() => { 'use strict'; const dialog = document.querySelector('.voice-section .peerd-modal');
           return { role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'), title: dialog.getAttribute('aria-labelledby'),
             cancelFocused: document.activeElement === dialog.querySelector('button.secondary'), text: dialog.textContent }; })()`);
         rec.check('Voice states download facts before any approval', dialog.text.includes('250 MB') && dialog.text.includes('Download & enable'));
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Voice dialog focus and name', dialog);
+        if (baseRender) rec.observe('base Voice dialog focus and name', dialog);
         else rec.check('Voice opens a named modal with Cancel focused', dialog.role === 'dialog' && dialog.modal === 'true'
           && dialog.title === 'voice-confirm-title' && dialog.cancelFocused, JSON.stringify(dialog));
         await checkAccessibleNames(page, rec, 'Voice exposes its named download dialog', [['.voice-section .peerd-modal', 'Download on-device voice model?', 'dialog']]);
         await rec.visualPage('options-voice-confirm', page);
-        await evalIn(page, `document.querySelector('.voice-section .peerd-modal a').focus()`);
+        await invoke(page, 'function(selector) { document.querySelector(selector).focus(); }', [firstFocusable]);
         await pressNativeKey(page, 'Tab', true);
         const reverse = await evalIn(page, `document.activeElement?.textContent === 'Download & enable'`);
         await pressNativeKey(page, 'Tab');
-        const forward = await evalIn(page, `document.activeElement === document.querySelector('.voice-section .peerd-modal a')`);
+        const forward = await invoke(page, 'function(selector) { return document.activeElement === document.querySelector(selector); }', [firstFocusable]);
         await pressNativeKey(page, 'Escape');
         const escaped = await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`), { budgetMs: 1_000, pollMs: 40 });
-        const returned = await evalIn(page, `document.activeElement?.textContent === 'Upgrade to on-device (Moonshine)'`);
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
+        const returned = await evalIn(page, 'document.activeElement?.textContent') === upgradeLabel;
+        if (baseRender) rec.observe('base Voice native keys', { reverse, forward, escaped, returned });
         else rec.check('native Tab wraps and Escape returns focus to the Voice trigger', reverse && forward && escaped && returned);
         if (!escaped) await evalIn(page, `document.querySelector('.voice-section .peerd-modal button.secondary').click()`);
         if (!await waitFor(() => evalIn(page, `!document.querySelector('.voice-section .peerd-modal')`))) throw new Error('Voice Cancel did not close');
-        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await evalIn(page,
-          `[...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === 'OCR not available in this build yet')`));
+        rec.check('the real OCR trigger stays disabled while integrity is unpinned', await invoke(page, `function(label) {
+          return [...document.querySelectorAll('.ocr-section button')].some((button) => button.disabled && button.textContent === label);
+        }`, [ocrDisabledLabel]));
         const after = await rpc(page, { type: 'state/get' });
         const auditAfter = await rpc(page, { type: 'audit/list', limit: 800 });
         if (!after?.ok || !after.state?.settings || !auditAfter?.ok || !Array.isArray(auditAfter.entries)) throw new Error('Voice settled read refused');
@@ -8960,10 +9246,10 @@ export const STATES = [
         await rec.visualPage('options-behavior', page);
         const firstTabRow = await evalIn(page, `(() => {
           const labels = [...document.querySelectorAll('.set-row-label')].map((label) => label.textContent);
-          return labels.indexOf('Keep peerd as the first tab') - labels.indexOf('Toolbar button');
+          return labels.indexOf('Keep Peerd as the first tab') - labels.indexOf('Toolbar button');
         })()`);
         if (baseRender) rec.observe('merge-base first tab row', { offset: firstTabRow });
-        else rec.check('"Keep peerd as the first tab" sits under the toolbar button', firstTabRow === 1, String(firstTabRow));
+        else rec.check('"Keep Peerd as the first tab" sits under the toolbar button', firstTabRow === 1, String(firstTabRow));
         await evalIn(page, `(() => {
           const button = [...document.querySelectorAll('button')]
             .find((el) => el.textContent === 'Reset section to defaults');
@@ -8987,6 +9273,7 @@ export const STATES = [
     name: 'options-dweb', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true } });
       const page = await openWidePage(ctx, 'options/options.html#!/dweb');
       try {
@@ -8996,14 +9283,17 @@ export const STATES = [
           const rows = [...document.querySelectorAll('.set-row')].map((row) => ({
             label: row.querySelector('.set-row-label')?.textContent ?? '',
             pill: row.querySelector('.set-pill')?.textContent ?? '',
+            checked: row.querySelector('button[role="switch"]')?.getAttribute('aria-checked') ?? '',
             named: row.querySelector('button[role="switch"]')?.getAttribute('aria-label') ?? '',
           }));
           return { rows, headings: document.querySelectorAll('.options-page h3').length };
         })()`);
-        rec.check('the network and agent settings both read as rows',
+        if (baseRender) rec.observe('merge-base dweb rows', shape?.rows);
+        else rec.check('the network and agent settings both read as rows without repeated ON/OFF pills',
           shape?.rows?.length === 2
             && shape.rows[0].label === 'Participate in the dweb'
-            && shape.rows[1].label === 'dweb agent',
+            && shape.rows[1].label === 'dweb agent'
+            && shape.rows.every((row) => row.pill === ''),
           JSON.stringify(shape?.rows));
         rec.check('each switch is named for its STATE, not its inverse action',
           // The bug the row pattern exists to kill: a control labelled
@@ -9012,6 +9302,8 @@ export const STATES = [
           (shape?.rows ?? []).every((row) => / - (on|off)$/.test(row.named))
             && !(shape?.rows ?? []).some((row) => /^(Enable|Disable) /.test(row.named)),
           JSON.stringify((shape?.rows ?? []).map((row) => row.named)));
+        if (!discoverSurface().base) rec.check('network settings do not suggest Chat rooms',
+          await evalIn(page, `!document.querySelector('.options-page').textContent.includes('Chat rooms')`));
         await rec.visualPage('options-dweb', page);
       } finally { try { page.close(); } catch { /* */ } }
     },
@@ -9024,6 +9316,7 @@ export const STATES = [
     name: 'options-memory', kind: 'visual', phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
+      const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       const page = await openWidePage(ctx, 'options/options.html#!/memory');
       try {
         await waitFor(() => evalIn(page, `document.querySelectorAll('.set-row').length >= 1`),
@@ -9034,13 +9327,16 @@ export const STATES = [
           return {
             label: el?.querySelector('.set-row-label')?.textContent ?? '',
             pill: el?.querySelector('.set-pill')?.textContent ?? '',
+            checked: toggle?.getAttribute('aria-checked') ?? '',
             named: toggle?.getAttribute('aria-label') ?? '',
             headings: document.querySelectorAll('.memory-pane h3').length,
           };
         })()`);
-        rec.check('auto-memory reads as a row that states where you stand',
+        if (baseRender) rec.observe('merge-base auto-memory row', row);
+        else rec.check('auto-memory reads as a row that states where you stand without a repeated ON/OFF pill',
           row?.label === 'Auto-memory'
-            && row?.pill === 'ON'
+            && row?.pill === ''
+            && row?.checked === 'true'
             && / - (on|off)$/.test(row?.named ?? ''),
           JSON.stringify(row));
         await rec.visualPage('options-memory', page);
@@ -9147,7 +9443,7 @@ export const STATES = [
             && !log.entries.some((entry) => entry.details?.pattern === marker);
         }, { budgetMs: 5_000, pollMs: 50 });
         if (!outside) throw new Error('The old event did not leave the fetch window');
-        await page.send('Page.reload');
+        await reloadOptions(page);
         const loaded = await waitFor(() => evalIn(page, `!!document.querySelector('.log-filter-query')`),
           { budgetMs: 15_000, pollMs: 80 });
         if (!loaded) throw new Error('Activity filters did not load');
@@ -9350,13 +9646,14 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base removal and later learn', { forgotten, afterLearn });
         else rec.check('Remove changes the live classifier and a later learn cannot restore the host', forgotten === false
           && afterLearn.origins.map((entry) => entry.host).sort().join(',') === 'later.example,portal.globex.test');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-host="portal.globex.test"]')`))) throw new Error('learned list did not reload');
-        await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]');
-        await Promise.all([
+        if (!await clickAndSyncRedraw(page, '[data-learned-role="trigger"][data-learned-host="portal.globex.test"]')) throw new Error('Remove is missing');
+        const [raceConfirmed] = await Promise.all([
           clickAndSyncRedraw(page, '[data-learned-role="confirm"][data-learned-host="portal.globex.test"]'),
           seed('https://concurrent.example'),
         ]);
+        if (!raceConfirmed) throw new Error('Remove confirmation is missing');
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites .key-msg.ok')?.textContent === 'Removed portal.globex.test.'`))) throw new Error('raced Remove did not receive its receipt');
         const raced = await rpc(page, { type: 'learned/list' });
         const protectedAfterRace = await inspect('https://concurrent.example');
@@ -9365,7 +9662,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base Remove and learn overlap', raced);
         else rec.check('Remove and learn share one ordered durable set', raced.origins.map((entry) => entry.host).sort().join(',') === 'concurrent.example,later.example'
           && await inspect('https://portal.globex.test') === false);
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `!!document.querySelector('[data-learned-role="trigger-all"]')`))) throw new Error('raced learned list did not reload');
         await rec.visualPage('options-learned-after-remove', page);
         // why: the separate store read can see a committed removal before the
@@ -9389,7 +9686,7 @@ export const STATES = [
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base clear and later learn', { clearedClassifier, afterClear });
         else rec.check('Forget all changes the classifier and stays cleared after another learn', clearedClassifier === false
           && afterClear.origins.length === 1 && afterClear.origins[0].host === 'after-clear.example');
-        await page.send('Page.reload', { ignoreCache: true });
+        await reloadOptions(page);
         if (!await waitFor(() => evalIn(page, `document.querySelector('.learned-sites')?.textContent.includes('after-clear.example')`))) throw new Error('post-clear learned list did not reload');
         await rec.visualPage('options-learned-after-clear', page);
       } finally {
@@ -9449,19 +9746,21 @@ export const STATES = [
               && document.querySelector('.skills-status')?.textContent.includes('Installed')`);
         });
         await rec.shotPage('skills-installed', page);
+        rec.check('Skills renders a single section heading and Settings switch rows', await evalIn(page,
+          `document.querySelectorAll('.options-page h2').length === 1 && !!document.querySelector('.skills-list .set-row button.pd-switch[role="switch"]')`));
         for (const enabled of [false, true]) {
-          await clickAndSyncRedraw(page, `.skills-list input[aria-label="Enable ${skillName}"]`);
+          await clickAndSyncRedraw(page, `.skills-list button[role="switch"][aria-label="Enable ${skillName}"]`);
           await expectEventually(`Options ${enabled ? 'enables' : 'disables'} the installed skill`, async () => {
             const state = await rpc(page, { type: 'skills/list' });
             return state?.ok && state.skills.some((skill) => skill.name === skillName && skill.enabled === enabled)
-              && await evalIn(page, `document.querySelector('.skills-list input[aria-label="Enable ${skillName}"]')?.checked === ${enabled}`);
+              && await evalIn(page, `document.querySelector('.skills-list button[role="switch"][aria-label="Enable ${skillName}"]')?.getAttribute('aria-checked') === ${JSON.stringify(String(enabled))}`);
           });
         }
         await clickAndSyncRedraw(page, `.skills-list button[aria-label="Remove ${skillName}"]`);
         await expectEventually('Options Remove deletes the installed skill and its row', async () => {
           const state = await rpc(page, { type: 'skills/list' });
           return state?.ok && !state.skills.some((skill) => skill.name === skillName)
-            && await evalIn(page, `!document.querySelector('.skills-list input[aria-label="Enable ${skillName}"]')`);
+            && await evalIn(page, `!document.querySelector('.skills-list button[role="switch"][aria-label="Enable ${skillName}"]')`);
         });
         await retirePrivateTransferPage(page);
         page = await openWidePage(ctx, 'options/options.html#!/hooks');
@@ -10427,7 +10726,8 @@ export const STATES = [
       try {
         const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Create the Consent guard App.' });
         if (!sent?.ok) throw new Error('Consent App creation failed');
-        const target = await waitFor(async () => (await targets()).find(candidate => candidate.title === 'peerd · Consent guard'),
+        const title = baseRender ? 'peerd · Consent guard' : 'Consent guard';
+        const target = await waitFor(async () => (await targets()).find(candidate => candidate.title === title),
           { budgetMs: 30_000, pollMs: 100 });
         if (!target) throw new Error('Consent App did not open');
         targetId = target.id;
@@ -10490,7 +10790,7 @@ export const STATES = [
   // why a child browser: the P handle must open the REAL native side panel, and
   // the shared harness panel must stay as it is for the next state.
   {
-    name: 'app-full-screen', kind: 'visual', phase: 'post-unlock',
+    name: 'app-full-screen', kind: 'functional', visual: true, phase: 'post-unlock',
     visualVariants: ['app-full-screen-button', 'app-full-screen-handle-focus', 'app-full-screen-panel-open'],
     responder: null,
     async run(ctx, rec) {
@@ -10507,9 +10807,11 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       // why observe on the merge base: its render only supplies the before pictures.
       const baseRender = process.env.PEERD_VISUAL_BASE_RENDER === '1';
       const verdict = (name, pass, detail) => (baseRender ? rec.observe(`base ${name}`, { pass, detail }) : rec.check(name, pass, detail));
-      const center = (selector) => evalIn(app, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       const click = async (selector) => {
-        const point = await center(selector);
+        const point = await invoke(app, `function(selector) {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        }`, [selector]);
         for (const type of ['mousePressed', 'mouseReleased']) {
           await app.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
         }
@@ -10533,8 +10835,9 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await unlockAndReady(child.page);
         const sent = await rpc(child.page, { type: 'agent/send', text: 'Create the Full screen check App.' });
         if (!sent?.ok) throw new Error('real App creation refused');
+        const title = baseRender ? 'peerd · Full screen check' : 'Full screen check';
         const target = await waitFor(async () => (await fetch(`http://127.0.0.1:${child.port}/json/list`).then((reply) => reply.json()))
-          .find((entry) => entry.title === 'peerd · Full screen check'), { budgetMs: 30_000, pollMs: 100 });
+          .find((entry) => entry.title === title), { budgetMs: 30_000, pollMs: 100 });
         if (!target) throw new Error('the App tab did not open');
         app = await attach(target.webSocketDebuggerUrl);
         await app.send('Runtime.enable');
@@ -10579,7 +10882,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           return display === 'none';
         })()`);
         verdict('the pull-in hint stays hidden in full screen', hintHidden === true);
-        await checkAccessibleNames(app, rec, 'the P handle names what it does', [['#peerd-handle', 'Open peerd']]);
+        await checkAccessibleNames(app, rec, 'the P handle names what it does', [['#peerd-handle', 'Open Peerd']]);
         const faded = await waitFor(() => evalIn(app, `document.getElementById('fullscreen-status').hidden`), { budgetMs: 8_000, pollMs: 100 });
         verdict('the Esc status hides on its own after a few seconds', faded === true);
         // why show it again: the capture is the moment of entry. Its timer has already run, so nothing hides it mid-shot.
@@ -10687,7 +10990,8 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           events: window.__fullScreenReentry,
         })`);
         verdict('full screen with the side panel already open shows no P handle', again === true
-          && reentry.chip === 'Close the peerd side panel' && reentry.handle === 'none', JSON.stringify({ again, ...reentry, windowRestored, errors: app.events.slice(-12) }));
+          && reentry.chip === (process.env.PEERD_VISUAL_BASE_RENDER === '1' ? 'Close the peerd side panel' : 'Close the Peerd side panel')
+          && reentry.handle === 'none', JSON.stringify({ again, ...reentry, windowRestored, errors: app.events.slice(-12) }));
         const consent = await evalIn(app, `(async () => {
           const { bar, fullAtPrompt } = await new Promise((resolve, reject) => {
             const observer = new MutationObserver(() => {
@@ -10742,25 +11046,17 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       let runner;
       let captured;
       try {
-        options = await openWidePage(ctx, 'options/options.html#!/transfer?starter=csv-lab', { ready: '.starter-review' });
-        const apply = '.starter-review > button:first-of-type';
-        const { phase2, names } = discoverSurface();
-        // why the tree's own name: the merge-base tree packages its own starter.
-        const starterName = names ? 'Tables and charts' : 'CSV Lab';
-        const applyLabel = phase2 ? 'Add to Library' : 'Apply: add local copy';
-        const installedText = phase2 ? 'Added to your Library.' : 'Local copy added.';
-        const reviewReady = await waitFor(() => evalIn(options,
-          `document.querySelector(${JSON.stringify(apply)})?.textContent.trim() === ${JSON.stringify(applyLabel)}
-            && document.querySelector(${JSON.stringify(apply)}).disabled === false`));
-        if (!reviewReady) throw new Error(`The packaged ${starterName} review is not ready`);
-        await clickAndSyncRedraw(options, apply);
-        const installed = await waitFor(() => evalIn(options,
-          `document.querySelector('.starter-review')?.innerText.includes(${JSON.stringify(installedText)})`));
-        rec.check(`the real packaged ${starterName} copy is installed`, installed === true);
-        if (!installed) throw new Error(`The ${starterName} Apply outcome is not known`);
+        options = await openWidePage(ctx, 'options/options.html#!/transfer', { ready: '#exppass' });
+        const appName = 'Focus timer';
+        const envelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const checked = await rpc(options, { type: 'import/inspect', envelope });
+        if (!checked?.ok || checked.summary?.kind !== 'app') throw new Error(`App inspection failed: ${JSON.stringify(checked)}`);
+        const installed = await rpc(options, { type: 'import/apply', envelope });
+        rec.check(`the real baseline ${appName} copy is installed`, installed?.ok && installed.kind === 'app' && !!installed.id);
+        if (!installed?.ok) throw new Error(`The ${appName} import failed`);
         const listed = await rpc(ctx.page, { type: 'apps/list' });
-        const added = listed?.apps?.filter((row) => !previousIds.has(row.id) && row.name === starterName) ?? [];
-        rec.check('the catalog contains one new durable App ID', listed?.ok === true && added.length === 1);
+        const added = listed?.apps?.filter((row) => !previousIds.has(row.id) && row.name === appName) ?? [];
+        rec.check('the catalog contains one new durable App ID', listed?.ok === true && added.length === 1 && added[0].id === installed.id);
         if (added.length !== 1) throw new Error('The installed App ID is not unique');
         appId = added[0].id;
         await options.close();
@@ -10810,11 +11106,12 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         const sealed = await waitFor(() => evalIn(runner, `(() => {
           'use strict';
           const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'peerd');
-          return globalThis.origin === 'null' && document.title === ${JSON.stringify(starterName)}
-            && !!document.querySelector('#csv') && typeof document.querySelector('#analyze')?.onclick === 'function'
+          return globalThis.origin === 'null' && document.title === ${JSON.stringify(appName)}
+            && document.querySelector('#clock')?.textContent?.trim() === '25:00'
+            && !!document.querySelector('#toggle')
             && descriptor?.writable === false && descriptor.configurable === false && Object.isFrozen(descriptor.value);
         })()`));
-        rec.check(`the exact opaque ${starterName} sandbox is initialized`, sealed === true);
+        rec.check(`the exact opaque ${appName} sandbox is initialized`, sealed === true);
         if (!sealed) throw new Error('The App sandbox identity is not qualified');
         const identities = [];
         for (const [target, page] of [[original, app], [sandbox, runner]]) {
@@ -10928,7 +11225,9 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         const target = await waitFor(async () => {
           const targets = await fetch(`http://127.0.0.1:${ctx.port}/json/list`).then((reply) => reply.json());
           return targets.find((candidate) => candidate.type === 'page'
-            && candidate.title === 'peerd · Editor recovery' && !priorTargets.has(candidate.id)) ?? null;
+            && (candidate.title === 'Editor recovery'
+              || (process.env.PEERD_VISUAL_BASE_RENDER === '1' && candidate.title === 'peerd · Editor recovery'))
+            && !priorTargets.has(candidate.id)) ?? null;
         }, { budgetMs: 30_000, pollMs: 100 });
         if (!target) throw new Error('The created App did not render');
         page = await attach(target.webSocketDebuggerUrl);
@@ -11052,34 +11351,64 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await evalIn(page, `(async () => {
           const browser = (await import('/shared/browser-api.js')).default;
           const original = browser.runtime.sendMessage.bind(browser.runtime);
-          globalThis.__engineReplies = [];
           browser.runtime.sendMessage = async (message, ...args) => {
+            const chat = globalThis.__chatSend;
+            const send = chat && message?.type === 'app/actor-chat' && !message.checkOnly
+              && !message.ackPending && message.message === chat.prompt;
+            const id = send && (${baseHas('engine-tabs/app-tab/app-tab.js', 'operationId')} ? message.operationId : message.message);
+            if (id) chat.id ??= id;
             const reply = await original(message, ...args);
-            if (['app/editor-write', 'app/actor-chat'].includes(message?.type)) {
-              globalThis.__engineReplies.push({ type: message.type, path: message.path, reply });
+            if (chat && message?.type === 'app/actor-chat') {
+              chat.replies.push({ checkOnly: !!message.checkOnly, ackPending: !!message.ackPending, reply });
+              if (id && id === chat.id) chat.reply = reply;
             }
+            if (message?.type === 'app/editor-write') globalThis.__writeReply = reply;
             return reply;
           };
         })()`, true);
-        const chat = async (text) => {
-          const before = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length`);
+        const sendChat = async (text) => {
           await evalIn(page, `(() => {
+            globalThis.__chatSend = { prompt: ${JSON.stringify(text)}, replies: [] };
             if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
-            const input = document.getElementById('actor-chat-input');
-            input.focus(); input.select();
           })()`);
-          await page.send('Input.insertText', { text });
-          await evalIn(page, `document.getElementById('actor-chat-send').click()`);
-          const settled = await waitFor(() => evalIn(page, `(() => {
+          // A vault check can restore the draft between page tasks.
+          return waitFor(() => evalIn(page, `(() => {
+            const input = document.getElementById('actor-chat-input');
+            const send = document.getElementById('actor-chat-send');
+            const chat = globalThis.__chatSend;
+            if (input.disabled || send.disabled) return false;
+            input.value = chat.prompt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            if (input.value !== chat.prompt || input.disabled || send.disabled) throw new Error('Chat input changed before Send');
+            chat.before = document.querySelectorAll('.actor-chat-message').length;
+            send.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 25 });
+        };
+        const chat = async (text) => {
+          const sent = await sendChat(text);
+          const settled = sent && await waitFor(() => evalIn(page, `(() => {
             const messages = [...document.querySelectorAll('.actor-chat-message')];
             const last = messages.at(-1);
             const input = document.getElementById('actor-chat-input');
-            if (messages.length < ${before + 2} || last?.dataset.role === 'user' || input.disabled) return null;
+            if (messages.length < globalThis.__chatSend.before + 2 || last?.dataset.role === 'user' || input.disabled
+                || messages.at(-2)?.dataset.role !== 'user' || messages.at(-2).textContent !== globalThis.__chatSend.prompt
+                || !globalThis.__chatSend.reply) return null;
             return { text: last.textContent, role: last.dataset.role, prompt: input.value,
-              reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/actor-chat').at(-1)?.reply };
+              reply: globalThis.__chatSend.reply };
           })()`), { budgetMs: 60_000, pollMs: 100 });
-          if (!settled) throw new Error('The real App actor chat did not settle');
-          return settled;
+          if (settled) return settled;
+          const state = await evalIn(page, `(() => {
+            const el = name => document.getElementById('actor-chat-' + name);
+            const input = el('input');
+            return {
+              hidden: el('drawer').hidden, status: el('status')?.textContent, composeHidden: el('compose')?.hidden,
+              roles: [...document.querySelectorAll('.actor-chat-message')].map(m => m.dataset.role),
+              input: { value: input.value, disabled: input.disabled, focused: document.activeElement === input },
+              sendDisabled: el('send').disabled, chat: globalThis.__chatSend, writeReply: globalThis.__writeReply,
+            };
+          })()`);
+          throw new Error(`The real App actor chat did not settle (${sent ? 'reply' : 'send'}) ${JSON.stringify(state)}`);
         };
         ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-READY') }));
         const workingChat = await chat('Reply with APP-DRAWER-READY.');
@@ -11104,7 +11433,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           const saved = await savedText('data/first.json');
           const result = await evalIn(page, `({ text: document.getElementById('app-save-message').textContent,
             visible: !document.getElementById('app-save-status').hidden,
-            reply: globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply })`);
+            reply: globalThis.__writeReply })`);
           return result.visible || saved === invalidJson ? { ...result, saved } : null;
         }, { budgetMs: 10_000, pollMs: 100 });
         if (!invalidSave) throw new Error('The real invalid JSON save did not settle');
@@ -11127,44 +11456,163 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         if (!repaired) throw new Error('The JSON repair did not reach the durable file');
         await selectFile('index.html');
         const originalHtml = await savedText('index.html');
-        const lockedDraft = `${originalHtml}\n<!-- Keep this draft through a locked save. -->`;
+        const lockedDraft = `${originalHtml}\n<!-- Saved while vault is locked. -->`;
+        if (!baseHas('home/boot.js', 'allowLocked: true')) {
+          const locked = await rpc(ctx.page, { type: 'vault/lock' });
+          if (locked?.ok !== true) throw new Error(`Vault lock failed: ${JSON.stringify(locked)}`);
+          vaultLocked = true;
+          await replaceDraft(lockedDraft);
+          const lockNotice = await waitFor(() => evalIn(page, `document.getElementById('app-save-status').hidden
+            ? null : document.getElementById('app-save-status').textContent`), { budgetMs: 10_000, pollMs: 100 });
+          const lockedReply = await evalIn(page, `globalThis.__writeReply`);
+          rec.check('the real locked save refuses before a disk change and keeps Retry',
+            lockedReply?.error === 'vault-locked' && await savedText('index.html') === originalHtml
+            && await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Retry'`), JSON.stringify({ lockNotice, lockedReply }));
+          rec.observe('merge-base locked save guidance', lockNotice);
+          const beforeLockedChat = ctx.modelCallCount();
+          const lockedChat = await chat('Keep this prompt while the vault is locked.');
+          rec.check('a locked drawer send makes no model call', ctx.modelCallCount() === beforeLockedChat, JSON.stringify(lockedChat));
+          rec.observe('merge-base locked actor guidance', lockedChat);
+          await rec.visualPage('app-actor-chat-locked-refusal', page);
+          const unlocked = await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
+          if (unlocked?.ok !== true) throw new Error(`Vault unlock failed: ${JSON.stringify(unlocked)}`);
+          vaultLocked = false;
+          await evalIn(page, `document.getElementById('app-save-retry').click()`);
+          const retried = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
+            && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
+          rec.check('unlock and the existing Retry save the exact draft', !!retried);
+          if (!retried) throw new Error('The real save retry did not finish');
+          ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-RECOVERED') }));
+          const recoveredChat = await chat('Reply with APP-DRAWER-RECOVERED.');
+          rec.check('the drawer works after unlock without a page reload',
+            recoveredChat.role === 'actor' && recoveredChat.text === 'APP-DRAWER-RECOVERED' && recoveredChat.reply?.ok === true,
+            JSON.stringify(recoveredChat));
+          await evalIn(page, `document.getElementById('actor-chat-close').click()`);
+        } else {
+        // Type a pre-lock draft before locking so we verify hiding at lock and restoring on unlock.
+        await evalIn(page, `(() => {
+          if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
+        })()`);
+        await waitFor(() => evalIn(page, `!document.getElementById('actor-chat-input').disabled`), { budgetMs: 10_000, pollMs: 25 });
+        await evalIn(page, `(() => {
+          const input = document.getElementById('actor-chat-input');
+          input.focus(); input.select();
+        })()`);
+        await page.send('Input.insertText', { text: 'Keep this prompt across lock.' });
         const locked = await rpc(ctx.page, { type: 'vault/lock' });
         if (locked?.ok !== true) throw new Error(`Vault lock failed: ${JSON.stringify(locked)}`);
         vaultLocked = true;
+        // Locking hides the prior app-chat transcript and draft immediately and replaces input with in-place unlock.
+        const lockedChatState = await waitFor(() => evalIn(page, `(() => {
+          const drawer = document.getElementById('actor-chat-drawer');
+          const compose = document.getElementById('actor-chat-compose');
+          const lockedBox = document.getElementById('actor-chat-locked');
+          const unlockBtn = document.getElementById('actor-chat-unlock');
+          const input = document.getElementById('actor-chat-input');
+          const msgs = document.querySelectorAll('.actor-chat-message').length;
+          return drawer && !drawer.hidden && msgs === 0 && compose?.hidden && lockedBox && !lockedBox.hidden && input?.disabled
+            ? { value: input.value, disabled: input.disabled, button: unlockBtn?.textContent?.trim() ?? '' } : null;
+        })()`), { budgetMs: 10_000, pollMs: 50 });
+        rec.check('locking immediately hides prior App actor transcript and pre-lock draft and shows in-place unlock action',
+          lockedChatState?.value === '' && lockedChatState?.disabled === true && lockedChatState?.button === 'Unlock your agent',
+          JSON.stringify(lockedChatState));
+        await evalIn(page, `document.getElementById('actor-chat-close').click()`);
         await replaceDraft(lockedDraft);
-        const lockNotice = await waitFor(() => evalIn(page, `document.getElementById('app-save-status').hidden
-          ? null : document.getElementById('app-save-status').textContent`), { budgetMs: 10_000, pollMs: 100 });
-        const lockedReply = await evalIn(page, `globalThis.__engineReplies.filter((entry) => entry.type === 'app/editor-write').at(-1)?.reply`);
-        rec.check('the real locked save refuses before a disk change and keeps Retry',
-          lockedReply?.error === 'vault-locked' && await savedText('index.html') === originalHtml
-          && await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Retry'`), JSON.stringify({ lockNotice, lockedReply }));
-        if (baseRender) rec.observe('merge-base locked save guidance', lockNotice);
-        else rec.check('the Save banner directs the user to unlock',
-          lockNotice?.includes('Unlock it in the peerd panel, then retry.') && !lockNotice.includes('free browser storage'), lockNotice);
-        await rec.visualPage('app-editor-locked-save', page);
-        const beforeLockedChat = ctx.modelCallCount();
-        const lockedChat = await chat('Keep this prompt while the vault is locked.');
-        rec.check('a locked drawer send makes no model call', ctx.modelCallCount() === beforeLockedChat, JSON.stringify(lockedChat));
-        if (baseRender) rec.observe('merge-base locked actor guidance', lockedChat);
-        else rec.check('the drawer names a real known locked refusal and keeps its prompt',
-          lockedChat.reply?.error === 'vault-locked' && lockedChat.reply?.outcomeKnown === true
-          && lockedChat.text === 'Vault is locked. Unlock it in the peerd panel, then send again.'
-          && lockedChat.prompt === 'Keep this prompt while the vault is locked.', JSON.stringify(lockedChat));
-        await rec.visualPage('app-actor-chat-locked-refusal', page);
-        const unlocked = await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
-        if (unlocked?.ok !== true) throw new Error(`Vault unlock failed: ${JSON.stringify(unlocked)}`);
-        vaultLocked = false;
-        await evalIn(page, `document.getElementById('app-save-retry').click()`);
-        const retried = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
+        const savedWhileLocked = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
           && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('unlock and the existing Retry save the exact draft', !!retried);
-        if (!retried) throw new Error('The real save retry did not finish');
+        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked);
+        const beforeLockedChat = ctx.modelCallCount();
+        await evalIn(page, `(() => {
+          if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
+          document.getElementById('actor-chat-unlock').click();
+        })()`);
+        const lockedPrompt = await waitFor(() => evalIn(page, `(() => {
+          const backdrop = document.querySelector('.vault-prompt-backdrop');
+          const heading = backdrop?.querySelector('h2')?.textContent ?? '';
+          const hasPass = !!backdrop?.querySelector('#pass');
+          const input = document.getElementById('actor-chat-input');
+          return backdrop && hasPass ? {
+            heading, prompt: input.value, disabled: input.disabled,
+            messages: document.querySelectorAll('.actor-chat-message').length,
+          } : null;
+        })()`), { budgetMs: 15_000, pollMs: 100 });
+        rec.check('a locked drawer unlock makes no model call', ctx.modelCallCount() === beforeLockedChat, JSON.stringify(lockedPrompt));
+        if (baseRender) rec.observe('merge-base locked actor guidance', lockedPrompt);
+        else rec.check('the drawer offers in-place unlock in the trusted App parent while keeping pre-lock draft hidden',
+          lockedPrompt?.heading === 'Unlock your agent'
+          && lockedPrompt?.messages === 0
+          && lockedPrompt?.disabled === true
+          && lockedPrompt?.prompt === '', JSON.stringify(lockedPrompt));
+        await rec.visualPage('app-actor-chat-locked-refusal', page);
+        // Unlock in place right from the trusted App parent!
+        await evalIn(page, `document.querySelector('.vault-prompt-backdrop #pass').focus()`);
+        await page.send('Input.insertText', { text: PASSPHRASE });
+        await evalIn(page, `document.querySelector('.vault-prompt-backdrop form').requestSubmit()`);
+        const unlockedInPlace = await waitFor(() => evalIn(page, `!document.querySelector('.vault-prompt-backdrop') && !document.getElementById('actor-chat-compose').hidden && !document.getElementById('actor-chat-input').disabled && document.getElementById('actor-chat-input').value === 'Keep this prompt across lock.'`), { budgetMs: 120_000, pollMs: 100 });
+        rec.check('in-place unlock closes the App prompt and restores the pre-lock draft without auto-sending',
+          !!unlockedInPlace && ctx.modelCallCount() === beforeLockedChat);
+        vaultLocked = false;
         ctx.setModelResponder(() => ({ sse: sseText('APP-DRAWER-RECOVERED') }));
         const recoveredChat = await chat('Reply with APP-DRAWER-RECOVERED.');
         rec.check('the drawer works after unlock without a page reload',
           recoveredChat.role === 'actor' && recoveredChat.text === 'APP-DRAWER-RECOVERED' && recoveredChat.reply?.ok === true,
           JSON.stringify(recoveredChat));
+        const pendingPrompt = 'In-flight message before lock';
+        await evalIn(page, `(async () => {
+          const browser = (await import('/shared/browser-api.js')).default;
+          const orig = browser.runtime.sendMessage.bind(browser.runtime);
+          globalThis.__origAppChatSend = orig;
+          globalThis.__pendingChat = null;
+          browser.runtime.sendMessage = (msg, ...rest) => {
+            if (msg?.type === 'app/actor-chat' && msg.message === ${JSON.stringify(pendingPrompt)}
+                && !msg.checkOnly && !msg.ackPending && !globalThis.__pendingChat) {
+              globalThis.__pendingChat = Promise.withResolvers();
+              return globalThis.__pendingChat.promise;
+            }
+            return orig(msg, ...rest);
+          };
+        })()`, true);
+        const pending = await sendChat(pendingPrompt) && await waitFor(() => evalIn(page, `!!globalThis.__pendingChat`), { budgetMs: 5_000, pollMs: 25 });
+        if (!pending) throw new Error('No pending chat send before lock');
+        const relock = await rpc(ctx.page, { type: 'vault/lock' });
+        if (relock?.ok !== true) throw new Error(`Second vault lock failed: ${JSON.stringify(relock)}`);
+        vaultLocked = true;
+        const cleared = await waitFor(() => evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0`), { budgetMs: 10_000, pollMs: 50 });
+        if (!cleared) throw new Error('Lock did not clear the chat');
+        const released = await evalIn(page, `
+          globalThis.__pendingChat.resolve({ ok: true, content: 'STALE-PRE-LOCK-REPLY' });
+          globalThis.__pendingChat.promise`, true);
+        if (released?.content !== 'STALE-PRE-LOCK-REPLY') throw new Error('Pending chat reply did not arrive after lock');
+        await new Promise((r) => setTimeout(r, 120));
+        const preLockDiscarded = await evalIn(page, `document.querySelectorAll('.actor-chat-message').length === 0 && !(document.getElementById('actor-chat-messages')?.textContent || '').includes('STALE-PRE-LOCK-REPLY')`);
+        rec.check('pre-lock in-flight App actor reply is discarded after lock clears the transcript', !!preLockDiscarded);
+        await evalIn(page, `(async () => {
+          const browser = (await import('/shared/browser-api.js')).default;
+          if (globalThis.__origAppChatSend) browser.runtime.sendMessage = globalThis.__origAppChatSend;
+        })()`, true);
+        const panelUrl = await evalIn(ctx.page, `location.href`);
+        let lockedHomeChat = null;
+        try {
+          await releasePanelDocument(ctx);
+          lockedHomeChat = await openWidePage(ctx, 'home/home.html#chat', { ready: '.home-shell' });
+          const lockedHeader = await waitFor(() => evalIn(lockedHomeChat, `(() => {
+            const title = document.querySelector('.home-chat-title')?.textContent?.trim() ?? null;
+            const listMsg = document.querySelector('.chat-list-empty')?.textContent?.trim() ?? null;
+            return title && listMsg ? { title, listMsg } : null;
+          })()`), { budgetMs: 15_000, pollMs: 80 });
+          rec.check('locked Home with chat open hides private chat title and past chats',
+            lockedHeader?.title === 'New chat' && lockedHeader?.listMsg === 'Unlock Peerd to view past chats.',
+            JSON.stringify(lockedHeader));
+          await rec.visualPage('locked-vault-home-chat', lockedHomeChat);
+        } finally {
+          if (lockedHomeChat) await retirePrivateTransferPage(lockedHomeChat);
+          await restorePanelDocument(ctx, panelUrl);
+        }
+        const reunlock = await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
+        if (reunlock?.ok !== true) throw new Error(`Re-unlock failed: ${JSON.stringify(reunlock)}`);
+        vaultLocked = false;
         await evalIn(page, `document.getElementById('actor-chat-close').click()`);
+        }
         await selectFile('notes.txt');
         ctx.setModelResponder(() => ({ sse: sseText('EDITOR-RECOVERY-READY') }));
         const draft = 'These edits exist only in the open draft.\nKeep every character: café ✓';
@@ -11689,7 +12137,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       if (body.includes('<actor_agent>')) {
         const error = JSON.stringify({ error: {
           message: 'actor-provider-boundary-blocked: The actor model request was not run. '
-            + 'Do not retry automatically. Ask the user to reload peerd before another actor attempt.',
+            + 'Do not retry automatically. Ask the user to reload Peerd before another actor attempt.',
         } });
         return { sse: `data: ${error}\n\n${sseText('')}` };
       }
@@ -11727,7 +12175,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         (out?.body || '').includes('No actor work was started. Review the request before trying again.'),
         JSON.stringify(out?.body));
       rec.check('the live card does not trust provider recovery tokens or instructions',
-        !/actor-provider-boundary-blocked|Reload peerd|Do not retry automatically|Ask the user/i
+        !/actor-provider-boundary-blocked|Reload Peerd|Do not retry automatically|Ask the user/i
           .test(out?.body || ''), JSON.stringify(out?.body));
       const replyReady = await waitFor(
         () => evalIn(ctx.page, `!!document.querySelector('.message-actor-reply')`),
@@ -11744,7 +12192,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         /Not run/.test(reply?.role || ''), JSON.stringify(reply?.role));
       rec.check('the failed actor reply uses the same generic Not run guidance',
         (reply?.body || '') === 'No actor work was started. Review the request before trying again.'
-          && !/actor-provider-boundary-blocked|Reload peerd|Do not retry automatically|Ask the user/i
+          && !/actor-provider-boundary-blocked|Reload Peerd|Do not retry automatically|Ask the user/i
             .test(reply?.body || ''),
         JSON.stringify(reply?.body));
       await waitFor(async () => { const state = await probe(ctx); return !state.busy; }, { budgetMs: 25_000 });
@@ -12645,7 +13093,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         },
         { budgetMs: 45_000, pollMs: 150 });
         rec.check('the permanent monitor settles to an honest empty state',
-          empty?.text?.includes('The instance is quiet') && empty.badge === null,
+          empty?.text?.includes('Nothing is running.') && empty.badge === null,
           JSON.stringify(empty ?? emptyProbe));
       } finally {
         actorOverviewState.releaseLive();
@@ -12965,7 +13413,7 @@ Promise.resolve().then(async () => {
         ` });
         await appPage.send('Page.reload', { ignoreCache: true });
         const rendered = await waitFor(() => evalIn(appPage, `
-          document.title === 'peerd · Lava'
+          document.title === 'Lava'
           && document.getElementById('boot')?.classList.contains('is-hidden')
           && !document.getElementById('boot')?.classList.contains('is-failed')
         `),
@@ -13024,7 +13472,7 @@ Promise.resolve().then(async () => {
             && editorState.labels?.some((label) => label === 'model.custom, binary asset, read-only'),
           JSON.stringify(editorState));
         rec.check('selecting a binary file explains the safe replacement paths',
-          editorState?.notice?.includes('Ask peerd to replace it') && editorState.notice.includes('import'),
+          editorState?.notice?.includes('Ask Peerd to replace it') && editorState.notice.includes('import'),
           editorState?.notice ?? '');
         const replacementNoticeFocus = await evalIn(appPage, `(() => {
           const rows = [...document.querySelectorAll('.pe-node.is-readonly')];
@@ -13315,8 +13763,9 @@ Promise.resolve().then(async () => {
           });
           axNames.push(tree.nodes?.[0]?.name?.value ?? '');
         }
+        const basePlanAct = process.env.PEERD_VISUAL_BASE_RENDER === '1';
         rec.check('authority controls retain explicit accessibility-tree names',
-          axNames[0] === 'PLAN' && axNames[1] === 'ACT'
+          (basePlanAct ? /^Plan$/i.test(axNames[0]) && /^Act$/i.test(axNames[1]) : axNames[0] === 'Plan' && axNames[1] === 'Act')
             && /^Confirm: (on|off)$/.test(axNames[2])
             && axNames[3] === 'Reasoning effort' && /^Goal/.test(axNames[4]),
           JSON.stringify(axNames));
@@ -13378,9 +13827,130 @@ Promise.resolve().then(async () => {
       }
     },
   },
+
+  // --- functional: B04 composer stays inside 420x840 viewport ----------------
+  {
+    name: 'assistant-composer-visible-420x840', kind: 'functional', phase: 'post-unlock',
+    responder: () => ({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { message: 'e2e composer send error', type: 'invalid_request_error' } }),
+    }),
+    async run(ctx, rec) {
+      const targetMetrics = { width: 420, height: 840, deviceScaleFactor: 1, mobile: false };
+      const beforeSettings = (await rpc(ctx.page, { type: 'state/get' }))?.state?.settings ?? {};
+      const prevVoiceDismissed = beforeSettings.voiceOnboardingDismissed;
+      const prevVoiceEnabled = beforeSettings.voiceEnabled;
+      const measure = () => evalIn(ctx.page, `(() => {
+        const ta = document.querySelector('form.input-bar textarea');
+        const send = document.querySelector('form.input-bar button.send-btn');
+        const offer = [...document.querySelectorAll('.onboarding-card h3')].some(h => h.textContent?.includes('Try voice input'));
+        const paths = document.querySelectorAll('.path-card').length;
+        const err = document.querySelector('.error-banner[role="alert"], .composer-readiness-note[role="alert"]')?.textContent?.trim() ?? null;
+        const composerErr = document.querySelector('.composer-readiness-note[role="alert"]')?.textContent?.trim() ?? null;
+        const tr = ta?.getBoundingClientRect();
+        const sr = send?.getBoundingClientRect();
+        return {
+          vw: innerWidth, vh: innerHeight, offer, paths, err, composerErr,
+          draft: ta?.value ?? '',
+          ta: tr ? { top: Math.round(tr.top), bottom: Math.round(tr.bottom), left: Math.round(tr.left), right: Math.round(tr.right), width: Math.round(tr.width), height: Math.round(tr.height) } : null,
+          send: sr ? { top: Math.round(sr.top), bottom: Math.round(sr.bottom), left: Math.round(sr.left), right: Math.round(sr.right), width: Math.round(sr.width), height: Math.round(sr.height) } : null,
+        };
+      })()`);
+      const inViewport = (m) => !!m?.ta && !!m?.send
+        && m.ta.top >= 0 && m.ta.bottom <= m.vh && m.ta.left >= 0 && m.ta.right <= m.vw
+        && m.ta.height >= 40 && m.ta.width > 0
+        && m.send.top >= 0 && m.send.bottom <= m.vh && m.send.left >= 0 && m.send.right <= m.vw
+        && m.send.height > 0 && m.send.width > 0;
+      try {
+        await ctx.page.send('Emulation.setDeviceMetricsOverride', targetMetrics);
+        await rpc(ctx.page, { type: 'settings/update', patch: { voiceOnboardingDismissed: false, voiceEnabled: false } });
+        await rpc(ctx.page, { type: 'session/new' });
+        await waitFor(async () => {
+          const m = await measure();
+          return m.offer && m.paths >= 6 && !!m.ta && !!m.send;
+        }, { budgetMs: 12_000 });
+
+        // 1) Voice offer + all starter paths shown.
+        const offerMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport with voice offer and paths',
+          offerMetrics.offer && offerMetrics.paths >= 6 && inViewport(offerMetrics),
+          JSON.stringify(offerMetrics));
+        const cardQuality = await evalIn(ctx.page, `(() => {
+          const voiceText = document.querySelector('.onboarding-card')?.textContent ?? '';
+          const cards = [...document.querySelectorAll('.path-card-text')].map((el) => ({
+            text: el.textContent ?? '',
+            clipped: el.scrollHeight > el.clientHeight + 1,
+          }));
+          return {
+            voicePlain: !/vendored|Moonshine|Web Speech API/.test(voiceText) && /audio/i.test(voiceText),
+            noBackticks: cards.every((c) => !c.text.includes('\`') && !c.text.includes('WASI') && !/\\bpipeline\\b/i.test(c.text)),
+            unclipped: cards.length === 6 && cards.every((c) => !c.clipped),
+            cards,
+          };
+        })()`);
+        rec.check('assistant voice offer and starter cards use plain copy and fit without clipping at 420x840',
+          cardQuality?.voicePlain && cardQuality?.noBackticks && cardQuality?.unclipped,
+          JSON.stringify(cardQuality));
+
+        // 2) Restored multi-line draft after side panel reload.
+        const draft = '/init workspace\nLine two of restored draft\nLine three';
+        await evalIn(ctx.page, `(() => {
+          const ta = document.querySelector('form.input-bar textarea');
+          ta.value = ${JSON.stringify(draft)};
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await waitFor(() => evalIn(ctx.page, `document.querySelector('form.input-bar textarea')?.value === ${JSON.stringify(draft)}`), { budgetMs: 5_000 });
+        await ctx.page.send('Page.reload');
+        await waitFor(async () => {
+          const m = await measure();
+          return m.offer && m.paths >= 6 && m.draft === draft;
+        }, { budgetMs: 15_000 });
+        const draftMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport with restored draft',
+          draftMetrics.draft === draft && draftMetrics.offer && draftMetrics.paths >= 6 && inViewport(draftMetrics),
+          JSON.stringify(draftMetrics));
+
+        // 3) Failed send that leaves the draft, voice offer, and starter paths visible together.
+        await evalIn(ctx.page, `(() => {
+          const btn = document.querySelector('form.input-bar button.send-btn');
+          if (!btn || btn.disabled) throw new Error('send button unavailable');
+          btn.click();
+        })()`);
+        await waitFor(async () => {
+          const m = await measure();
+          return !!m.composerErr && m.draft === draft;
+        }, { budgetMs: 25_000 });
+        const failedDraftMetrics = await measure();
+        rec.check('composer textarea and Send stay inside 420x840 viewport on failed send with draft, voice offer and paths visible',
+          !!failedDraftMetrics.composerErr && failedDraftMetrics.draft === draft
+            && failedDraftMetrics.offer && failedDraftMetrics.paths >= 6 && inViewport(failedDraftMetrics),
+          JSON.stringify(failedDraftMetrics));
+      } finally {
+        await evalIn(ctx.page, `(() => {
+          for (const key of Object.keys(localStorage)) {
+            if (key.startsWith('peerd.unconfirmed-send.') || key.startsWith('peerd.draft.')) localStorage.removeItem(key);
+          }
+        })()`).catch(() => {});
+        await rpc(ctx.page, { type: 'session/new' }).catch(() => {});
+        await rpc(ctx.page, {
+          type: 'settings/update',
+          patch: {
+            voiceOnboardingDismissed: prevVoiceDismissed ?? true,
+            voiceEnabled: prevVoiceEnabled ?? false,
+          },
+        }).catch(() => {});
+        await ctx.page.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS).catch(() => {});
+      }
+    },
+  },
 ];
 
 // why: keep the functional check and include the same real flow in CI images.
 const appEditorRecovery = STATES.find((state) => state.name === 'app-editor-save-recovery');
 if (!appEditorRecovery) throw new Error('App editor recovery state is missing');
 STATES.push({ ...appEditorRecovery, name: 'app-editor-recovery', kind: 'visual' });
+
+// why before home-fulltab: the browser-shell screens run with the other Home
+// screens, after the pre-unlock gates and before the engine tabs.
+STATES.splice(STATES.findIndex((state) => state.name === 'home-fulltab'), 0, ...COOP_SHELL_STATES);

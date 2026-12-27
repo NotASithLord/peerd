@@ -129,6 +129,14 @@ describe('sidepanel.onboarding provider step (§5h)', () => {
       const input = /** @type {HTMLInputElement} */ (need(h.root, '#onb-key'));
       expect(input.getAttribute('placeholder')).toBe('sk-ant-...');
       expect(input.type).toBe('password');
+      // The Co-op look: a plain heading, one primary action and an outlined skip.
+      expect(need(h.root, 'h2.onb-provider-heading').textContent).toBe('Choose a provider');
+      expect(h.root.textContent).toContain('There is no Peerd account.');
+      expect(h.root.querySelectorAll('.onb-provider-row.is-selected[aria-checked="true"]').length).toBe(1);
+      const actions = [...h.root.querySelectorAll('.onboarding-actions button')];
+      expect(actions.map((button) => button.textContent)).toEqual(['Save and continue', 'I’ll do this later']);
+      expect(actions[0].classList.contains('primary')).toBe(true);
+      expect(actions[1].classList.contains('secondary')).toBe(true);
     } finally { h.unmount(); }
   });
 

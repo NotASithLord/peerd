@@ -15,10 +15,12 @@
 // new bytes; storers never accept a lower `seq` (anti-rollback, inherited from
 // records.js).
 
-import { signItem, verifyItem, itemKey, MAX_SALT_LEN } from '../dht/records.js';
+import { MAX_APP_CHANGES } from '/shared/app-dweb-identity.js';
+import { signItem, verifyItem, itemKey, MAX_SALT_LEN, MAX_ITEM_BYTES } from '../dht/records.js';
 import { utf8, concat, toHex } from '/shared/bundle/bytes.js';
 import { canonicalize } from '/shared/bundle/canonical.js';
 import { normalizeAppRuntime } from '/shared/app-runtime-contract.js';
+import { cardArtWellFormed } from '/shared/app-art.js';
 
 // Caps — what keeps the card cheap enough to relay liberally (PROPAGATION.md).
 export const MAX_NAME = 64;
@@ -51,6 +53,18 @@ export const dwappId = async (publisherDid, slug) =>
 /** @param {{ publisher: string, salt?: string }} item */
 export const metaDwappId = (item) => dwappId(item.publisher, item.salt ?? '');
 
+/** @typedef {{publisher:string, dwapp_id:string, version_id?:string}} BasedOn */
+
+/** @param {BasedOn | undefined} source @param {string | undefined} changes */
+const versionWellFormed = (source, changes) =>
+  (changes === undefined || (typeof changes === 'string' && changes.length <= MAX_APP_CHANGES))
+  && (source === undefined || (source !== null && typeof source === 'object' && !Array.isArray(source)
+    && typeof source.publisher === 'string' && source.publisher.length <= 256
+    && /^did:[a-z0-9]+:[^\s]+$/.test(source.publisher)
+    && typeof source.dwapp_id === 'string' && /^[a-f0-9]{64}$/.test(source.dwapp_id)
+    && (source.version_id === undefined
+      || (typeof source.version_id === 'string' && source.version_id.length <= 128))));
+
 /** @param {unknown} head */
 const headWellFormed = (head) => {
   if (!head || typeof head !== 'object') return false;
@@ -59,6 +73,7 @@ const headWellFormed = (head) => {
   return typeof h.version_id === 'string' && h.version_id.length > 0 && h.version_id.length <= 128
     && typeof h.content_addr === 'string' && h.content_addr.startsWith('peerd://')
     && typeof h.size === 'number' && Number.isInteger(h.size) && h.size >= 0
+    && (h.created === undefined || (typeof h.created === 'number' && Number.isSafeInteger(h.created) && h.created >= 0))
     && (h.includes_wasm === undefined || typeof h.includes_wasm === 'boolean')
     && (h.previous_version_id == null || (typeof h.previous_version_id === 'string' && h.previous_version_id.length <= 128))
     && (h.git_commit_oid == null || (typeof h.git_commit_oid === 'string' && h.git_commit_oid.length <= 128))
@@ -75,13 +90,15 @@ const headWellFormed = (head) => {
  *   name: string,
  *   description?: string,
  *   seq: number,
- *   head: { version_id: string, content_addr: string, size: number, includes_wasm?: boolean, runtime?: import('/shared/app-runtime-contract.js').AppRuntime,
+ *   head: { version_id: string, content_addr: string, size: number, created?: number, includes_wasm?: boolean, runtime?: import('/shared/app-runtime-contract.js').AppRuntime,
  *           previous_version_id?: string, git_commit_oid?: string, changelog?: string },
+ *   based_on?: BasedOn, changes?: string,
  *   icon?: string | null,
+ *   art?: import('/shared/app-art.js').CardArt | null,
  * }} fields
  * @param {{ did: string, sign: (b: Uint8Array) => Promise<Uint8Array> }} identity
  */
-export const buildMeta = async ({ slug, name, description = '', seq, head, icon = null }, identity) => {
+export const buildMeta = async ({ slug, name, description = '', seq, head, icon = null, art = null, based_on, changes }, identity) => {
   const s = String(slug ?? '');
   if (!s || s.length > MAX_SLUG) throw new MetaRejectedError(`slug length (1..${MAX_SLUG})`);
   if (typeof name !== 'string' || !name || name.length > MAX_NAME) throw new MetaRejectedError(`name length (1..${MAX_NAME})`);
@@ -91,10 +108,22 @@ export const buildMeta = async ({ slug, name, description = '', seq, head, icon 
   if (icon != null && (typeof icon !== 'string' || !icon.startsWith('peerd://'))) {
     throw new MetaRejectedError('icon must be a peerd:// reference (never inline bytes)');
   }
+  if (art != null && !cardArtWellFormed(art)) {
+    throw new MetaRejectedError('art must be { icon?, preview? } of { sha256, size, type } (never inline bytes)');
+  }
+  if (!versionWellFormed(based_on, changes)) throw new MetaRejectedError('invalid version details');
+  // why: An update to the same app cannot be its own source.
+  const update = based_on?.publisher === identity.did && based_on.dwapp_id === await dwappId(identity.did, s);
   const value = {
     name,
     description,
+    ...(based_on && !update ? { based_on: {
+      publisher: based_on.publisher, dwapp_id: based_on.dwapp_id,
+      ...(based_on.version_id !== undefined ? { version_id: based_on.version_id } : {}),
+    } } : {}),
+    ...(changes !== undefined ? { changes } : {}),
     head: {
+      ...(head.created !== undefined ? { created: head.created } : {}),
       version_id: head.version_id, content_addr: head.content_addr, size: head.size,
       ...(head.runtime !== undefined ? { runtime: normalizeAppRuntime(head.runtime) } : {}),
       ...(typeof head.includes_wasm === 'boolean' ? { includes_wasm: head.includes_wasm } : {}),
@@ -103,7 +132,19 @@ export const buildMeta = async ({ slug, name, description = '', seq, head, icon 
       ...(head.changelog ? { changelog: head.changelog } : {}),
     },
     ...(icon ? { icon } : {}),
+    // why in the value: the publisher signature then covers the art hashes.
+    ...(art ? { art: Object.fromEntries(Object.entries(art).map(([kind, entry]) => [kind, {
+      sha256: entry.sha256, size: entry.size, type: entry.type,
+    }])) } : {}),
   };
+  // why: Older clients check the DHT value limit before they verify the signature.
+  // Keep the maker's note if the generated Git history does not fit.
+  if (utf8(canonicalize(value)).length > MAX_ITEM_BYTES) {
+    delete value.head.changelog;
+    // why: A card without pictures is better than no card.
+    if (utf8(canonicalize(value)).length > MAX_ITEM_BYTES) delete value.art;
+    if (utf8(canonicalize(value)).length > MAX_ITEM_BYTES) throw new MetaRejectedError('value exceeds the DHT size ceiling');
+  }
   const item = await signItem({ value, seq, salt: s }, identity);
   if (!metaWellFormed(item)) throw new MetaRejectedError('built card exceeds the size ceiling');
   return item;
@@ -113,7 +154,7 @@ export const buildMeta = async ({ slug, name, description = '', seq, head, icon 
  * The validated DWAPP_META shape (an app card).
  * @typedef {{
  *   publisher: string, salt: string, seq: number, sig: string,
- *   value: { name: string, description: string, head: { version_id: string, content_addr: string, size: number, includes_wasm?: boolean, runtime?: import('/shared/app-runtime-contract.js').AppRuntime, previous_version_id?: string, git_commit_oid?: string, changelog?: string }, icon?: string },
+ *   value: { name: string, description: string, head: { version_id: string, content_addr: string, size: number, created?: number, includes_wasm?: boolean, runtime?: import('/shared/app-runtime-contract.js').AppRuntime, previous_version_id?: string, git_commit_oid?: string, changelog?: string }, icon?: string, art?: import('/shared/app-art.js').CardArt, based_on?: BasedOn, changes?: string },
  * }} MetaItem
  */
 
@@ -133,8 +174,10 @@ export const metaWellFormed = (item) => {
   if (!v || typeof v !== 'object') return false;
   if (typeof v.name !== 'string' || !v.name || v.name.length > MAX_NAME) return false;
   if (typeof v.description !== 'string' || v.description.length > MAX_DESC) return false;
+  if (!versionWellFormed(v.based_on, v.changes)) return false;
   if (!headWellFormed(v.head)) return false;
   if (v.icon != null && (typeof v.icon !== 'string' || !v.icon.startsWith('peerd://'))) return false;
+  if (v.art !== undefined && !cardArtWellFormed(v.art)) return false;
   // The whole-card ceiling: the cheap brake on a flooded plane.
   if (utf8(canonicalize(item)).length > MAX_META_BYTES) return false;
   return true;

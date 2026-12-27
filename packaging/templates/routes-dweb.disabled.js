@@ -52,6 +52,7 @@ export const makeDwebRoutes = (deps) => {
     'dweb/base/find': disabled,
     'dweb/base/share-app': disabled,
     'dweb/base/heard': disabled,
+    'dweb/base/check-sharing': disabled,
     'dweb/base/inspect-address': addressDisabled,
     'dweb/base/install-status': addressDisabled,
     'dweb/base/cancel-install': addressDisabled,

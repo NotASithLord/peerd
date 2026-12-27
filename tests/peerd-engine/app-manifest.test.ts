@@ -12,6 +12,16 @@ describe('peerd.json App contract', () => {
     });
   });
 
+  test('keeps only a short one-line description', () => {
+    const base = buildAppManifest({ entry: 'index.html' });
+    const parse = (description: unknown) => parseAppManifest(JSON.stringify({ ...base, description }));
+    expect(parse('  Draw together.  ')).toHaveProperty('description', 'Draw together.');
+    expect(parse('a'.repeat(512))).toHaveProperty('description', 'a'.repeat(512));
+    for (const value of [42, ' ', 'a'.repeat(513), 'two\nlines', 'a\0b', 'a\u2028b']) {
+      expect(parse(value)).not.toHaveProperty('description');
+    }
+  });
+
   test('rejects traversal, ambient agents, and unknown capabilities', () => {
     const base = buildAppManifest({ entry: 'index.html' });
     expect(() => parseAppManifest(JSON.stringify({ ...base, entry: '../secret' }))).toThrow('entry is unsafe');

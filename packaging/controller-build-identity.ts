@@ -33,6 +33,9 @@ export const CONTROLLER_BUILD_ENTRIES = Object.freeze([
   'offscreen/doc-extract.js',
   'offscreen/web-extract-core.js',
   'offscreen/web-extract.js',
+  // The art sanitizer and the one-picture decode Worker it starts by URL.
+  'offscreen/app-art-sanitize.js',
+  'offscreen/app-art-worker.js',
   'offscreen/repository-host.js',
   // Per-offer module Workers are selected through new URL(), which the static
   // graph intentionally does not follow. Bind their executable bytes directly.

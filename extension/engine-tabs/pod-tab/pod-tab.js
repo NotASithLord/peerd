@@ -636,7 +636,7 @@ runFileButton.addEventListener('click', runFile);
   }
   element('pod-boot').hidden = true;
   element('pod-app').hidden = false;
-  document.title = `peerd · pod ${podRecord.name}`;
+  document.title = `Pod ${podRecord.name} · Peerd`;
   promptLabel.textContent = `${cwd} $`;
   append('entry-meta', `Peerd Pod ready in ${Math.round(performance.now() - bootStarted)}ms. Run help.\n`);
   if (!wasmerAvailable) append('entry-meta', `${wasmerAvailability.title}\n`);

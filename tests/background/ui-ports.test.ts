@@ -72,4 +72,46 @@ describe('makeUiPorts', () => {
     ui.broadcast({ y: 2 });
     expect(a.sent).toEqual([{ y: 2 }]);  // delivered once, not twice
   });
+
+  test('B22: tracks native sidepanel visibility per window and excludes ordinary tabs', () => {
+    const ui: any = makeUiPorts();
+    const tabSidepanel = {
+      ...mockPort('sidepanel'),
+      sender: { tab: { id: 9, windowId: 2 }, url: 'chrome-extension://id/sidepanel/sidepanel.html' },
+    };
+    ui.add(tabSidepanel);
+    // Still receives broadcasts as a UI port, but is never an open native panel.
+    expect(ui.size).toBe(1);
+    expect(ui.hasNamed('sidepanel')).toBe(false);
+    expect(ui.hasSidePanelOpen(2)).toBe(false);
+    expect(ui.sidePanelWindowIds()).toEqual([]);
+
+    const nativeWin1 = {
+      ...mockPort('sidepanel'),
+      sender: { documentId: 'doc-panel-1', url: 'chrome-extension://id/sidepanel/sidepanel.html' },
+    };
+    ui.add(nativeWin1);
+    ui.setSurface(nativeWin1, { windowId: 1, visible: true });
+    expect(ui.hasNamed('sidepanel')).toBe(true);
+    expect(ui.hasSidePanelOpen(1)).toBe(true);
+    expect(ui.hasSidePanelOpen(2)).toBe(false);
+    expect(ui.hasSidePanelOpen(-1)).toBe(false);
+    expect(ui.hasSidePanelOpen(null)).toBe(false);
+    expect(ui.hasSidePanelOpen(undefined)).toBe(false);
+    expect(ui.sidePanelWindowIds()).toEqual([1]);
+    expect(ui.windowIdForDocument('doc-panel-1')).toBe(1);
+    expect(ui.windowIdForDocument('doc-unknown')).toBeNull();
+
+    // WINDOW_ID_NONE (-1) from chrome.runtime.getContexts must never overwrite a valid windowId.
+    expect(ui.setSurface(nativeWin1, { windowId: -1 })).toBe(false);
+    expect(ui.hasSidePanelOpen(1)).toBe(true);
+    expect(ui.sidePanelWindowIds()).toEqual([1]);
+    expect(ui.windowIdForDocument('doc-panel-1')).toBe(1);
+
+    // Hidden native panel is not visibly open in its window.
+    ui.setSurface(nativeWin1, { windowId: 1, visible: false });
+    expect(ui.hasNamed('sidepanel')).toBe(false);
+    expect(ui.hasSidePanelOpen(1)).toBe(false);
+    expect(ui.sidePanelWindowIds()).toEqual([]);
+  });
 });

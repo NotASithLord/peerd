@@ -8,6 +8,8 @@
 // while peerd works, and a dot when a reply came while you were elsewhere.
 // No sends, no DOM: home.js applies the results. Bun tests pin each rule.
 
+import { LOGO_TILE } from '/shared/peerd-logo.js';
+
 /** @typedef {'idle'|'working'|'reply'} TabPresence */
 /**
  * @typedef {{ presence: TabPresence, streaming: boolean, sessionId: string|null,
@@ -29,10 +31,12 @@ export const setupPending = (state, dwebEnabled) =>
 /**
  * The offer shows once: on the surface that saw setup finish, until the user
  * answers it there or the settings say it was answered.
- * @param {{ sawSetup: boolean, answered: boolean,
+ * The browser shell has no pinned first tab, so the offer never shows there.
+ * @param {{ sawSetup: boolean, answered: boolean, inBrowser?: boolean,
  *   settings?: { firstTabEnabled?: unknown, firstTabOffered?: unknown } | null }} input
  */
-export const firstTabOfferVisible = ({ sawSetup, answered, settings }) => sawSetup && !answered
+export const firstTabOfferVisible = ({ sawSetup, answered, settings, inBrowser = false }) => !inBrowser
+  && sawSetup && !answered
   && settings?.firstTabOffered !== true && settings?.firstTabEnabled !== true;
 
 /**
@@ -48,10 +52,11 @@ export const firstTabOfferPatch = (answer) => answer === 'keep'
   : { firstTabOffered: true };
 
 /**
- * The hint shows in a pinned Home tab until the user says "Got it".
- * @param {{ pinned?: boolean, seen: boolean }} input
+ * The hint shows in a pinned Home tab until the user says "Got it". It never
+ * shows in the browser shell.
+ * @param {{ pinned?: boolean, seen: boolean, inBrowser?: boolean }} input
  */
-export const firstTabHintVisible = ({ pinned, seen }) => pinned === true && !seen;
+export const firstTabHintVisible = ({ pinned, seen, inBrowser = false }) => !inBrowser && pinned === true && !seen;
 
 /** @type {PresenceState} */
 export const INITIAL_PRESENCE = Object.freeze({
@@ -98,28 +103,23 @@ export const presenceAfterPortLoss = (state) => ({
 export const viewBesidePanel = ({ pinned, discover }) => pinned !== true ? 'actors'
   : discover ? 'discover' : 'library';
 
-// The extension icon: five stripes and a white "p", traced from
-// icons/icon128.png on its 128-unit grid. The colors are the icon's own.
-const STRIPES = ['#00bce5', '#ef4444', '#f59e0b', '#22c55e', '#db2777'].map((fill, index) =>
-  `<rect y="${(index * 128) / 5}" width="128" height="25.6" fill="${fill}"/>`).join('');
-// The stem, then the bowl drawn one way and its hole the other way round.
-const GLYPH = 'M26 14h20v103H26zM36.5 53a32.5 42 0 1 1 65 0a32.5 42 0 1 1-65 0z'
-  + 'M45.5 53a17.5 24.5 0 1 0 35 0a17.5 24.5 0 1 0-35 0z';
-const MARK = `<clipPath id="c"><rect width="128" height="128" rx="12"/></clipPath>`
-  + `<g clip-path="url(#c)">${STRIPES}</g><path fill="#fff" d="${GLYPH}"/>`;
+// The extension icon: the five horizontal module-color stripes with the white
+// lowercase p, on the logo's own 96-unit grid.
+const MARK = `<defs><clipPath id="r"><rect width="${LOGO_TILE.size}" height="${LOGO_TILE.size}" rx="${LOGO_TILE.radius}" ry="${LOGO_TILE.radius}"/></clipPath></defs>`
+  + `<g clip-path="url(#r)">${LOGO_TILE.stripes.map((stripe) =>
+    `<rect y="${stripe.y}" width="${LOGO_TILE.size}" height="${stripe.height}" fill="${stripe.fill}"/>`).join('')}</g>`
+  + `<path transform="${LOGO_TILE.glyph.transform}" d="${LOGO_TILE.glyph.d}" fill="${LOGO_TILE.glyph.fill}"/>`;
 /** @param {number} x @param {number} y @param {number} size */
 const mark = (x, y, size) =>
-  `<g transform="translate(${x} ${y}) scale(${size / 128})">${MARK}</g>`;
+  `<g transform="translate(${x} ${y}) scale(${size / LOGO_TILE.size})">${MARK}</g>`;
 
-// The working ring: the five brand colors, as on the spinner. Chrome does not
-// animate a tab icon, so the ring is still.
+// The working ring: one arc in the accent color of the pair, as on the
+// spinner. Chrome does not animate a tab icon, so the arc is still.
 const RING_RADIUS = 14.4;
-const RING_SEGMENT = (2 * Math.PI * RING_RADIUS) / 5;
-const RING = ['#00b7eb', '#d946ef', '#f59e0b', '#22c55e', '#ef4444'].map((stroke, index) =>
-  `<circle cx="16" cy="16" r="${RING_RADIUS}" fill="none" stroke="${stroke}" stroke-width="2.6"`
-  + ` stroke-dasharray="${RING_SEGMENT.toFixed(3)} ${(RING_SEGMENT * 4).toFixed(3)}"`
-  + ` stroke-dashoffset="${(-index * RING_SEGMENT).toFixed(3)}" transform="rotate(-90 16 16)"/>`)
-  .join('');
+const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
+const RING = `<circle cx="16" cy="16" r="${RING_RADIUS}" fill="none" stroke="#91A5FF" stroke-width="2.6"`
+  + ` stroke-linecap="round" stroke-dasharray="${(RING_LENGTH * 0.7).toFixed(3)} ${(RING_LENGTH * 0.3).toFixed(3)}"`
+  + ' transform="rotate(-90 16 16)"/>';
 
 // The reply dot sits on the mark's top right corner. A clear ring cut from
 // the mark lets the tab strip's own color show around it.
@@ -148,5 +148,5 @@ export const presenceIcon = (presence) => presence === 'working'
  * @param {TabPresence} presence @param {string} idleTitle @param {boolean} firefox
  */
 export const presenceTitle = (presence, idleTitle, firefox) => firefox ? idleTitle
-  : presence === 'working' ? 'peerd is working…'
-    : presence === 'reply' ? 'peerd has a reply' : idleTitle;
+  : presence === 'working' ? 'Peerd is working…'
+    : presence === 'reply' ? 'Peerd has a reply' : idleTitle;

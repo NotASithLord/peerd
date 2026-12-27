@@ -48,7 +48,7 @@ const AUTH_STOP_EXPLANATIONS = new Map([
       explanation: 'The saved sign-in authorization was invalid or had expired.',
       recovery: 'Ask the user to return to the original relying site and finish the sign-in manually from there.',
     }],
-  ['this task has already signed in as many times as peerd allows, so it was stopped',
+  ['this task has already signed in as many times as Peerd allows, so it was stopped',
     {
       explanation: 'This helper had already used its allowed sign-in attempts.',
       recovery: 'Do not try the sign-in again automatically. Ask the user to return to the original relying site.',
@@ -154,7 +154,7 @@ export const describeLandingStop = (event) => {
     return [
       `The web helper was stopped when the tab arrived at ${landed}.`,
       ``,
-      `peerd recognizes ${landed} as a sign-in service. Helpers may visit it only `
+      `Peerd recognizes ${landed} as a sign-in service. Helpers may visit it only `
         + `during a limited sign-in flow started from the site the user is working on. `
         + `It cannot have its own site helper.`,
       ``,
@@ -169,7 +169,7 @@ export const describeLandingStop = (event) => {
     return [
       `The web helper was stopped when the tab arrived at ${handoffTo}.`,
       ``,
-      `peerd stopped this general web helper here because this site may have signed-in browser state.`,
+      `Peerd stopped this general web helper here because this site may have signed-in browser state.`,
       ``,
       unknownWork,
       ``,
@@ -201,7 +201,7 @@ export const describeLandingStop = (event) => {
     `Why: ${reason || 'the helper left the site it was working on'}.`,
     ``,
     `It did nothing on the new page — the stop happens before any work there. `
-      + `This can be a redirect, or the user driving the tab themselves; peerd has no `
+      + `This can be a redirect, or the user driving the tab themselves; Peerd has no `
       + `way to tell which, so it treats both the same way.`,
     ``,
     unknownWork,
@@ -242,8 +242,8 @@ const SIGN_IN_REASONS = new Set([
   'this is a sign-in service that helpers may only visit while signing in to another site',
 ]);
 const NO_ADDRESS_REASONS = new Set([
-  'this page has no address peerd can pin work to',
-  'the tab moved to a page peerd cannot verify, so this task was stopped',
+  'this page has no address Peerd can pin work to',
+  'the tab moved to a page Peerd cannot verify, so this task was stopped',
 ]);
 const LEFT_SITE_REASON = 'this helper works only on one site, and the tab left it';
 const INTERNAL_REASON = 'this helper is in an unknown state, so it was stopped';

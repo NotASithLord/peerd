@@ -275,7 +275,7 @@ export const decideLanding = (state) => {
   if (!ownedOrigin) {
     return kind === 'named'
       ? { action: 'continue', reason: 'first landing defines the owned site', adoptOrigin: /** @type {string} */ (landingOrigin) }
-      : { action: 'end', reason: 'this page has no address peerd can pin work to' };
+      : { action: 'end', reason: 'this page has no address Peerd can pin work to' };
   }
 
   // A PROVISIONAL owned origin — one that was ASKED FOR rather than OBSERVED —
@@ -314,7 +314,7 @@ export const decideLanding = (state) => {
   // A real page we cannot name is FOREIGN to a bound actor: it is provably not
   // the owned origin (which is nameable by construction).
   if (kind === 'unnamed') {
-    return { action: 'end', reason: 'the tab moved to a page peerd cannot verify, so this task was stopped' };
+    return { action: 'end', reason: 'the tab moved to a page Peerd cannot verify, so this task was stopped' };
   }
 
   if (sameOrigin(landingOrigin, ownedOrigin)) {
@@ -344,7 +344,7 @@ export const decideLanding = (state) => {
   // unexpired grant stamped by the host after the user's login confirmation.
   if (landingIsIdp && validGrant && sameOrigin(landingOrigin, authGrant.idpOrigin)) {
     if (excursionsUsed >= MAX_EXCURSIONS) {
-      return { action: 'end', reason: 'this task has already signed in as many times as peerd allows, so it was stopped' };
+      return { action: 'end', reason: 'this task has already signed in as many times as Peerd allows, so it was stopped' };
     }
     return {
       action: 'wait',
