@@ -11,7 +11,9 @@ import { recoverColdPortState } from '/shared/cold-port-recovery.js';
 import { normalizeColdStateSnapshot } from '/shared/kernel-state-shell.js';
 import { makeUiRuntimeClient } from '/shared/ui-runtime-client.js';
 import { makeReconciledUiSender } from '/shared/ui-effects.js';
-import { CHANNEL, DWEB_ENABLED } from '/shared/channel-config.js';
+import { isServiceWorkerSender } from '/shared/messaging.js';
+import { CHANNEL, CHANNEL_DEFAULTS, DWEB_ENABLED } from '/shared/channel-config.js';
+import { iconSprite } from '/shared/icons.js';
 import { OptionsApp } from './components/options-app.js';
 import { callPrivateTransfer } from './private-transfer-session.js';
 
@@ -23,10 +25,34 @@ let currentState = null;
 let stateLoadFailed = false;
 /** @type {Promise<boolean>|null} */
 let stateFetchPromise = null;
+let stateFetchQueued = false;
+let stateEpoch = 0;
+let pageUnlockEpoch = 0;
+let pageVaultLocked = true;
+let pageUnlockedAt = 0;
+/** @param {any} state */
+const syncPageVaultTracking = (state) => {
+  const locked = !state?.vault?.initialized || state.vault.locked === true;
+  const unlockedAt = locked ? 0 : (state?.vault?.unlockedAt ?? 0);
+  if (locked !== pageVaultLocked || unlockedAt !== pageUnlockedAt) {
+    pageVaultLocked = locked;
+    pageUnlockedAt = unlockedAt;
+    pageUnlockEpoch += 1;
+  }
+};
+const getVaultSnapshot = () => ({
+  locked: pageVaultLocked || !currentState?.vault?.initialized || currentState.vault.locked === true,
+  unlockedAt: pageVaultLocked ? 0 : (currentState?.vault?.unlockedAt ?? pageUnlockedAt),
+  unlockEpoch: pageUnlockEpoch,
+});
 const uiRuntime = makeUiRuntimeClient({ browser });
 
 const fetchState = () => {
-  if (stateFetchPromise) return stateFetchPromise;
+  if (stateFetchPromise) {
+    stateFetchQueued = true;
+    return stateFetchPromise;
+  }
+  const myEpoch = stateEpoch;
   stateLoadFailed = false;
   m.redraw();
   stateFetchPromise = (async () => {
@@ -34,9 +60,10 @@ const fetchState = () => {
       /** @type {any} */ let state = null;
       const recovered = await recoverColdPortState({
         browser,
-        isCurrent: () => true,
+        isCurrent: () => myEpoch === stateEpoch,
         isHydrated: () => false,
         adoptState: (raw) => {
+          if (myEpoch !== stateEpoch) return false;
           state = normalizeColdStateSnapshot(raw);
           return !!state;
         },
@@ -44,12 +71,21 @@ const fetchState = () => {
         overallTimeoutMs: 20_000,
         maxAttempts: 4,
       });
+      if (myEpoch !== stateEpoch) {
+        stateFetchQueued = true;
+        return false;
+      }
       if (!recovered || !state) throw new Error('options-state-unavailable');
       currentState = state;
+      syncPageVaultTracking(currentState);
       stateLoadFailed = false;
       m.redraw();
       return true;
     } catch (error) {
+      if (myEpoch !== stateEpoch) {
+        stateFetchQueued = true;
+        return false;
+      }
       console.warn('[options] state fetch failed', error);
       if (!currentState) {
         stateLoadFailed = true;
@@ -59,6 +95,10 @@ const fetchState = () => {
     } finally {
       stateFetchPromise = null;
       m.redraw();
+      if (stateFetchQueued) {
+        stateFetchQueued = false;
+        void fetchState();
+      }
     }
   })();
   return stateFetchPromise;
@@ -110,10 +150,15 @@ const foldReply = (msg, reply) => {
         };
       }
       break;
+    case 'vault/initialize':
+    case 'vault/initializeWithPasskey':
+    case 'vault/unlock':
+    case 'vault/unlockPrf':
+    case 'vault/lock':
     case 'vault/enrollPrf':
     case 'vault/disablePrf':
     case 'vault/setRecoveryPassphrase':
-      // why refetch instead of fold: prfEnrolled/hasRecovery are vault
+      // why refetch instead of fold: locked/prfEnrolled/hasRecovery are vault
       // snapshot facts the replies don't carry — one cheap round-trip
       // beats re-deriving the SW's shape here.
       fetchState();
@@ -137,6 +182,39 @@ const send = makeReconciledUiSender({
 });
 
 fetchState();
+browser.runtime.onMessage.addListener((/** @type {any} */ message, /** @type {any} */ sender) => {
+  if (!isServiceWorkerSender(sender) || message?.type !== 'vault/state') return;
+  stateEpoch += 1;
+  if (message.locked === true) {
+    pageVaultLocked = true;
+    pageUnlockedAt = 0;
+    pageUnlockEpoch += 1;
+  } else if (message.locked === false) {
+    pageUnlockEpoch += 1;
+  }
+  if (message.locked === true && currentState) {
+    const s = currentState.settings ?? {};
+    currentState = {
+      ...currentState,
+      vault: {
+        ...(currentState.vault ?? {}),
+        locked: true,
+        unlockedAt: 0,
+      },
+      profile: null,
+      settings: {
+        ...(typeof s.dwebEnabled === 'boolean' ? { dwebEnabled: s.dwebEnabled } : {}),
+        ...(typeof s.dwebDiscoveryEnabled === 'boolean' ? { dwebDiscoveryEnabled: s.dwebDiscoveryEnabled } : {}),
+        ...(typeof s.dwebChoiceMade === 'boolean' ? { dwebChoiceMade: s.dwebChoiceMade } : {}),
+        ...(typeof s.firstTabEnabled === 'boolean' ? { firstTabEnabled: s.firstTabEnabled } : {}),
+        ...(typeof s.firstTabOffered === 'boolean' ? { firstTabOffered: s.firstTabOffered } : {}),
+        ...(Number.isFinite(s.vaultAutoLockMs) ? { vaultAutoLockMs: s.vaultAutoLockMs } : {}),
+      },
+    };
+    m.redraw.sync();
+  }
+  void fetchState();
+});
 window.addEventListener('focus', fetchState);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') fetchState();
@@ -144,6 +222,11 @@ document.addEventListener('visibilitychange', () => {
 
 const root = document.getElementById('app');
 if (!root) throw new Error('options: #app missing from HTML');
+
+// why: in browser-shell mode the tab title is the page name alone.
+if (CHANNEL_DEFAULTS.browserShell) document.title = 'Settings';
+const icons = document.getElementById('icons');
+if (icons) m.render(icons, iconSprite());
 
 // why ONE shared component for every section (not page(id) per route): the
 // nav rail — wordmark, preview badge, section list — doesn't change between
@@ -159,26 +242,31 @@ const SECTIONS = ['providers', 'behavior', 'voice', 'skills', 'hooks',
   'learned-sites', 'paced-sites', 'activity'];
 const Root = {
   view: () => {
-    const section = (m.route.get().replace(/^\//, '').split(/[/?]/)[0]) || 'providers';
+    const rawRoute = m.route.get().replace(/^\//, '');
+    const [pathPart, queryPart = ''] = rawRoute.split('?');
+    const section = pathPart.split('/')[0] || '';
+    const target = queryPart ? new URLSearchParams(queryPart).get('target') : null;
     return m(OptionsApp, {
       state: currentState,
       send,
       section,
+      target,
       stateLoadFailed,
       retryState: fetchState,
+      getVaultSnapshot,
     });
   },
 };
 /** @type {Record<string, typeof Root>} */
-const routes = {};
+const routes = { '/': Root };
 for (const id of SECTIONS) routes[`/${id}`] = Root;
 // Contributor Metrics is deliberately preview/dev-only until the separate
 // store go/no-go. Omitting the route makes a guessed store hash fall back to
-// Providers instead of mounting a hidden consent surface.
+// bare entry instead of mounting a hidden consent surface.
 if (CHANNEL === 'preview' || CHANNEL === 'dev') routes['/contributor-metrics'] = Root;
 // Build-time literal: the store artifact has DWEB_ENABLED=false, so this route
 // (like the nav entry) is structurally dead code there.
 // codeql[js/trivial-conditional]
 if (DWEB_ENABLED) routes['/dweb'] = Root;
 
-m.route(root, '/providers', routes);
+m.route(root, '/', routes);

@@ -266,7 +266,7 @@ export const redactGitFixtureCredential = (value, credential) => {
   return output;
 };
 
-export const startGitSmartHttpFixture = async () => {
+export const startGitSmartHttpFixture = async ({ app = null } = {}) => {
   const root = mkdtempSync(join(tmpdir(), 'peerd-smart-http-'));
   const repositoryRoot = join(root, 'repositories');
   const repositoryPath = join(repositoryRoot, GIT_FIXTURE_REPOSITORY);
@@ -279,6 +279,14 @@ export const startGitSmartHttpFixture = async () => {
     await run('git', ['init', '--bare', repositoryPath]);
     await run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd: repositoryPath });
     await run('git', ['config', 'http.receivepack', 'true'], { cwd: repositoryPath });
+    if (app) {
+      // why: Import one fixed revision into the temporary bare repository without a worktree.
+      const data = text => `data ${Buffer.byteLength(text)}\n${text}\n`;
+      const input = 'commit refs/heads/main\ncommitter Peerd <fixture@peerd.test> 1700000000 +0000\n'
+        + data(app.message) + 'M 100644 inline index.html\n' + data(app.html)
+        + 'M 100644 inline peerd.json\n' + data(JSON.stringify(app.manifest)) + '\ndone\n';
+      await run('git', ['fast-import', '--quiet'], { cwd: repositoryPath, input });
+    }
     const gitVersion = (await run('git', ['--version'])).toString('utf8').trim();
 
     httpsServer = createHttpsServer({

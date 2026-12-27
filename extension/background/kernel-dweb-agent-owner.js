@@ -50,7 +50,7 @@ export const createKernelDwebAgentOwner = (deps) => {
       await deps.ensureFeature();
       return deps.sendMessage({
         type: 'dweb/base-host/room', roomId: DWEB_AGENT_ROOM,
-        op: 'join', name: 'peerd agent',
+        op: 'join', name: 'Peerd agent',
       });
     }).catch(() => null);
     if (response?.ok && enabled()) roomJoined = true;

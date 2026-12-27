@@ -265,7 +265,7 @@ export const openEnvelope = async (envelope) => {
   try {
     unpacked = unpackBundle(concat(...chunks));
   } catch {
-    throw new EnvelopeFormatError('payload is not a peerd bundle');
+    throw new EnvelopeFormatError('payload is not a Peerd bundle');
   }
 
   if (kind === 'app') {

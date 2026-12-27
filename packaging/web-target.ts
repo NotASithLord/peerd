@@ -47,6 +47,9 @@ export const WEB_INCLUDE_FILES = [
 
 // Dropped from WITHIN the included dirs.
 //   - channel-config.js is generated per flavor (gen-channel-config).
+//   - shared/pull-in-peerd.js is an extension-only engine-tab affordance
+//     (sidePanel / sidebarAction / tabs.onAttached) imported only by
+//     engine-tabs/{app,notebook,pod,vm}-tab/, none of which ship in web-dist.
 //   - the vendor subdirs below are referenced from staged code ONLY as runtime
 //     URL strings (wasmPaths configs etc.), never statically imported — so
 //     pruning them keeps the import-closure gate green while cutting tens of
@@ -56,6 +59,7 @@ export const WEB_INCLUDE_FILES = [
 //     was only ever the demo's Gemma runtime, never imported by staged code.)
 export const WEB_PRUNE_WITHIN = [
   'shared/channel-config.js',
+  'shared/pull-in-peerd.js',
   'vendor/onnxruntime-web',
   'vendor/unkernel',
   'vendor/vad-web',
@@ -97,9 +101,6 @@ export const WEB_STUB_PATHS = [
 // means a new shim-coverage review, then a deliberate entry here.
 // Format: '<staged-relative-path>|<trimmed source line>'.
 export const KNOWN_BROWSER_TOUCHES = new Set<string>([
-  "shared/pull-in-peerd.js|browser.runtime.sendMessage({ type: 'sidepanel/close' })",
-  "shared/pull-in-peerd.js|browser.runtime.sendMessage({ type: 'surfaces/get' })",
-  'shared/pull-in-peerd.js|browser.runtime.onMessage.addListener((/** @type {unknown} */ raw) => {',
   'shared/peer-notifications.js|browser.runtime?.onMessage?.addListener((/** @type {unknown} */ raw) => {',
   'shared/open-options.js|browser.runtime.openOptionsPage();',
   'shared/open-options.js|browser.tabs.create({',

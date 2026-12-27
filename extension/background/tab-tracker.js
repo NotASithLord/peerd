@@ -2,7 +2,11 @@
 // Track each tab-hosted engine instance across service-worker restarts.
 
 import browser from '/shared/browser-api.js';
-import { VM_TAB_PATH, VMTabClosedError, NOTEBOOK_TAB_PATH, POD_TAB_PATH } from '/peerd-engine/background.js';
+import { CHANNEL_DEFAULTS } from '/shared/channel-config.js';
+import { APP_TAB_PATH, VM_TAB_PATH, VMTabClosedError, NOTEBOOK_TAB_PATH, POD_TAB_PATH } from '/peerd-engine/background.js';
+
+// why one name: every agent tab joins one group, whatever title a caller passes.
+export const ENGINE_TAB_GROUP_TITLE = 'Peerd';
 
 /** @typedef {Object} TabTrackerConfig
  * @property {string} tabPath
@@ -11,6 +15,9 @@ import { VM_TAB_PATH, VMTabClosedError, NOTEBOOK_TAB_PATH, POD_TAB_PATH } from '
  * @property {(id:string)=>string} notReadyMessage
  * @property {import('webextension-polyfill').TabGroups.Color} [groupColor]
  * @property {typeof browser.tabs} [tabs]
+ * @property {Pick<typeof browser.windows,'update'>} [windows]
+ * @property {boolean} [browserShell]
+ * @property {(tabId:number,title:string,color:import('webextension-polyfill').TabGroups.Color)=>Promise<void>} [group]
  * @property {((tabId:number,kindLabel:string,id?:string)=>void)|null} [announce]
  * @property {string} [kindLabel]
  * @property {boolean} [announceOnReady]
@@ -24,6 +31,9 @@ export const createTabTracker = ({
   notReadyMessage,
   groupColor = 'orange',
   tabs = browser.tabs,
+  windows = browser.windows,
+  browserShell = CHANNEL_DEFAULTS.browserShell,
+  group = addToGroup,
   // why: Announce agent-opened background tabs without taking focus.
   announce = null,
   kindLabel = 'a tab',
@@ -33,6 +43,8 @@ export const createTabTracker = ({
   onDrop = /** @type {((id: string) => void) | null} */ (null),
 }) => {
   const tabUrlPrefix = browser.runtime.getURL(tabPath);
+  // why: in browser-shell mode, app tabs stay ungrouped.
+  const grouped = !(browserShell && tabPath === APP_TAB_PATH);
 
   /** @type {Map<string, { tabId: number, ready: boolean, readyPromise: Promise<number>, resolveReady?: (tabId: number) => void, rejectReady?: (err: Error) => void, announceWhenReady?: boolean }>} */
   const byId = new Map();
@@ -163,7 +175,7 @@ export const createTabTracker = ({
   /** @param {string} id */
   const isReady = (id) => !!byId.get(id)?.ready;
 
-  /** why: Only a newly created active tab can take focus.
+  /** why: A user open takes focus. An agent open stays in the background.
    * @param {string} id @param {{active?:boolean,groupTitle?:string,hashSuffix?:string}} [opts] @returns {Promise<number>} */
   const ensureTabUnlocked = async (id, opts = {}) => {
     const existing = byId.get(id);
@@ -175,6 +187,13 @@ export const createTabTracker = ({
           // why: Keep the current agent-tab card on the live background tab.
           if (opts.active !== true && announce) {
             try { announce(existing.tabId, kindLabel, id); } catch { /* best-effort */ }
+          }
+          // why: the user asked to open it, so select the tab that exists.
+          if (opts.active === true) {
+            try {
+              await tabs.update(existing.tabId, { active: true });
+              if (typeof tab.windowId === 'number') await windows?.update(tab.windowId, { focused: true });
+            } catch { /* best-effort focus */ }
           }
           if (existing.ready) return existing.tabId;
           return Promise.race([
@@ -210,8 +229,8 @@ export const createTabTracker = ({
       try { announce(tab.id, kindLabel, id); } catch { /* best-effort card */ }
     }
 
-    if (opts.groupTitle) {
-      addToGroup(tab.id, opts.groupTitle, groupColor).catch((e) => {
+    if (opts.groupTitle && grouped) {
+      group(tab.id, ENGINE_TAB_GROUP_TITLE, groupColor).catch((e) => {
         console.debug(`[tab-tracker ${tabPath}] addToGroup failed`, e);
       });
     }

@@ -10,7 +10,7 @@ export const transferLabel = (attempt) => {
   if (progress?.phase === 'chunk') return Number.isSafeInteger(progress.done) && Number.isSafeInteger(progress.total)
       && progress.done >= 0 && progress.total > 0 && progress.done <= progress.total
     ? `Downloading and checking files: ${progress.done} of ${progress.total} pieces.` : 'Downloading and checking files…';
-  const labels = /** @type {Record<string,string>} */ ({ locating: 'Looking for people who share this app…', connecting: 'Connecting to a sharing peer…',
+  const labels = /** @type {Record<string,string>} */ ({ locating: 'Looking for people who share this app…', connecting: 'Connecting to someone sharing this app…',
     manifest: 'Checking the signed app description…', verifying: 'Verifying the app files…' });
   return labels[progress?.phase]
     ?? 'Waiting for install status…';

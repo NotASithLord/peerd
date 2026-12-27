@@ -1,0 +1,9 @@
+diff --git a/dist/index.js b/dist/index.js
+index 6ad123e0a01223041414bdc70c94fc6e0815e1c2..f261844a8a0ef08d9ffcadee09948e3a6bcba1d8 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,3 +1,4 @@
++export { hasChildren, isCDATA, isComment, isDocument, isTag, isText, } from "domhandler";
+ export * from "./feeds.js";
+ export * from "./helpers.js";
+ export * from "./legacy.js";

@@ -170,6 +170,7 @@ const SECRET_PREFIX = 'secret:';
  * @property {number} [autoLockMs]               default 45min
  * @property {(fn: () => void, ms: number) => any} [setTimer]   defaults to setTimeout
  * @property {(handle: any) => void} [clearTimer]               defaults to clearTimeout
+ * @property {() => void} [onRevoke]                            invoked synchronously when lock drops DK
  */
 
 /**
@@ -291,6 +292,7 @@ export const createVault = (deps) => {
     randomBytes,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
+    onRevoke = undefined,
   } = deps;
   const argon2Params = deps.argon2Params ?? ARGON2_DEFAULT_PARAMS;
   if (!isArgon2Params(argon2Params)) {
@@ -477,6 +479,9 @@ export const createVault = (deps) => {
       timerHandle = null;
     }
     unlockedAt = 0;
+    if (wasUnlocked && typeof onRevoke === 'function') {
+      try { onRevoke(); } catch { /* advisory */ }
+    }
     if (!sessionCache) {
       if (wasUnlocked) notify({ type: 'locked' });
       return;

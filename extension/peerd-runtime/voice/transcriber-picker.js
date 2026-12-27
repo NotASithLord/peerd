@@ -17,7 +17,7 @@ export const createBestTranscriber = (deps = {}, pref = 'auto') => {
   if (engine === 'web-speech') return createWebSpeechTranscriber(deps);
   if (engine === 'moonshine') return createTranscriber(deps);
   throw new VoiceUnsupportedError(
-    'No transcription engine available. Run peerd in a browser with the Web '
+    'No transcription engine available. Run Peerd in a browser with the Web '
     + 'Speech API, or pin the Moonshine model SRIs (scripts/compute-model-sri.sh) '
     + 'for local voice.',
   );

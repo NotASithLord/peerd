@@ -27,14 +27,14 @@ const USER_TEXT = Object.freeze({
   [RECOVERY_CATEGORIES.RETRY_REQUIRES_BUDGET]:
     'The read or model call was interrupted. Retrying may incur additional network or model cost.',
   [RECOVERY_CATEGORIES.VERIFY_BEFORE_RETRY]:
-    'This action may have completed, but peerd did not receive confirmation. '
+    'This action may have completed, but Peerd did not receive confirmation. '
     + 'Check the target before repeating it.',
   [RECOVERY_CATEGORIES.RESOURCE_LOST]:
     'The execution environment stopped. Your saved files remain, but live process state was lost.',
   [RECOVERY_CATEGORIES.SECURITY_DEGRADATION]:
     'A secure isolated execution host could not be created. This operation was not run.',
   [RECOVERY_CATEGORIES.MIGRATION_BLOCKED]:
-    'This stored data cannot be safely changed by this peerd version. No data was changed.',
+    'This stored data cannot be safely changed by this Peerd version. No data was changed.',
 });
 
 // Recovery reports describe RECOVERY outcomes only. A verdict that settled

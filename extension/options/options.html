@@ -1,17 +1,21 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-ui="coop">
 <head>
   <meta charset="utf-8">
-  <title>peerd — settings</title>
+  <title>Settings · Peerd</title>
   <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'">
   <!-- styles.css carries the component styling shared with the side
        panel (cards, inputs, provider cards, memory editors, log rows);
        options.css adds only what a full tab needs — the two-column
        shell, a readable content max-width, and the vault gate. -->
+  <link rel="icon" href="/icons/icon32.png">
   <link rel="stylesheet" href="../sidepanel/styles.css">
   <link rel="stylesheet" href="./options.css">
 </head>
 <body>
+  <!-- The icon symbols mount here, outside #app, so a redraw of the page
+       never touches them. -->
+  <div id="icons"></div>
   <!-- Mithril mounts here. The page shell is a single named slot; we do
        NOT m.mount against document.body (see DESIGN.md §13.2). -->
   <div id="app"></div>

@@ -23,7 +23,7 @@ describe('the downgrade contract: newer schemas fail read-only', () => {
     const guard = guardStore({ store: 'sessions', found: 9, supported: 3 });
     expect(guard.mode).toBe('read-only');
     expect(guard.versionClass).toBe('newer');
-    expect(guard.reason).toContain('newer than this peerd supports');
+    expect(guard.reason).toContain('newer than this Peerd supports');
     expect(guard.diagnosticId).toBe('store-sessions-newer-v9');
   });
 

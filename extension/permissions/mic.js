@@ -117,8 +117,8 @@
     try { stream.getTracks().forEach((t) => t.stop()); }
     catch (_) { /* harmless */ }
     setStatus(
-      '✓ Microphone access granted. You can close this tab and click '
-      + 'the mic in the peerd side panel.',
+      'Peerd can use your microphone. Close this tab, then select the '
+      + 'mic in the Peerd side panel.',
       'ok',
     );
     btn.style.display = 'none';

@@ -23,6 +23,7 @@ import { makeVaultAuthorityClient } from './vault-authority-client.js';
  * @param {(ms:number)=>Promise<void>} [deps.wait]
  * @param {{kv:any,idb:any,sessionCache:any}} [deps.vaultStorage]
  * @param {Record<string,new (...args:any[])=>Error>} [deps.vaultErrorTypes]
+ * @param {()=>void} [deps.onVaultRevoke]
  */
 export const createKernelFeatureHost = ({
   browser,
@@ -33,6 +34,7 @@ export const createKernelFeatureHost = ({
   onHostLost = () => {},
   onRecovered = () => {},
   onError = () => {},
+  onVaultRevoke = undefined,
   createRuntime = createProductionFeatureLeaseRuntime,
   attachKeepalive = attachFeatureLeaseKeepalive,
   loadFirefoxLifetime,
@@ -187,6 +189,7 @@ export const createKernelFeatureHost = ({
     idb: storage.idb,
     sessionCache: storage.sessionCache,
     errorTypes: vaultErrorTypes,
+    onRevoke: onVaultRevoke,
     withHost: async (operation, context = { method: 'status' }) => {
       if (!vaultAuthorityOffscreen) return operation(null);
       if (unlockMethods.has(context.method)) {
@@ -288,17 +291,30 @@ export const createKernelFeatureHost = ({
     snapshot: () => firefoxLifetime?.snapshot() ?? { active: 0, lost: false },
   });
 
-  const settleVaultBoot = async (/** @type {{resumed:boolean}} */ { resumed }) => {
+  const settleVaultBoot = async (/** @type {{resumed:boolean,onBootLocked?:()=>Promise<any>,onVaultSettled?:()=>void}} */ {
+    resumed, onBootLocked, onVaultSettled,
+  }) => {
     await runtime.ready;
     if (!resumed) {
       vaultAuthority.close();
-      return runtime.lock();
+      const lockStop = await onBootLocked?.();
+      const lockResults = await runtime.lock();
+      if (lockStop && lockStop.ok !== true) {
+        return Object.freeze({ ok: false, error: lockStop.error ?? 'boot-lock-stop-unconfirmed' });
+      }
+      if (!Array.isArray(lockResults) || lockResults.some((/** @type {any} */ r) => r?.ok !== true)) {
+        return Object.freeze({ ok: false, error: 'vault-cleanup-unconfirmed', results: lockResults });
+      }
+      onVaultSettled?.();
+      return runtime.bootLocked?.({ dwebEnabled: dwebEnabled() });
     }
+    onVaultSettled?.();
     return runtime.resume({ dwebEnabled: dwebEnabled() });
   };
-  const vaultUnlockedNow = async () => {
+  const vaultUnlockedNow = async (/** @type {{isCurrent?:()=>boolean}} */ options = {}) => {
     await runtime.ready;
-    return runtime.resume({ dwebEnabled: dwebEnabled() });
+    if (options.isCurrent && !options.isCurrent()) return Object.freeze({ reconciled: null, transitioned: null, stale: true });
+    return runtime.resume({ dwebEnabled: dwebEnabled(), isCurrent: options.isCurrent });
   };
   const vaultLockedNow = async () => {
     vaultAuthority.close();
@@ -308,10 +324,6 @@ export const createKernelFeatureHost = ({
   const ensureDwebFeature = async (/** @type {Promise<any>} */ ready = runtime.ready) => {
     await ready;
     if (!dwebEnabled()) throw new Error('dweb-disabled');
-    if (vaultAuthority.isLocked()) {
-      const LockedError = vaultErrorTypes.locked ?? Error;
-      throw new LockedError('vault-locked');
-    }
     const result = await runtime.acquire('dweb', { reason: 'feature-demand' });
     if (!result?.ok) throw new Error(result?.code ?? 'dweb-host-unavailable');
     return result;
@@ -321,6 +333,7 @@ export const createKernelFeatureHost = ({
     runtime,
     vault: vaultAuthority,
     ensureOffscreen,
+    hasOffscreen: async () => (await listContexts(browser)).length > 0,
     handleKeepalive,
     ensureDwebFeature,
     attachFirefoxActorLifetime,

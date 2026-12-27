@@ -5433,7 +5433,7 @@ const main = async () => {
         buttons: [...document.querySelectorAll('button')].map((button) => button.textContent),
       };
     `), { budgetMs: 30_000 });
-    assert(voicePosture?.voice?.includes('Talk to peerd instead of typing')
+    assert(voicePosture?.voice?.includes('Talk to Peerd instead of typing')
       && voicePosture?.voice?.includes('Moonshine')
       && voicePosture?.ocr?.includes('PDF OCR is unavailable in this browser'),
     'Firefox Voice settings offer Moonshine while OCR names its unavailable host alternative',
@@ -5513,9 +5513,6 @@ const main = async () => {
     `), { budgetMs: 30_000 });
     assert(renderedActorTurn === true,
       'packaged Firefox renders the actor card and final answer in the side panel');
-    // Let the one-shot wordmark intro settle so diagnostics show the final UI,
-    // without changing the motion preference used by the browser test suite.
-    await new Promise((resolveWait) => setTimeout(resolveWait, 1_700));
     const screenshot = await driver.screenshot();
     writeFileSync(join(OUTPUT, 'sidepanel.png'), Buffer.from(screenshot, 'base64'));
 

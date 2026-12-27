@@ -6,10 +6,10 @@
 // transfer/export + transfer/inspectImport + transfer/import.
 
 import m from '/vendor/mithril/mithril.js';
-import { StarterReview } from './starter-review.js';
 import { CHANNEL } from '/shared/channel-config.js';
 import { bundleToOtlp } from '/peerd-runtime/options.js';
 import { PrivateTransferPortError } from '../private-transfer-client.js';
+import { VaultGate } from '/sidepanel/components/vault-gate-lazy.js';
 import {
   isUnknownMutationOutcome, mutationFailureCopy, unknownMutationCopy,
 } from '../mutation-custody.js';
@@ -22,18 +22,22 @@ const IMPORT_NOT_STARTED_CODES = new Set([
 /** @param {string | null | undefined} did */
 const displayDid = (did) => did || 'unknown';
 /** @param {any} summary */
-const hasApplicableImport = (summary) => !!summary && (
+const hasOtherImportContent = (summary) => !!summary && (
   summary.settingsKeys?.length > 0
   || summary.hasSecrets
-  || (summary.hasIdentityRecord && !summary.dwebDropped)
   || summary.memoryDocs > 0
   || summary.hooks > 0
   || summary.endpointUrls?.length > 0
 );
+/** @param {any} summary */
+const hasApplicableImport = (summary) => !!summary && (
+  hasOtherImportContent(summary)
+  || (summary.hasIdentityRecord && !summary.dwebDropped)
+);
 /** @param {any} counts */
 const describeImportedCounts = (counts = {}) =>
   `${counts.settings ?? 0} setting(s), ${counts.secrets ?? 0} stored credential(s), `
-  + `${counts.providerEndpoints ?? 0} provider endpoint(s), ${counts.memoryWritten ?? 0} memory doc(s), `
+  + `${counts.providerEndpoints ?? 0} custom provider(s), ${counts.memoryWritten ?? 0} memory doc(s), `
   + `and ${counts.hooks ?? 0} hook(s)`;
 /** @param {string | null | undefined} failure */
 const describeImportFailure = (failure) => (/** @type {Record<string, string>} */ ({
@@ -46,37 +50,72 @@ const describeImportFailure = (failure) => (/** @type {Record<string, string>} *
 /** @param {string | null | undefined} error */
 const describeImportError = (error) => {
   if (error?.startsWith('unsupported-export-version-')) {
-    return 'This backup was created by an incompatible peerd version. Update peerd and try again.';
+    return 'This backup was created by an incompatible Peerd version. Update Peerd and try again.';
   }
   return (/** @type {Record<string, string>} */ ({
     'wrong-passphrase': 'Wrong passphrase for this backup’s encrypted credentials or peer identity.',
-    'vault-locked': 'Vault is locked. Unlock it in the peerd panel, then try again.',
-    'dweb-identity-in-use': 'This identity cannot be replaced while locally authored apps are shared. Unshare them first, then try again.',
-    'dweb-identity-unavailable': 'Peer identity restore is unavailable in this build. Update peerd preview, then try again.',
+    'vault-locked': 'Vault is locked. Unlock it in the Peerd panel, then try again.',
+    'dweb-identity-in-use': 'You used this identity to share apps. Keep it to import the rest of the backup, or cancel.',
+    'dweb-identity-unavailable': 'Peer identity restore is unavailable in this build. Update Peerd Preview, then try again.',
     'dweb-identity-dweb-disabled': 'Peer identity restore is unavailable because the peer network is disabled in this build.',
-    'dweb-identity-vault-locked': 'Vault is locked. Unlock it in the peerd panel, then try again.',
+    'dweb-identity-vault-locked': 'Vault is locked. Unlock it in the Peerd panel, then try again.',
     'dweb-identity-identity-changed': 'The local peer identity changed after review. Inspect the backup again before choosing whether to replace it.',
     'dweb-identity-no-openable-wrapper': 'The peer identity could not be unlocked with that passphrase.',
     'dweb-identity-invalid-local-identity': 'The local peer identity is damaged. Stop and restore it from a known-good backup before importing other state.',
-    'dweb-identity-unsupported': 'This backup uses a peer identity format this build cannot restore. Update peerd preview and try again.',
-    'dweb-identity-adopt-failed': 'The peer identity could not be restored. Reopen peerd and try again.',
+    'dweb-identity-unsupported': 'This backup uses a peer identity format this build cannot restore. Update Peerd Preview and try again.',
+    'dweb-identity-adopt-failed': 'The peer identity could not be restored. Reopen Peerd and try again.',
     'dweb-identity-approval-required': 'Identity replacement approval expired. Inspect the backup and review both identities again.',
-    'not-a-peerd-export': 'That file is not a peerd export.',
-    'invalid-export-sections': 'That peerd export has malformed or oversized sections and was refused.',
-  }))[error ?? ''] ?? 'Import failed. Reopen peerd, inspect the backup again, and retry.';
+    'not-a-peerd-export': 'That file is not a Peerd export.',
+    'invalid-export-sections': 'That Peerd export has malformed or oversized sections and was refused.',
+  }))[error ?? ''] ?? 'Import failed. Reopen Peerd, inspect the backup again, and retry.';
 };
 /** @param {unknown} value */
 const describeSettingValue = (value) => {
   const encoded = JSON.stringify(value);
   return typeof encoded === 'string' ? encoded : String(value);
 };
+/**
+ * @param {{
+ *   sourceChannel?: string | null,
+ *   targetChannel?: string | null,
+ *   dwebDropped?: boolean,
+ *   identityDid?: string | null,
+ *   omittedDeviceBound?: string[],
+ * }} [source]
+ * @returns {string[]}
+ */
+const collectImportDetails = (source) => {
+  if (!source) return [];
+  const targetChannel = source.targetChannel ?? CHANNEL;
+  /** @type {string[]} */
+  const details = [];
+  /** @param {string} line */
+  const add = (line) => {
+    if (line && !details.includes(line)) details.push(line);
+  };
+  if (source.dwebDropped) {
+    const origin = source.sourceChannel || 'preview';
+    add(source.identityDid
+      ? `Peer identity records from a ${origin} backup are not supported in the ${targetChannel} build.`
+      : `Peer network data from a ${origin} backup is not supported in the ${targetChannel} build.`);
+  }
+  if (source.sourceChannel && source.sourceChannel !== targetChannel) {
+    add(`Exported from the ${source.sourceChannel} build; this install is on the ${targetChannel} build.`);
+  }
+  if (Array.isArray(source.omittedDeviceBound) && source.omittedDeviceBound.length > 0) {
+    add(`Omitted device-bound storage: ${source.omittedDeviceBound.join(', ')}.`);
+  }
+  return details;
+};
 
 /** @typedef {import('./reset-row.js').Send} Send */
 
 export const TransferSection = {
-  /** @param {{ state: any, attrs: { send: Send, starter?: unknown } }} vnode */
+  /** @param {{ state: any, attrs: { send: Send, state?: any, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } } }} vnode */
   oninit(vnode) {
-    if (vnode.attrs.starter !== undefined) return;
+    vnode.state.mounted = true;
+    vnode.state.downloadGeneration = 0;
+    vnode.state.latestAttrs = vnode.attrs;
     vnode.state.exportPass = '';
     vnode.state.exportConfirm = '';
     vnode.state.exportBusy = false;
@@ -88,6 +127,7 @@ export const TransferSection = {
     vnode.state.importInspectBusy = false;
     vnode.state.importMsg = null;             // { ok, text } | null
     vnode.state.importNotices = [];
+    vnode.state.importDetailNotices = [];
     vnode.state.identityConflict = null;
     vnode.state.replacementPending = false;
     vnode.state.importFileInput = null;
@@ -95,6 +135,8 @@ export const TransferSection = {
     vnode.state.restoreFocusToReview = false;
     vnode.state.focusImportFileOnUpdate = false;
     vnode.state.focusImportStatusOnUpdate = false;
+    vnode.state.artifactFileInput = null;
+    vnode.state.focusedArtifactTarget = false;
     // Artifacts (.peerd app/notebook/vm files — DESIGN-10). Same
     // inspect-then-apply shape as the settings import above, but a
     // separate state island: artifacts and settings never mix.
@@ -111,7 +153,14 @@ export const TransferSection = {
     vnode.state.debugSessionId = '';
     vnode.state.debugBusy = false;
     vnode.state.debugMsg = null;              // { ok, text } | null
+    vnode.state.debugSessionsLoaded = false;
+    vnode.state.vaultLocked = Boolean(vnode.attrs.state?.vault && (!vnode.attrs.state.vault.initialized || vnode.attrs.state.vault.locked === true));
+    vnode.state.unlockEpoch = vnode.state.vaultLocked ? 0 : 1;
+    vnode.state.lastUnlockedAt = vnode.attrs.state?.vault?.unlockedAt ?? 0;
     vnode.state.loadDebugSessions = () => {
+      const s = vnode.attrs.state;
+      if (s && (!s.vault?.initialized || s.vault.locked)) return;
+      vnode.state.debugSessionsLoaded = true;
       vnode.state.debugSessions = null;
       vnode.state.debugSessionsError = '';
       Promise.resolve(vnode.attrs.send({ type: 'session/list' })).then((reply) => {
@@ -132,41 +181,107 @@ export const TransferSection = {
     vnode.state.loadDebugSessions();
   },
 
-  /** @param {{ attrs: { send: Send, starter?: unknown }, state: any }} vnode */
-  view: ({ attrs: { send, starter }, state: ui }) => {
-    if (starter !== undefined) return m(StarterReview, { send, starter });
+  /** @param {{ state: any }} vnode */
+  onremove(vnode) {
+    vnode.state.mounted = false;
+    vnode.state.downloadGeneration += 1;
+  },
+
+  /** @param {{ attrs: { send: Send, state?: any, target?: string | null, getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number } }, state: any }} rootVnode */
+  view: ({ attrs, state: ui }) => {
+    const { send, state, target } = attrs;
+    ui.latestAttrs = attrs;
+    const readLiveVault = () => {
+      const snap = ui.latestAttrs?.getVaultSnapshot?.();
+      if (snap) return snap;
+      const liveState = ui.latestAttrs?.state;
+      const locked = Boolean(liveState?.vault && (!liveState.vault.initialized || liveState.vault.locked === true));
+      return {
+        locked,
+        unlockedAt: locked ? 0 : (liveState?.vault?.unlockedAt ?? 0),
+        unlockEpoch: ui.unlockEpoch,
+      };
+    };
+    const captureDownloadGuard = () => {
+      const gen = ui.downloadGeneration;
+      const epoch = ui.unlockEpoch;
+      const start = readLiveVault();
+      return () => {
+        if (!ui.mounted || ui.downloadGeneration !== gen) return false;
+        const current = readLiveVault();
+        if (current.locked || ui.vaultLocked) return false;
+        if (current.unlockedAt !== start.unlockedAt) return false;
+        if (current.unlockEpoch !== start.unlockEpoch) return false;
+        return ui.unlockEpoch === epoch;
+      };
+    };
+    const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
+    const unlockedAt = state?.vault?.unlockedAt ?? 0;
+    if (vaultLocked !== ui.vaultLocked || (!vaultLocked && unlockedAt && unlockedAt !== ui.lastUnlockedAt)) {
+      ui.vaultLocked = vaultLocked;
+      ui.lastUnlockedAt = unlockedAt;
+      ui.unlockEpoch += 1;
+      ui.downloadGeneration += 1;
+    }
+    if (vaultLocked) {
+      ui.debugSessions = null;
+      ui.debugSessionsLoaded = false;
+      ui.debugSessionId = '';
+      ui.importPayload = null;
+      ui.importSummary = null;
+      ui.importPass = '';
+      ui.exportPass = '';
+      ui.exportConfirm = '';
+      ui.identityConflict = null;
+      ui.replacementPending = false;
+    } else if (!ui.debugSessionsLoaded && typeof ui.loadDebugSessions === 'function') {
+      ui.loadDebugSessions();
+    }
     // The debug surface: same route + pure OTel mapper the in-chat chip uses;
     // the options page adds only the session picker (any chat, not just the
     // open one) and this save shell.
     const exportDebug = async (/** @type {'json'|'otlp'} */ format) => {
       if (ui.debugBusy || !ui.debugSessionId) return;
+      const isDownloadCurrent = captureDownloadGuard();
+      if (!isDownloadCurrent()) {
+        ui.debugMsg = { ok: false, text: 'Vault is locked; unlock in the Peerd panel first.' };
+        return;
+      }
+      const sessionId = ui.debugSessionId;
       ui.debugBusy = true;
       ui.debugMsg = null;
       m.redraw();
       try {
-        const reply = await send({ type: 'session/debugBundle', sessionId: ui.debugSessionId });
+        const reply = await send({ type: 'session/debugBundle', sessionId });
+        if (!isDownloadCurrent()) {
+          if (ui.mounted) {
+            ui.debugMsg = { ok: false, text: 'Vault is locked; unlock in the Peerd panel first.' };
+          }
+          return;
+        }
         if (!reply?.ok) {
           ui.debugMsg = {
             ok: false,
             text: reply?.error === 'locked'
-              ? 'Vault is locked; unlock in the peerd panel first.'
+              ? 'Vault is locked; unlock in the Peerd panel first.'
               : 'The debug bundle could not be created.',
           };
           return;
         }
         const payload = format === 'otlp' ? bundleToOtlp(reply.bundle) : reply.bundle;
         const stem = format === 'otlp' ? 'peerd-trace' : 'peerd-debug';
+        if (!isDownloadCurrent()) return;
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${stem}-${ui.debugSessionId.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`;
+        a.download = `${stem}-${sessionId.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`;
         a.click();
         URL.revokeObjectURL(url);
-        ui.debugMsg = { ok: true, text: format === 'otlp' ? 'OTel trace saved.' : 'Debug bundle saved.' };
+        ui.debugMsg = { ok: true, text: format === 'otlp' ? 'Trace saved.' : 'Debug bundle saved.' };
       } finally {
         ui.debugBusy = false;
-        m.redraw();
+        if (ui.mounted) m.redraw();
       }
     };
 
@@ -184,11 +299,23 @@ export const TransferSection = {
         ui.exportMsg = { ok: false, text: 'Passphrases don’t match.' };
         return;
       }
+      const isDownloadCurrent = captureDownloadGuard();
+      if (!isDownloadCurrent()) {
+        ui.exportMsg = { ok: false, text: 'Vault is locked - unlock in the Peerd panel first.' };
+        return;
+      }
       ui.exportBusy = true;
       m.redraw();
       try {
         const reply = await send({ type: 'transfer/export', passphrase: ui.exportPass });
+        if (!isDownloadCurrent()) {
+          if (ui.mounted) {
+            ui.exportMsg = { ok: false, text: 'Vault is locked - unlock in the Peerd panel first.' };
+          }
+          return;
+        }
         if (reply?.ok) {
+          if (!isDownloadCurrent()) return;
           const blob = new Blob([JSON.stringify(reply.payload, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -209,18 +336,18 @@ export const TransferSection = {
         } else {
           ui.exportMsg = {
             ok: false,
-            text: reply?.error === 'vault-locked' ? 'Vault is locked — unlock in the peerd panel first.'
+            text: reply?.error === 'vault-locked' ? 'Vault is locked - unlock in the Peerd panel first.'
               : reply?.error === 'passphrase-required' ? `A long passphrase (${EXPORT_PASSPHRASE_MIN_LENGTH}+ characters) is required to protect credentials and peer identity.`
               : reply?.error === 'identity-export-network-off' ? 'Backup stopped because your peer identity can only be included while the peer network is on. Nothing was downloaded. Turn it on in Settings > Decentralized web, then try again.'
-              : reply?.error === 'identity-export-failed' ? 'Backup stopped because your peer identity could not be protected. Nothing was downloaded; retry after reopening peerd.'
+              : reply?.error === 'identity-export-failed' ? 'Backup stopped because your peer identity could not be protected. Nothing was downloaded; retry after reopening Peerd.'
               : 'The backup could not be created.',
           };
         }
       } catch {
-        ui.exportMsg = { ok: false, text: 'peerd became unavailable while creating the backup. Reopen peerd and retry.' };
+        ui.exportMsg = { ok: false, text: 'Peerd became unavailable while creating the backup. Reopen Peerd and retry.' };
       } finally {
         ui.exportBusy = false;
-        m.redraw();
+        if (ui.mounted) m.redraw();
       }
     };
 
@@ -230,10 +357,13 @@ export const TransferSection = {
       ui.importSummary = null;
       ui.importPayload = null;
       ui.importNotices = [];
+      ui.importDetailNotices = [];
       ui.identityConflict = null;
       ui.replacementPending = false;
       const file = e.target.files?.[0];
       if (!file) return;
+      // Clear value right after taking the File so selecting the same path again fires change.
+      e.target.value = '';
       ui.importInspectBusy = true;
       m.redraw();
       if (file.size > MAX_BACKUP_FILE_BYTES) {
@@ -248,7 +378,7 @@ export const TransferSection = {
         payload = JSON.parse(await file.text());
       } catch {
         if (generation !== ui.importInspectGeneration) return;
-        ui.importMsg = { ok: false, text: 'Could not parse that file as JSON.' };
+        ui.importMsg = { ok: false, text: 'Could not read that backup file.' };
         e.target.value = '';
         ui.importInspectBusy = false;
         m.redraw();
@@ -270,7 +400,7 @@ export const TransferSection = {
         }
       } catch {
         if (generation !== ui.importInspectGeneration) return;
-        ui.importMsg = { ok: false, text: 'peerd became unavailable while inspecting the backup. Reopen peerd and retry.' };
+        ui.importMsg = { ok: false, text: 'Peerd became unavailable while inspecting the backup. Reopen Peerd and retry.' };
         e.target.value = '';
       }
       if (generation === ui.importInspectGeneration) ui.importInspectBusy = false;
@@ -284,6 +414,8 @@ export const TransferSection = {
       ui.artifactEnvelope = null;
       const file = e.target.files?.[0];
       if (!file) return;
+      // Clear value right after taking the File so selecting the same path again fires change.
+      e.target.value = '';
       let exportFileLimitBytes;
       try {
         ({ EXPORT_FILE_LIMIT_BYTES: exportFileLimitBytes } = await import('/peerd-engine/artifact.js'));
@@ -298,7 +430,7 @@ export const TransferSection = {
       if (file.size > exportFileLimitBytes) {
         ui.artifactMsg = {
           ok: false,
-          text: `That artifact is too large to import safely (${Math.round(exportFileLimitBytes / 1024 / 1024)} MB maximum).`,
+          text: `That file is too large to import safely (${Math.round(exportFileLimitBytes / 1024 / 1024)} MB maximum).`,
         };
         e.target.value = '';
         m.redraw();
@@ -311,7 +443,7 @@ export const TransferSection = {
         envelope = JSON.parse(text);
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
-        ui.artifactMsg = { ok: false, text: 'Could not parse that file as a .peerd envelope.' };
+        ui.artifactMsg = { ok: false, text: 'That file is not a valid Peerd export file.' };
         m.redraw();
         return;
       }
@@ -322,34 +454,40 @@ export const TransferSection = {
           ui.artifactEnvelope = envelope;
           ui.artifactSummary = reply.summary;
         } else {
-          ui.artifactMsg = { ok: false, text: 'That artifact could not be inspected.' };
+          ui.artifactMsg = { ok: false, text: 'That file could not be read as a valid Peerd export file.' };
         }
       } catch {
         if (generation !== ui.artifactInspectGeneration) return;
-        ui.artifactMsg = { ok: false, text: 'peerd became unavailable while inspecting the artifact. Reopen peerd and retry.' };
+        ui.artifactMsg = { ok: false, text: 'Peerd became unavailable while checking that file. Reopen Peerd and try again.' };
       }
       if (generation === ui.artifactInspectGeneration) m.redraw();
     };
 
     const doArtifactApply = async () => {
       if (ui.artifactBusy || !ui.artifactEnvelope) return;
+      const checkedName = typeof ui.artifactSummary?.name === 'string' && ui.artifactSummary.name.trim()
+        ? ui.artifactSummary.name.trim() : '';
       ui.artifactBusy = true;
       ui.artifactMsg = null;
       m.redraw();
       try {
         const reply = await send({ type: 'import/apply', envelope: ui.artifactEnvelope });
         if (reply?.ok) {
+          const kindLabel = reply.kind === 'vm' ? 'Linux VM' : reply.kind === 'notebook' ? 'notebook' : 'app';
+          const targetLabel = checkedName ? `"${checkedName}"` : `a new ${kindLabel}`;
           ui.artifactMsg = {
             ok: true,
             text: reply.kind === 'vm'
-              ? `Imported as a new VM (${reply.id}). The base image is integrity-pinned; first boot streams it fresh.`
-              : `Imported as a new ${reply.kind} (${reply.id}).`,
+              ? `Imported ${targetLabel} as a new Linux VM. When it starts, Peerd checks the start and size of the base disk image when available.`
+              : reply.kind === 'notebook'
+                ? `Imported ${targetLabel} as a new notebook.`
+                : `Imported ${targetLabel} to your Library.`,
           };
           ui.artifactEnvelope = null;
           ui.artifactSummary = null;
         } else if (isUnknownMutationOutcome(reply)) {
           ui.artifactMsg = {
-            ok: false, text: unknownMutationCopy('importing the artifact'),
+            ok: false, text: unknownMutationCopy('importing this file'),
           };
           // Re-inspection is the safe reconciliation boundary. Never leave the
           // same Class-E apply payload armed after an unknown result.
@@ -357,11 +495,11 @@ export const TransferSection = {
           ui.artifactSummary = null;
         } else {
           ui.artifactMsg = { ok: false, text: mutationFailureCopy(reply, {
-            action: 'importing the artifact', fallback: 'The artifact could not be imported.',
+            action: 'importing this file', fallback: 'That file could not be imported.',
           }) };
         }
       } catch {
-        ui.artifactMsg = { ok: false, text: unknownMutationCopy('importing the artifact') };
+        ui.artifactMsg = { ok: false, text: unknownMutationCopy('importing this file') };
         ui.artifactEnvelope = null;
         ui.artifactSummary = null;
       } finally {
@@ -376,6 +514,7 @@ export const TransferSection = {
       ui.importPayload = null; ui.importSummary = null; ui.importPass = '';
       ui.identityConflict = null; ui.replacementPending = false;
       ui.importNotices = [];
+      ui.importDetailNotices = [];
       if (ui.importFileInput) ui.importFileInput.value = '';
       if (focusFile) ui.focusImportFileOnUpdate = true;
     };
@@ -400,13 +539,15 @@ export const TransferSection = {
           } : {}),
         });
         if (reply?.ok) {
+          const preImportSummary = ui.importSummary;
           ui.importNotices = reply.notices ?? [];
+          ui.importDetailNotices = collectImportDetails(preImportSummary);
           const identityText = (/** @type {Record<string, string>} */ ({
             restored: ' The peer identity was restored.',
             replaced: ' The previous peer identity was replaced.',
             'already-present': ' The backup’s peer identity was already present.',
             'kept-local': ' The local peer identity was kept.',
-            unsupported: ' The backup’s peer identity was not supported by this build.',
+            unsupported: ' The backup’s peer identity was not supported on this install.',
             'not-present': '',
           }))[reply.identityOutcome ?? 'not-present'] ?? '';
           const recoveryText = reply.runtimeRecoveryPending
@@ -414,9 +555,7 @@ export const TransferSection = {
             : '';
           ui.importMsg = {
             ok: true,
-            text: `Imported ${reply.imported.settings} setting(s), ${reply.imported.secrets} stored credential(s), `
-              + `${reply.imported.providerEndpoints ?? 0} provider endpoint(s), `
-              + `${reply.imported.memoryWritten} memory doc(s), and ${reply.imported.hooks} hook(s).${identityText}${recoveryText}`,
+            text: `Imported ${describeImportedCounts(reply.imported)}.${identityText}${recoveryText}`,
           };
           ui.importPayload = null;
           ui.importSummary = null;
@@ -445,6 +584,10 @@ export const TransferSection = {
           ui.identityConflict = reply.conflict;
           ui.replacementPending = false;
           ui.importMsg = null;
+        } else if (reply?.error === 'dweb-identity-in-use') {
+          ui.identityConflict = { ...(reply.conflict ?? ui.identityConflict ?? {}), inUse: true };
+          ui.replacementPending = false;
+          ui.importMsg = null;
         } else {
           ui.importMsg = {
             ok: false,
@@ -456,13 +599,13 @@ export const TransferSection = {
             && IMPORT_NOT_STARTED_CODES.has(error.code)) {
           ui.importMsg = {
             ok: false,
-            text: 'Restore did not start because the private connection was unavailable. Close any other peerd Settings tabs, then try again.',
+            text: 'Restore did not start because the private connection was unavailable. Close any other Peerd Settings tabs, then try again.',
           };
           ui.focusImportStatusOnUpdate = true;
         } else {
           ui.importMsg = {
             ok: false,
-            text: 'The connection to peerd was lost during the import, so its final state is unknown. Reopen peerd, inspect local state, then choose the backup file again.',
+            text: 'The connection to Peerd was lost during the import, so its final state is unknown. Reopen Peerd, inspect local state, then choose the backup file again.',
           };
           clearImportSelection(true);
         }
@@ -472,15 +615,90 @@ export const TransferSection = {
       }
     };
 
+    const artifactsBlock = [
+      m('h3', 'Import from a file'),
+      m('p', 'Import an app, notebook, or Linux VM exported from Peerd. '
+        + 'This is separate from backups: each file holds one item, its files are checked before import, '
+        + 'and importing always creates a new copy without overwriting anything you already have.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Accepts a single-item .peerd export file.'),
+      ]),
+      m('label', { for: 'peerd-artifact-file' }, 'Exported file'),
+      m('input', {
+        id: 'peerd-artifact-file', type: 'file', accept: '.peerd',
+        disabled: ui.artifactBusy,
+        oncreate: (/** @type {{ dom: HTMLInputElement }} */ inputVnode) => {
+          ui.artifactFileInput = inputVnode.dom;
+          if (target === 'file-import' && !ui.focusedArtifactTarget && !inputVnode.dom.disabled) {
+            ui.focusedArtifactTarget = true;
+            inputVnode.dom.scrollIntoView?.({ block: 'center' });
+            inputVnode.dom.focus({ preventScroll: true });
+          }
+        },
+        onupdate: (/** @type {{ dom: HTMLInputElement }} */ inputVnode) => {
+          ui.artifactFileInput = inputVnode.dom;
+          if (target === 'file-import' && !ui.focusedArtifactTarget && !inputVnode.dom.disabled) {
+            ui.focusedArtifactTarget = true;
+            inputVnode.dom.scrollIntoView?.({ block: 'center' });
+            inputVnode.dom.focus({ preventScroll: true });
+          }
+        },
+        onchange: onArtifactFile,
+      }),
+      ui.artifactSummary ? m('.import-summary', [
+        m('h3', 'This file contains:'),
+        m('ul', [
+          m('li', `Kind: ${(/** @type {Record<string, string>} */ ({ app: 'App', notebook: 'Notebook', vm: 'VM recipe' }))[ui.artifactSummary.kind] ?? ui.artifactSummary.kind}`),
+          m('li', `Name: ${ui.artifactSummary.name}`),
+          m('li', `Size: ${ui.artifactSummary.size < 1_048_576
+            ? `${Math.max(1, Math.round(ui.artifactSummary.size / 1024))} KB`
+            : `${(ui.artifactSummary.size / 1_048_576).toFixed(1)} MB`}`),
+          ui.artifactSummary.kind === 'vm'
+            ? m('li', 'Setup details only (no saved disk files are included)')
+            : m('li', `${ui.artifactSummary.fileCount} file(s)`),
+        ]),
+        ui.artifactSummary.kind === 'vm'
+          ? m('p.hint', 'On startup, the new Linux VM checks the start of its base disk image and its size when available. Startup stops if a saved check does not match, and can still continue if the check is skipped.')
+          : m('p.hint', 'Imported items run isolated from your other data, just like ones made here. Importing does not grant extra permissions.'),
+        m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
+          m('button.primary', { type: 'button', disabled: ui.artifactBusy, onclick: doArtifactApply },
+            ui.artifactBusy ? '…' : 'Apply import'),
+          m('button.secondary', {
+            type: 'button',
+            onclick: () => {
+              ui.artifactInspectGeneration += 1;
+              ui.artifactEnvelope = null;
+              ui.artifactSummary = null;
+              if (ui.artifactFileInput) ui.artifactFileInput.value = '';
+            },
+          }, 'Cancel'),
+        ]),
+      ]) : null,
+      ui.artifactMsg ? m(ui.artifactMsg.ok ? 'p.transfer-status.transfer-status--success' : 'p.error.transfer-status.transfer-status--error',
+        { role: ui.artifactMsg.ok ? 'status' : 'alert' }, ui.artifactMsg.text) : null,
+    ];
+
+    if (vaultLocked) {
+      return m('.transfer-section', [
+        ...artifactsBlock,
+        m('.settings-divider'),
+        m('h3', 'Back up & restore with secrets'),
+        m('p', 'Unlock Peerd to export or restore settings with encrypted credentials, memory, and chat debug bundles.'),
+        m('.vault-inline-section', m(VaultGate, { state, send })),
+      ]);
+    }
+
     return m('.transfer-section', [
-      m('h3', 'Back up peerd'),
-      m('p', 'Download a JSON file with your settings, memory, hooks, '
-        + 'skill list, provider endpoints, encrypted credentials, and, in '
-        + 'preview builds, your encrypted peer identity. Most settings remain '
-        + 'readable in the file; the passphrase protects credentials and identity. '
-        + 'Use this to back up, or to move state '
-        + 'between peerd and peerd preview (separate installs that never '
-        + 'share storage automatically).'),
+      m('h3', 'Back up Peerd'),
+      m('p', 'Download a backup file with your settings, memory, hooks, '
+        + 'skill list, provider settings, and encrypted credentials. '
+        + 'If you have a peer identity, Peerd also saves it in the backup. '
+        + 'Most settings remain readable in the file; the passphrase protects your saved credentials and identity.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Saves a JSON file including custom provider endpoints. You can also use a backup to move data between separate installs such as Peerd and Peerd Preview.'),
+      ]),
       m('.input-row', [
         m('label', { for: 'exppass' }, 'Export passphrase'),
         m('input', {
@@ -501,7 +719,7 @@ export const TransferSection = {
         }),
       ]),
       m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
-        m('button', { type: 'button', disabled: ui.exportBusy, onclick: doExport },
+        m('button.primary', { type: 'button', disabled: ui.exportBusy, onclick: doExport },
           ui.exportBusy ? 'Creating backup…' : 'Download backup'),
       ]),
       ui.exportMsg ? m(ui.exportMsg.ok ? 'p.transfer-status.transfer-status--success' : 'p.error.transfer-status.transfer-status--error',
@@ -510,7 +728,7 @@ export const TransferSection = {
 
       m('.settings-divider'),
       m('h3', 'Restore from backup'),
-      m('p', 'Pick a peerd export file. You will see exactly what it '
+      m('p', 'Pick a Peerd export file. You will see exactly what it '
         + 'contains — and what will be overwritten — before anything is '
         + 'applied.'),
       m('label', { for: 'peerd-backup-file' }, 'Backup file'),
@@ -563,9 +781,18 @@ export const TransferSection = {
           ui.importSummary.skills.length > 0 ? m('li', `Skill list (metadata only): ${ui.importSummary.skills.join(', ')}`) : null,
         ]),
         ui.importSummary.notices.map((/** @type {string} */ n) => m('p.hint', n)),
-        ui.importSummary.sourceChannel && ui.importSummary.sourceChannel !== CHANNEL
-          ? m('p.hint', `This export came from a ${ui.importSummary.sourceChannel} build; you are on ${CHANNEL}. Your explicit values travel verbatim — channel defaults only apply to settings you have not touched.`)
+        ui.importSummary.sourceChannel && ui.importSummary.sourceChannel !== (ui.importSummary.targetChannel ?? CHANNEL)
+          ? m('p.hint', 'This backup came from a different Peerd install. Your saved settings still carry over, and defaults only apply to settings you have not changed.')
           : null,
+        (() => {
+          const summaryDetails = collectImportDetails(ui.importSummary);
+          return summaryDetails.length > 0
+            ? m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+                m('summary', 'Details'),
+                summaryDetails.map((line) => m('p.hint', line)),
+              ])
+            : null;
+        })(),
         ui.importSummary.requiresPassphrase ? m('.input-row', [
           m('label', { for: 'imppass' }, 'File passphrase'),
           m('input', {
@@ -586,11 +813,15 @@ export const TransferSection = {
           ui.identityConflict.existingUnreadable
             ? m('p', ['This install’s local peer identity is unreadable. The backup contains ',
                 m('code.identity-did', displayDid(ui.identityConflict.incomingDid)), '.'])
-            : m('p', ['This install uses ', m('code.identity-did', displayDid(ui.identityConflict.existingDid)),
+            : m('p', ['Your current identity is ', m('code.identity-did', displayDid(ui.identityConflict.existingDid)),
                 '; the backup uses ', m('code.identity-did', displayDid(ui.identityConflict.incomingDid)), '.']),
-          m('p.hint', ui.identityConflict.existingUnreadable
-            ? 'Keeping the current data imports the other backup sections only. Restoring the backup discards the damaged identity data.'
-            : 'Keeping it imports the other backup sections only. Replacing changes the permanent peer identity seen by existing peers.'),
+          m('p.hint', ui.identityConflict.inUse
+            ? (hasOtherImportContent(ui.importSummary)
+              ? 'You used this identity to share apps. Keep it to import the rest of the backup, or cancel.'
+              : 'You used this identity to share apps, so it cannot be replaced. This backup has nothing else to import.')
+            : ui.identityConflict.existingUnreadable
+              ? 'Keeping the current data imports the other backup sections only. Restoring the backup discards the damaged identity data.'
+              : 'Keeping it imports the other backup sections only. Replacing changes the permanent peer identity seen by existing peers.'),
         ]) : null,
         ui.identityConflict && ui.replacementPending ? m('.identity-replace-confirmation', {
           id: 'identity-replace-confirmation', role: 'alert', tabindex: -1,
@@ -614,16 +845,18 @@ export const TransferSection = {
           'After restore starts, it cannot be canceled. Keep this page open until it finishes.') : null,
         m('div', { style: 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;' }, [
           ui.identityConflict
-              ? m('button', { type: 'button', disabled: ui.importBusy, onclick: () => doImport('skip') },
+            ? (!ui.identityConflict.inUse || hasOtherImportContent(ui.importSummary)
+              ? m('button.primary', { type: 'button', disabled: ui.importBusy, onclick: () => doImport('skip') },
                 ui.importBusy ? 'Importing…' : 'Keep current identity & import rest')
-            : m('button', {
+              : null)
+            : m('button.primary', {
                 type: 'button',
                 disabled: ui.importBusy || !hasApplicableImport(ui.importSummary)
                   || (ui.importSummary.requiresPassphrase && !ui.importPass),
                 onclick: () => doImport('normal'),
               },
                 ui.importBusy ? 'Importing…' : hasApplicableImport(ui.importSummary) ? 'Apply import' : 'Nothing to restore'),
-          ui.identityConflict
+          ui.identityConflict && !ui.identityConflict.inUse
             ? ui.replacementPending
               ? m('button.danger', { type: 'button', disabled: ui.importBusy, onclick: () => doImport('replace') },
                   ui.importBusy ? 'Replacing identity…'
@@ -658,6 +891,12 @@ export const TransferSection = {
         ]),
       ]) : null,
       ui.importNotices.map((/** @type {string} */ n) => m('p.hint', n)),
+      Array.isArray(ui.importDetailNotices) && ui.importDetailNotices.length > 0
+        ? m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+            m('summary', 'Details'),
+            ui.importDetailNotices.map((/** @type {string} */ line) => m('p.hint', line)),
+          ])
+        : null,
       ui.importMsg ? m(ui.importMsg.ok ? 'p.transfer-status.transfer-status--success' : 'p.error.transfer-status.transfer-status--error',
         {
           id: 'transfer-import-status', tabindex: -1,
@@ -678,11 +917,13 @@ export const TransferSection = {
       // create a NEW artifact (fresh id), never overwriting one.
       m('.settings-divider'),
       m('h3', 'Debug bundle'),
-      m('p', 'Download one chat\u2019s whole debugging story as a local JSON file: '
-        + 'the transcript (including every actor and actor it delegated to), the '
-        + 'audit slice, cost, settings, and live context snapshots \u2014 or the same '
-        + 'data as an OpenTelemetry trace for any OTel viewer. Nothing is sent '
-        + 'anywhere; stored credentials cannot appear in either file.'),
+      m('p', 'Download a local diagnostic file for one chat, including its messages, '
+        + 'activity log, cost summary, and settings. Nothing is uploaded, and '
+        + 'saved keys or passwords are never included.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Exports a local JSON bundle (including delegated workers and live context snapshots) or an OpenTelemetry trace for any OTel viewer.'),
+      ]),
       m('.input-row', [
         m('label', { for: 'dbgsess' }, 'Chat'),
         ui.debugSessionsError
@@ -705,53 +946,11 @@ export const TransferSection = {
         m('button.secondary', {
           disabled: ui.debugBusy || !ui.debugSessionId,
           onclick: () => exportDebug('otlp'),
-        }, 'Export OTel trace'),
+        }, 'Export trace'),
       ]),
       ui.debugMsg ? m(ui.debugMsg.ok ? 'p.ok-msg' : 'p.err-msg', ui.debugMsg.text) : null,
 
-      m('h3', 'Artifacts'),
-      m('p', 'Import an app, Notebook, or VM recipe from a .peerd file '
-        + '(exported via the Export button in the artifact’s own tab). '
-        + 'This is separate from the settings export above: a .peerd file '
-        + 'carries one artifact, verified against its content hashes, and '
-        + 'importing always creates a new copy — nothing you have is '
-        + 'overwritten.'),
-      m('label', { for: 'peerd-artifact-file' }, 'Artifact file'),
-      m('input', {
-        id: 'peerd-artifact-file', type: 'file', accept: '.peerd',
-        disabled: ui.artifactBusy,
-        onchange: onArtifactFile,
-      }),
-      ui.artifactSummary ? m('.import-summary', [
-        m('h3', 'This file contains:'),
-        m('ul', [
-          m('li', `Kind: ${(/** @type {Record<string, string>} */ ({ app: 'App', notebook: 'Notebook', vm: 'VM recipe' }))[ui.artifactSummary.kind] ?? ui.artifactSummary.kind}`),
-          m('li', `Name: ${ui.artifactSummary.name}`),
-          m('li', `Size: ${ui.artifactSummary.size < 1_048_576
-            ? `${Math.max(1, Math.round(ui.artifactSummary.size / 1024))} KB`
-            : `${(ui.artifactSummary.size / 1_048_576).toFixed(1)} MB`}`),
-          ui.artifactSummary.kind === 'vm'
-            ? m('li', 'Recipe only — base image URL + integrity pin; no disk contents travel')
-            : m('li', `${ui.artifactSummary.fileCount} file(s)`),
-        ]),
-        ui.artifactSummary.kind === 'vm'
-          ? m('p.hint', 'The new VM pins the base image before its first boot, so a changed image fails closed.')
-          : m('p.hint', 'Imported artifacts run in the same sandboxed realm as ones built here — importing grants no extra authority.'),
-        m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
-          m('button', { type: 'button', disabled: ui.artifactBusy, onclick: doArtifactApply },
-            ui.artifactBusy ? '…' : 'Apply import'),
-          m('button.secondary', {
-            type: 'button',
-            onclick: () => {
-              ui.artifactInspectGeneration += 1;
-              ui.artifactEnvelope = null;
-              ui.artifactSummary = null;
-            },
-          }, 'Cancel'),
-        ]),
-      ]) : null,
-      ui.artifactMsg ? m(ui.artifactMsg.ok ? 'p.transfer-status.transfer-status--success' : 'p.error.transfer-status.transfer-status--error',
-        { role: ui.artifactMsg.ok ? 'status' : 'alert' }, ui.artifactMsg.text) : null,
+      ...artifactsBlock,
     ]);
   },
 };

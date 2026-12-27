@@ -103,14 +103,14 @@ export class VMTabClosedError extends TypedError {
 /** Stable cross-realm code for the package-level remote import refusal. */
 export const REMOTE_MODULE_IMPORTS_UNAVAILABLE_CODE = 'remote_module_imports_unavailable';
 export const REMOTE_MODULE_IMPORTS_UNAVAILABLE_MESSAGE =
-  'This version of peerd does not allow remote module imports. '
+  'This version of Peerd does not allow remote module imports. '
   + 'No request was made for this module. '
   + 'Use peerd:std, peerd:wasi, or inline reviewed source directly in the code you run instead.';
 
 /** Stable cross-realm code for native import syntax the resolver cannot audit. */
 export const UNSUPPORTED_NATIVE_MODULE_IMPORT_CODE = 'unsupported_native_module_import';
 export const UNSUPPORTED_NATIVE_MODULE_IMPORT_MESSAGE =
-  'This version of peerd cannot run this import form. '
+  'This version of Peerd cannot run this import form. '
   + 'Where local modules are supported, use a literal static import. '
   + 'Otherwise, move reviewed dependency code directly into the code you run. '
   + 'For JSON, read a local file with peerd.self.readFile(path) and parse it with JSON.parse(...).';

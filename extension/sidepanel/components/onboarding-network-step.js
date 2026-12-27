@@ -1,6 +1,13 @@
 // @ts-check
 import m from '/vendor/mithril/mithril.js';
 
+/** @typedef {(message:any)=>Promise<any>} Send */
+/**
+ * @typedef {{send:Send, enabled?:boolean, page?:boolean, onDone?:()=>void,
+ *   reconcileState?:()=>Promise<any>, onNetworkChoice?:(enabled:boolean)=>void,
+ *   onChosen?:(enabled:boolean)=>void}} PeerNetworkAttrs
+ */
+
 /** @param {import('../chat-reducer.js').ChatState | undefined} state */
 export const needsPeerNetworkChoice = (state) => !!(
   state?.vault?.initialized && !state.vault.locked
@@ -64,6 +71,14 @@ export const PeerNetworkStatus = () => {
   };
 };
 
+/**
+ * The network choice is a full page when the caller asks for one, and always
+ * in the browser shell.
+ * @param {{page?:unknown}|null|undefined} attrs
+ */
+export const networkChoiceIsPage = (attrs) => attrs?.page === true
+  || document.documentElement.dataset.shell === 'browser';
+
 export const PeerNetworkStep = () => {
   let removed = false;
   let busy = false;
@@ -76,9 +91,9 @@ export const PeerNetworkStep = () => {
   /** @type {string|null} */ let error = null;
   /** @type {ReturnType<typeof setTimeout>|null} */ let timer = null;
   return {
-    /** @param {{attrs:{enabled?:boolean}}} vnode */
+    /** @param {{attrs:PeerNetworkAttrs}} vnode */
     oninit({ attrs }) { observedEnabled = attrs.enabled; saved = attrs.enabled === true; },
-    /** @param {{attrs:{enabled?:boolean}}} vnode */
+    /** @param {{attrs:PeerNetworkAttrs}} vnode */
     onbeforeupdate({ attrs }) {
       if (attrs.enabled !== observedEnabled) {
         observedEnabled = attrs.enabled;
@@ -87,8 +102,10 @@ export const PeerNetworkStep = () => {
       }
     },
     onremove() { removed = true; attempt += 1; if (timer) clearTimeout(timer); },
-    /** @param {{attrs:{send:(message:any)=>Promise<any>,enabled?:boolean,onDone?:()=>void,reconcileState?:()=>Promise<any>}}} vnode */
-    view({ attrs: { send, onDone, reconcileState } }) {
+    /** @param {{attrs:PeerNetworkAttrs}} vnode */
+    view({ attrs }) {
+      const { send, onDone, reconcileState } = attrs;
+      const page = networkChoiceIsPage(attrs);
       /** @param {boolean} enabled */
       const choose = (enabled) => {
         if (busy || refreshing || removed || (error && !(stopUnconfirmed && !enabled))) return;
@@ -101,7 +118,11 @@ export const PeerNetworkStep = () => {
           if (!current() || finished) return;
           finished = true; busy = false; saved = enabled;
           if (timer) clearTimeout(timer);
-          if (!enabled) onDone?.();
+          attrs.onNetworkChoice?.(enabled);
+          attrs.onChosen?.(enabled);
+          // why the page goes on at once: its two buttons are the whole
+          // choice. The narrow step stays to show the connection first.
+          if (!enabled || page) onDone?.();
           void reconcileState?.().catch(() => {});
           m.redraw();
         };
@@ -121,7 +142,7 @@ export const PeerNetworkStep = () => {
           else {
             finished = true; busy = false;
             if (timer) clearTimeout(timer);
-            error = 'Your network choice could not be confirmed. Refresh status before choosing again.';
+            error = 'Your choice could not be confirmed. Refresh status before choosing again.';
             void reconcileState?.().catch(() => {});
             m.redraw();
           }
@@ -129,31 +150,33 @@ export const PeerNetworkStep = () => {
           if (current() && !finished) {
             finished = true; busy = false;
             if (timer) clearTimeout(timer);
-            error = 'Your network choice could not be confirmed. Refresh status before choosing again.';
+            error = 'Your choice could not be confirmed. Refresh status before choosing again.';
             m.redraw();
           }
         });
         timer = setTimeout(reconcile, 250);
       };
-      return m('.onboarding-network', [
-        m('h3', error ? 'Network status needs attention' : saved ? 'Peer network enabled' : 'Join the peer network?'),
-        m('p', 'Discover, download, and share apps directly with other peers, including WebAssembly apps.'),
-        m('p.muted', 'Connecting uses bandwidth and storage, and peers can see your network address. '
-          + 'Your private apps, files, chats, and credentials are not published by joining.'),
-        m('p.muted', 'You can change this in Settings. Letting peers trigger agent work is a separate choice.'),
+      const intro = [
+        m(page ? 'h1' : 'h2', 'Find apps people share'),
+        m('p.network-lead', 'Turn on the peer network to get apps directly from other people.'),
+        m('.network-terms', [
+          m('p', 'Other people can see your IP address and get copies of apps you add from them. '
+            + 'The peer network uses bandwidth and storage. Your private apps, files, chats and keys stay private.'),
+          m('p', 'You can turn the peer network off in Settings. Letting peers trigger agent work is a separate choice.'),
+        ]),
         saved ? m(PeerNetworkStatus, { send }) : null,
         m('.onboarding-actions', stopUnconfirmed ? [
           m('button.secondary', { type: 'button', disabled: busy || refreshing, onclick: () => choose(false) }, 'Retry stopping'),
         ] : saved ? [
-          onDone ? m('button', { type: 'button', 'data-network-choice': 'continue', onclick: onDone }, 'Continue') : null,
+          onDone ? m('button.primary', { type: 'button', 'data-network-choice': 'continue', onclick: onDone }, 'Continue') : null,
           m('button.secondary', { type: 'button', disabled: busy || !!error, onclick: () => choose(false) }, 'Turn off'),
         ] : [
-          m('button', { type: 'button', disabled: busy || !!error,
-            'data-network-choice': 'enable', onclick: () => choose(true) }, 'Enable peer network'),
-          m('button.linklike.onboarding-skip', { type: 'button', disabled: busy || !!error,
-            'data-network-choice': 'skip', onclick: () => choose(false) }, 'Not now'),
+          m('button.primary', { type: 'button', disabled: busy || !!error,
+            'data-network-choice': 'enable', onclick: () => choose(true) }, 'Turn on the peer network'),
+          m('button.secondary.onboarding-skip', { type: 'button', disabled: busy || !!error,
+            'data-network-choice': 'skip', onclick: () => choose(false) }, 'Continue without it'),
         ]),
-        busy ? m('p.muted', { role: 'status' }, 'Saving your choice…') : null,
+        busy ? m('p.network-note', { role: 'status' }, 'Saving your choice…') : null,
         error ? m('div', [
           m('p.error', { role: 'alert' }, error),
           m('button.secondary', { type: 'button', disabled: refreshing, onclick: async () => {
@@ -177,7 +200,10 @@ export const PeerNetworkStep = () => {
             }
           } }, refreshing ? 'Checking status…' : 'Refresh status'),
         ]) : null,
-      ]);
+      ];
+      return page
+        ? m('.first-visit', m('.first-visit-body', m('.first-visit-intro', intro)))
+        : m('.onboarding-network', intro);
     },
   };
 };
