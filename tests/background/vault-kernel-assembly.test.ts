@@ -213,7 +213,7 @@ test('native entry uses one identity and target-exact kernel custody', async () 
     'if (demandPlane && !await demandPlane.hydrateKeyedOrigins())',
   );
   expect(keyedOriginHydration).toBeGreaterThan(-1);
-  expect(source.indexOf('await featureHost.vaultUnlocked();', keyedOriginHydration))
+  expect(source.indexOf('await featureHost.vaultUnlocked(', keyedOriginHydration))
     .toBeGreaterThan(keyedOriginHydration);
   expect(source).toContain('attachKernelTabEvents({');
   expect(source).toContain('firefox: kernelFirefox');

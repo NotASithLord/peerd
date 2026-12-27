@@ -4,13 +4,13 @@
 // A live window onto the always-on base network: who you're connected to, by
 // what real path (the IPv6 bet, on screen), and the lobby/DHT facts. The
 // centerpiece is an animated radial peer graph in the WebTorrent spirit — YOU
-// at the hub, peers orbiting, each in its own peerd brand color — but honest
+// at the hub in the accent color, peers orbiting in the secondary text color, honest
 // about a browser mesh: nodes are dids/names, NOT IPs (WebRTC hides peer IPs),
 // and each edge shows its TRUE ICE path (direct IPv6 / IPv4-STUN / relay).
 //
 // Data arrives over ONE SW round-trip (dweb/distributed/info → the offscreen
 // base host's info()); this page is a pure CLIENT — it never imports the dweb
-// module (the boundary forbids it), so the brand palette + colorOf are inlined.
+// module (the boundary forbids it).
 // Mounted only when DWEB_ENABLED (home.js): on the store build DWEB_ENABLED is
 // false, so this never mounts — it ships INERT (the dweb MODULE is pruned, but
 // this chassis file isn't), names no dweb path, so the store verifier stays
@@ -32,34 +32,29 @@ import m from '/vendor/mithril/mithril.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
-// --- brand color per peer (random per did, cached for the session) -----------
-// Mirrors the commons participant rail (owner direction 2026-06-12: every dweb
-// peer gets a peerd brand color, chosen at random client-side — the sanctioned
-// exception to "one accent on monochrome", because the peers ARE the content).
-// Cached in a module Map so a peer keeps its color across the 3s refresh and any
-// graph rebuild. p·cyan e·red e·amber r·green d·magenta.
-const BRAND = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
-/** @type {Map<string, string>} */
-const colorByDid = new Map();
+// Short key format used elsewhere (last 8 chars of did:key) - kept inside Technical details.
 /** @param {string} did */
-const colorOf = (did) => {
-  if (!colorByDid.has(did)) {
-    // ponytail: hard cap, just clear — the colors are cosmetic random, so
-    // re-rolling on the rare overflow is invisible, and the Map can't grow
-    // unbounded across a long session with peer churn.
-    if (colorByDid.size >= 512) colorByDid.clear();
-    colorByDid.set(did, BRAND[Math.floor(Math.random() * BRAND.length)]);
-  }
-  // why the cast: the key was just ensured present above, so this is
-  // always a string — Map.get's `| undefined` is unreachable here.
-  return /** @type {string} */ (colorByDid.get(did));
-};
+const shortKey = (did) => (typeof did === 'string' ? did.slice(-8) : '????????');
 
-// did short form — the codebase-canonical last 8 chars (rooms.js short()).
-/** @param {string} did */
-const short = (did) => (typeof did === 'string' ? did.slice(-8) : '????????');
-/** @param {Peer} p */
-const labelOf = (p) => (p.name && p.name.trim() ? p.name.trim().slice(0, 18) : short(p.did));
+// Plain display labels for the main graph and list: keep raw short keys inside
+// Technical details so unnamed people do not expose IDs on the main view.
+/** @param {Peer[]} list @returns {Map<string, string>} */
+const peerLabels = (list) => {
+  /** @type {Map<string, string>} */
+  const labels = new Map();
+  /** @type {Peer[]} */
+  const unnamed = [];
+  for (const p of list || []) {
+    const trimmed = typeof p.name === 'string' ? p.name.trim() : '';
+    if (trimmed) labels.set(p.did, trimmed.slice(0, 18));
+    else unnamed.push(p);
+  }
+  unnamed.sort((a, b) => (a.did < b.did ? -1 : a.did > b.did ? 1 : 0));
+  unnamed.forEach((p, idx) => {
+    labels.set(p.did, unnamed.length === 1 ? 'Person' : `Person ${idx + 1}`);
+  });
+  return labels;
+};
 
 // The honest connectivity label + a kind (for color). Never fabricates a path:
 // link-less peers are "heard via gossip"; a linked peer whose ICE stats haven't
@@ -79,6 +74,24 @@ const pathInfo = (p) => {
   if (path.includes('relay')) return { label: 'relay · TURN', kind: 'relay' };
   return { label: path, kind: 'stun' };
 };
+
+/** @param {Peer} p */
+const plainPathInfo = (p) => {
+  if (p.kind === 'bootstrap') return p.linked
+    ? { label: 'Discovery service', kind: 'bootstrap' }
+    : { label: 'Connecting…', kind: 'connecting' };
+  if (!p.linked) return { label: 'Seen through others', kind: 'gossip' };
+  const path = p.path;
+  if (!path || path === 'unknown') return { label: 'Connecting…', kind: 'connecting' };
+  if (path === 'direct-ipv6' || path === 'direct-ipv4' || path.includes('srflx')) {
+    return { label: 'Connected directly', kind: path.includes('srflx') ? 'stun' : 'direct' };
+  }
+  if (path.includes('relay')) return { label: 'Connected via relay', kind: 'relay' };
+  return { label: 'Connected', kind: 'stun' };
+};
+
+/** @param {unknown} value @returns {number | null} */
+const knownCount = (value) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null);
 
 // The bootstrap (rendezvous) node is shown in the graph as a normal node,
 // labelled by its domain — no special status badge. It has no did (it's a
@@ -195,8 +208,7 @@ const PeerGraph = () => {
     writeGeom(n, st.x, st.y);
     n.intro = INTRO_FRAMES; n.via = introId;
     if (n.introEdge) { n.introEdge.remove(); n.introEdge = null; }
-    const vp = peers.find((x) => x.did === introId);
-    n.introEdge = /** @type {SVGLineElement} */ (mk('line', { class: 'pn-intro-edge', x1: st.x, y1: st.y, x2: st.x, y2: st.y, stroke: colorOf((vp && vp.did) || introId) }));
+    n.introEdge = /** @type {SVGLineElement} */ (mk('line', { class: 'pn-intro-edge', x1: st.x, y1: st.y, x2: st.x, y2: st.y }));
     n.g.insertBefore(n.introEdge, n.g.firstChild);  // in the node's group → removed with it
   };
 
@@ -215,6 +227,7 @@ const PeerGraph = () => {
     const lyr = layer;
     if (!lyr) return;
     const live = new Set(peers.map((p) => p.did));
+    const labels = peerLabels(peers);
     for (const [did, n] of [...nodes]) {
       if (!live.has(did)) { n.g.remove(); nodes.delete(did); phys.delete(did); }
     }
@@ -251,8 +264,7 @@ const PeerGraph = () => {
       }
       n.line.setAttribute('class', `pn-edge pn-edge--${info.kind}`);
       n.dot.setAttribute('class', `pn-dot${faint ? ' pn-dot--faint' : ''}`);
-      n.dot.setAttribute('fill', colorOf(p.did));
-      n.label.textContent = labelOf(p);
+      n.label.textContent = labels.get(p.did) ?? 'Person';
     });
     if (reduced) place();
   };
@@ -463,7 +475,7 @@ export const NetworkSection = () => {
   const stop = async (send) => {
     // Destructive — drops every live connection — so confirm before the kill.
     if (typeof confirm === 'function'
-      && !confirm('Shut down all peer-to-peer networking? This drops every live connection and keeps it off (it won’t come back on unlock) until you start it again.')) return;
+      && !confirm('Shut down all peer-to-peer networking? This drops every live connection and keeps it off until you start it again.')) return;
     stopping = true; error = null; if (!dead) m.redraw();
     /** @type {string | null} */
     let stopErr = null;
@@ -512,7 +524,7 @@ export const NetworkSection = () => {
         return m('.peerd-net', m('.peerd-net-offline', [
           m('p', error && error !== 'unavailable'
             ? `The network isn’t live yet (${error}).`
-            : 'The network isn’t live yet. It comes up on unlock and stays on in the background, '
+            : 'The network isn’t live yet. It starts automatically when enabled and stays on in the background, '
               + 'so your apps keep their connections even with no tab open.'),
           transitionUnknown === 'start' ? m.fragment({}, [
             m('button.peerd-net-btn', {
@@ -536,27 +548,52 @@ export const NetworkSection = () => {
       const peers = info.peers || [];
       /** @type {Peer[]} */
       const graphPeers = boot ? [boot, ...peers] : peers;
+      const peerCount = knownCount(info.peerCount);
+      const linkedCount = knownCount(info.linkedCount);
+      const dhtSize = knownCount(info.dhtSize);
+      const statusLabel = info.rendezvous === 'up' || (linkedCount !== null && linkedCount > 0)
+        ? 'Connected'
+        : info.rendezvous === 'down'
+          ? 'Reconnecting'
+          : 'Connecting';
+      const labels = peerLabels(graphPeers);
+      const detailFacts = [
+        typeof info.did === 'string' && info.did ? fact('Your ID', shortKey(info.did)) : null,
+        typeof info.lobby === 'string' && info.lobby ? fact('Lobby', info.lobby) : null,
+        dhtSize !== null ? fact('DHT', String(dhtSize)) : null,
+      ].filter(Boolean);
       return m('.peerd-net', [
         m('.peerd-net-facts', [
-          fact('You', short(info.did)),
-          fact('Lobby', info.lobby || '—'),
-          fact('Peers', `${info.peerCount} · ${info.linkedCount} direct`),
-          fact('DHT', String(info.dhtSize ?? 0)),
+          fact('Status', statusLabel),
+          peerCount !== null ? fact('People reached', String(peerCount)) : null,
+          linkedCount !== null ? fact('Direct connections', String(linkedCount)) : null,
         ]),
         m(PeerGraph, { peers: graphPeers, selfLabel: 'You' }),   // no wrapper — sits on the page bg
         peers.length === 0 && !boot
-          ? m('.peerd-net-empty', 'You’re the first one here. The network is live and listening, '
-              + 'and peers appear as they come online, each link showing its true path.')
+          ? m('.peerd-net-empty', 'You’re the first one here. The network is on and listening, '
+              + 'and other people appear as they come online.')
           : m('ul.peerd-net-list', graphPeers.map((p) => {
-            const pi = pathInfo(p);
-            const isBoot = p.kind === 'bootstrap';
+            const pi = plainPathInfo(p);
             return m('li.peerd-net-row', { key: p.did }, [
-              m('span.peerd-net-swatch', { style: `background:${colorOf(p.did)}` }),
-              m('span.peerd-net-name', labelOf(p)),
-              m('span.peerd-net-did', isBoot ? '' : short(p.did)),
+              m('span.peerd-net-swatch'),
+              m('span.peerd-net-name', labels.get(p.did) ?? 'Person'),
               m('span.peerd-net-path', { class: `peerd-net-path--${pi.kind}` }, pi.label),
             ]);
           })),
+        (detailFacts.length > 0 || graphPeers.length > 0) ? m('details.peerd-net-details', [
+          m('summary', 'Technical details'),
+          detailFacts.length > 0 ? m('.peerd-net-facts.peerd-net-tech-facts', detailFacts) : null,
+          graphPeers.length > 0 ? m('ul.peerd-net-list.peerd-net-tech-list', graphPeers.map((p) => {
+            const pi = pathInfo(p);
+            const isBoot = p.kind === 'bootstrap';
+            return m('li.peerd-net-row', { key: `tech:${p.did}` }, [
+              m('span.peerd-net-swatch'),
+              m('span.peerd-net-name', labels.get(p.did) ?? 'Person'),
+              m('span.peerd-net-did', isBoot ? '' : shortKey(p.did)),
+              m('span.peerd-net-path', { class: `peerd-net-path--${pi.kind}` }, pi.label),
+            ]);
+          })) : null,
+        ]) : null,
         // Kill switch — symmetric to "Start the network" in the offline view.
         // Drops every live connection and persists dweb off (won't auto-restart
         // on unlock) — docs/specs/FEATURE-FIRST-CLASS-MESSAGING.md §2.

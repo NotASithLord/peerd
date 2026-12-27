@@ -80,10 +80,13 @@ export const CONSENT_LOCK_VISUAL_STATES = [
         `);
         const expected = cleanup === 'pending' ? 'Vault locked. Stopping active features…'
           : cleanup === 'restart-required' ? 'Vault locked. Voice shutdown could not be confirmed. Fully quit and restart your browser before unlocking.'
-          : 'Vault locked. Feature shutdown could not be confirmed.';
+          : 'Vault locked. Feature shutdown could not be confirmed. Retry shutdown, or quit and restart Peerd.';
+        const baseFallback = cleanup === 'unconfirmed' && process.env.PEERD_VISUAL_BASE_RENDER === '1'
+          ? 'Vault locked. Feature shutdown could not be confirmed.' : null;
         const settled = await waitFor(() => evalIn(ctx.page, `(() => {
           const root = document.querySelector('#e2e-consent-lock');
-          return root.querySelector('[role="status"]')?.textContent === ${JSON.stringify(expected)}
+          const status = root.querySelector('[role="status"]')?.textContent ?? '';
+          return (status === ${JSON.stringify(expected)} || (${JSON.stringify(baseFallback)} !== null && status === ${JSON.stringify(baseFallback)}))
             && !root.querySelector('input[type="password"]')
             && [...root.querySelectorAll('button')].map(button => button.textContent).join('|')
               === ${JSON.stringify(cleanup === 'unconfirmed' ? 'Retry shutdown' : '')};

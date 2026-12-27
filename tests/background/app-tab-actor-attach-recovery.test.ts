@@ -142,4 +142,27 @@ describe('trusted App actor attachment recovery', () => {
     expect(result).toMatchObject({ ok: true, attachOperation: 'app/tab-ready' });
     expect(bindingCreates).toBe(1);
   });
+
+  test('B27 copy: known and unknown transport failures use plain wording without internal actor terms', async () => {
+    let calls = 0;
+    const recovery = makeAppActorAttachRecovery({
+      request: async () => {
+        calls += 1;
+        if (calls === 1) throw Object.assign(new Error('send failed'), { outcomeKnown: true });
+        if (calls === 2) throw Object.assign(new Error('retry failed'), { outcomeKnown: true });
+        throw Object.assign(new Error('lost'), { outcomeKnown: false });
+      },
+    });
+
+    const first = await recovery.start();
+    expect(first.ok).toBe(false);
+    expect(first.error).not.toMatch(/actor|isolation/i);
+    const second = await recovery.retry();
+    expect(second.ok).toBe(false);
+    expect(second.error).not.toMatch(/actor|isolation/i);
+    const third = await recovery.retry();
+    expect(third.ok).toBe(false);
+    expect(third.outcomeKnown).toBe(false);
+    expect(third.error).not.toMatch(/actor|isolation/i);
+  });
 });

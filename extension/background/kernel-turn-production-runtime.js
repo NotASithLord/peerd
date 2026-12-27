@@ -96,7 +96,12 @@ export const createKernelTurnProductionRuntime = async (deps) => {
     const turnRuntime = createKernelTurnRuntime({
       seams: deps.seams,
       turnDriverDeps: { ...driverDeps, ...shared },
-      turnRouteDeps: { ...routeDeps.turn, ...shared },
+      turnRouteDeps: {
+        ...routeDeps.turn,
+        ...shared,
+        ...(typeof deps.captureUnlockAuthority === 'function'
+          ? { captureUnlockAuthority: deps.captureUnlockAuthority } : {}),
+      },
       sessionDeps: { ...routeDeps.session, ...shared },
       isolationDeps: { ...routeDeps.isolation },
       goal: deps.goal,

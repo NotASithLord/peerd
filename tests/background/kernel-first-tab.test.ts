@@ -531,7 +531,7 @@ describe('kernel first tab: Reopen Closed Window', () => {
     expect(fake.local.get(FIRST_TAB_KEPT_KEY)).toEqual([3]);
   });
 
-  test('a window that is gone by the time peerd looks leaves no row', async () => {
+  test('a window that is gone by the time Peerd looks leaves no row', async () => {
     const fake = makeBrowser({ windows: [{ id: 1, type: 'normal' }] });
     const { api } = attach(fake);
     await flush();

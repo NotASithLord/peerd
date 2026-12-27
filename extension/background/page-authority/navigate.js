@@ -170,7 +170,7 @@ export const navigateOwnedTabAuthority = async (args, ctx) => {
       );
       return {
         ok: false,
-        error: 'navigation_final_url_unavailable: peerd could not verify where navigation landed.',
+        error: 'navigation_final_url_unavailable: Peerd could not verify where navigation landed.',
         structured: { neutralized, phase: 'final_url_unavailable', target: 'tab' },
         outcomeKind: 'host-lost',
       };

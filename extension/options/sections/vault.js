@@ -94,7 +94,7 @@ export const VaultSection = {
           ui.prfUncertain = isUnknownMutationOutcome(reply);
           ui.prfError = mutationFailureCopy(reply, {
             action: 'adding the passkey', fallback: 'The passkey could not be added.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           });
         }
       } catch (e) {
@@ -105,12 +105,12 @@ export const VaultSection = {
           // User cancelled — silent.
         } else if (e instanceof PrfUnsupportedByAuthenticatorError) {
           // PRF honesty: the ceremony worked but THIS authenticator can't
-          // produce the vault KEK — nothing was enrolled.
-          ui.prfError = 'This authenticator can’t protect the vault key — it '
-            + 'doesn’t support the PRF extension. Try a different one '
-            + '(YubiKey 5 or newer security keys work).';
+          // produce the vault KEK - nothing was enrolled.
+          ui.prfError = 'This key cannot unlock the vault because it does not '
+            + 'support vault encryption. Try a different key '
+            + '(such as a YubiKey 5 or newer).';
         } else if (e instanceof PrfNotSupportedError) {
-          ui.prfError = 'This browser does not support the PRF extension.';
+          ui.prfError = 'This browser cannot use passkeys or security keys to unlock the vault.';
         } else {
           console.error('[options] enroll passkey threw', e);
           ui.prfError = 'Passkey enrollment failed.';
@@ -180,7 +180,7 @@ export const VaultSection = {
           ui.recoveryError = mutationFailureCopy(reply, {
             action: 'saving the recovery passphrase',
             fallback: 'The recovery passphrase could not be saved.',
-            messages: { locked: 'Vault is locked; unlock in the peerd panel first.' },
+            messages: { locked: 'Vault is locked; unlock in the Peerd panel first.' },
           });
         }
       } finally {
@@ -192,18 +192,22 @@ export const VaultSection = {
     return m('div', [
       m('h3', 'Passkey'),
       m('p', prfEnrolled
-        ? 'A passkey is enrolled — unlock is a single tap (Touch ID / Windows Hello) or a security-key touch.'
+        ? 'A passkey is set up. Unlock is a single tap on this device or a hardware security key.'
         : prfPlan && prfPlan.paths.length === 0
           // Definite client-level "no PRF" (getClientCapabilities):
           // no authenticator could protect the vault key here, so be
           // honest instead of offering a button that can only fail.
-          ? 'This browser can’t use passkeys to protect the vault key (no PRF support). Passphrase unlock only.'
+          ? 'This browser cannot use passkeys to protect the vault. Use your passphrase to unlock.'
           : webauthnAvailable
             ? `Add a passkey so you can unlock without typing a passphrase. ${
               prfPlan?.paths?.includes('platform')
-                ? `${platformLabel ?? 'This device’s built-in authenticator'} works, and so does a hardware security key.`
-                : 'A hardware security key (YubiKey 5 or any FIDO2 key that supports PRF) works; no built-in authenticator was detected on this machine.'}`
-            : 'WebAuthn is not available in this browser. Passphrase unlock only.'),
+                ? `${platformLabel ?? 'This device’s built-in unlock method'} works, and so does a hardware security key.`
+                : 'A compatible hardware security key (such as a YubiKey 5) works; no built-in unlock method was detected on this device.'}`
+            : 'Passkeys and security keys are not available in this browser. Use your passphrase to unlock.'),
+      m('details.dweb-details', { style: 'margin-bottom:10px;' }, [
+        m('summary', 'Details'),
+        m('p.hint', 'Requires a browser and passkey or FIDO2 security key that support WebAuthn PRF key derivation.'),
+      ]),
       webauthnAvailable ? m('div', { style: 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;' },
         prfEnrolled
           // why: only allow removing the passkey when a recovery
@@ -224,14 +228,14 @@ export const VaultSection = {
           // (copy above explains why).
           : (prfPlan
               ? prfPlan.paths.map((flavor, i) =>
-                  m(i === 0 ? 'button' : 'button.secondary', {
+                  m(i === 0 ? 'button.primary' : 'button.secondary', {
                     type: 'button',
                     disabled: ui.prfBusy || ui.prfUncertain,
                     onclick: () => enrollPasskey(flavor),
                   }, ui.prfBusy ? '…'
                     : flavor === 'platform' ? `Add ${platformLabel ?? 'a passkey (this device)'}`
-                    : 'Add a security key (YubiKey or other FIDO2 key)'))
-              : [m('button', { type: 'button', disabled: ui.prfBusy || ui.prfUncertain, onclick: () => enrollPasskey(undefined) },
+                    : 'Add a security key'))
+              : [m('button.primary', { type: 'button', disabled: ui.prfBusy || ui.prfUncertain, onclick: () => enrollPasskey(undefined) },
                   ui.prfBusy ? '…' : 'Add passkey')])
       ) : null,
       // why "recent" and no version trivia: PRF via Windows Hello
@@ -273,7 +277,7 @@ export const VaultSection = {
           }),
         ]),
         m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
-          m('button', { type: 'submit', disabled: ui.recoveryBusy || ui.recoveryUncertain },
+          m('button.primary', { type: 'submit', disabled: ui.recoveryBusy || ui.recoveryUncertain },
             ui.recoveryBusy ? '…' : hasRecovery ? 'Update recovery passphrase' : 'Set recovery passphrase'),
         ]),
         ui.recoveryError   ? m('p.error', ui.recoveryError) : null,
@@ -282,7 +286,7 @@ export const VaultSection = {
 
       m('.settings-divider'),
       m('h3', 'Auto-lock'),
-      m('p', 'Lock the vault after a period of inactivity. While unlocked, your decrypted key is held in memory; auto-lock bounds that window. Re-unlocking is a single tap with a passkey — in the peerd panel.'),
+      m('p', 'Lock the vault after a period of inactivity. While unlocked, your decrypted key is held in memory; auto-lock bounds that window. Re-unlocking is a single tap with a passkey - in the Peerd panel.'),
       m('.input-row', [
         m('label', { for: 'autolock' }, 'Lock when idle for'),
         m('select', {

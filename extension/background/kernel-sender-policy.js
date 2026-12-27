@@ -52,6 +52,16 @@ export const createKernelSenderPolicy = (target) => {
         && url.search === '' && decodeURIComponent(url.hash.slice(1).split('?', 1)[0]) === appId;
     } catch { return false; }
   };
+  const appTabUi = (/** @type {any} */ sender) => {
+    if (!trusted(sender) || typeof sender?.tab?.id !== 'number') return false;
+    try {
+      const url = new URL(sender.url ?? sender.tab.url);
+      const expected = new URL(appTabUrl);
+      const appId = decodeURIComponent(url.hash.slice(1).split('?', 1)[0]);
+      return url.origin === expected.origin && url.pathname === expected.pathname
+        && url.search === '' && appId.length > 0;
+    } catch { return false; }
+  };
   const offscreenUi = (/** @type {any} */ sender) => isOffscreenSender(sender, {
     runtimeId, extensionOrigin, offscreenUrl,
   });
@@ -63,7 +73,7 @@ export const createKernelSenderPolicy = (target) => {
     optionsUi, evalUi,
     voiceUi: (/** @type {any} */ sender) => sidepanelUi(sender) || optionsUi(sender),
     notebookUi,
-    appUi, offscreenUi, micUi,
+    appUi, appTabUi, offscreenUi, micUi,
     sidepanelPortUi: (/** @type {any} */ sender) => isSidepanelPortSender(sender, {
       runtimeId, extensionOrigin, sidepanelUrl,
     }),

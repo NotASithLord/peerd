@@ -33,10 +33,10 @@ export const capabilitiesText = () => {
   /** @param {{ what: string, detail: string }} e */
   const line = (e) => `  ${e.what.padEnd(34)} ${e.detail}`;
   return [
-    'peerd WebVM — HTTP(S)-native networking',
+    'Peerd WebVM - HTTP(S)-native networking',
     '',
     'This sandbox has no raw sockets. All networking is routed through',
-    "peerd's audited, denylist-gated egress as HTTP(S). That means:",
+    "Peerd's audited, denylist-gated egress as HTTP(S). That means:",
     '',
     'WORKS:',
     ...NET_CAPABILITIES.works.map(line),
@@ -55,7 +55,7 @@ export const capabilitiesText = () => {
 
 /** The one-line banner printed to the terminal once the VM is ready. */
 export const bannerText = () =>
-  "peerd WebVM · HTTP(S)-native networking (curl/wget/git/npm/pip work; "
+  "Peerd WebVM · HTTP(S)-native networking (curl/wget/git/npm/pip work; "
   + "raw sockets don't). Run 'peerd-net' for details.";
 
 /**

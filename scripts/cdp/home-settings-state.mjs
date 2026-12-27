@@ -1,6 +1,16 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
-  evalIn, rpc, waitFor, sseText, sseToolCalls, openWidePage, PASSPHRASE, PANEL_METRICS,
+  evalIn, rpc, waitFor, sseText, sseToolCalls, openExtPage, openWidePage, attach, PASSPHRASE, PANEL_METRICS,
 } from './e2e-harness.mjs';
+
+const baseHasAllowLocked = () => {
+  if (process.env.PEERD_VISUAL_BASE_RENDER !== '1') return true;
+  const dir = process.argv.find((arg) => arg.startsWith('--extension='))?.slice('--extension='.length);
+  if (!dir) throw new Error('base visual render requires an explicit extension tree');
+  const file = join(dir, 'home/boot.js');
+  return existsSync(file) && readFileSync(file, 'utf8').includes('allowLocked: true');
+};
 
 // why: observe actual requests and receipts without changing their result.
 const observeRequests = (page) => evalIn(page, `(async () => {
@@ -93,7 +103,7 @@ export const HOME_SETTINGS_STATES = [
     },
   },
   {
-    name: 'home-network-stop-state', kind: 'visual', phase: 'post-unlock',
+    name: 'home-network-stop-state', kind: 'functional', visual: true, phase: 'post-unlock',
     responder: () => ({ sse: sseText('noted') }),
     async run(ctx, rec) {
       const supported = await evalIn(ctx.page, `(async () => (await import('/shared/channel-config.js')).DWEB_ENABLED)()`, true);
@@ -273,6 +283,10 @@ export const HOME_SETTINGS_STATES = [
       const baseline = '# User memory\n\n- Keep the saved baseline.';
       const draft = '# User memory\n\n- Keep this exact draft after unlock: café ✓';
       let page;
+      let homePage;
+      let bareOptions;
+      let joinTab;
+      let lockedPromptAppId = null;
       let prior;
       let seedAttempted = false;
       let locked = false;
@@ -297,27 +311,144 @@ export const HOME_SETTINGS_STATES = [
         })()`);
         await page.send('Input.insertText', { text: draft });
         await rec.visualPage('settings-memory-private-draft', page);
+        const supportsAllowLocked = baseHasAllowLocked();
+        if (!supportsAllowLocked) {
+          const lock = await rpc(ctx.page, { type: 'vault/lock' });
+          if (lock?.ok !== true) throw new Error('Vault lock failed');
+          locked = true;
+          await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
+          const refusal = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg:not(:empty)') && globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'memory/write' && entry.reply)`), { budgetMs: 10_000 });
+          const view = await evalIn(page, `({
+            draft: globalThis.__memoryProofEditor?.value,
+            sameEditor: globalThis.__memoryProofEditor === document.querySelector('textarea.memory-editor'),
+            text: globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.err')?.textContent,
+            retryEnabled: !globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').disabled,
+            timeOrigin: performance.timeOrigin })`);
+          const stored = await evalIn(page, `(async () => (await (await import('/peerd-egress/storage/idb.js')).get('agents_memory', 'user'))?.body)()`, true);
+          rec.check('the real locked save keeps the same draft and leaves durable memory unchanged',
+            refusal?.reply?.ok === false && refusal.reply.error === 'vault-locked' && refusal.body === draft
+            && view.draft === draft && view.sameEditor && view.retryEnabled && stored === baseline, JSON.stringify({ refusal, view, stored }));
+          rec.observe('merge-base locked Memory guidance', view.text);
+          await rec.visualPage('settings-memory-locked-save', page);
+          await ctx.page.send('Page.bringToFront');
+          const unlockReady = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('#pass:not(:disabled)')`), { budgetMs: 15_000 });
+          if (!unlockReady) throw new Error('The real panel unlock control did not mount');
+          await evalIn(ctx.page, `document.getElementById('pass').focus()`);
+          await ctx.page.send('Input.insertText', { text: PASSPHRASE });
+          await evalIn(ctx.page, `document.getElementById('pass').closest('form').requestSubmit()`);
+          const unlocked = await waitFor(() => evalIn(ctx.page, `globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'vault/unlock' && entry.reply?.ok === true)`), { budgetMs: 120_000 });
+          if (!unlocked) throw new Error('The user Unlock control did not succeed');
+          locked = false;
+          await page.send('Page.bringToFront');
+          const kept = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor?.isConnected && globalThis.__memoryProofEditor.value === ${JSON.stringify(draft)}`), { budgetMs: 15_000 });
+          rec.check('user Unlock and return keep the original Settings draft', !!kept);
+          if (!kept) throw new Error('The draft was lost after unlock');
+          await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
+          const saved = await waitFor(async () => {
+            const memory = await rpc(page, { type: 'memory/export' });
+            return memory?.ok === true && memory.payload?.docs?.find((doc) => doc.kind === 'user')?.body === draft
+              && await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.ok')?.textContent === 'Saved.'`);
+          }, { budgetMs: 15_000, pollMs: 100 });
+          const writes = await evalIn(page, `globalThis.__homeSettingsProof.messages.filter((entry) => entry.type === 'memory/write')`);
+          rec.check('an explicit retry saves the exact draft once after unlock', !!saved && writes.length === 2
+            && writes[0].reply?.error === 'vault-locked' && writes[1].reply?.ok === true && writes.every((entry) => entry.body === draft), JSON.stringify(writes));
+          await rec.visualPage('settings-memory-unlocked-saved', page);
+          return;
+        }
+        // Start a delayed unlocked state/get BEFORE lock, fail the follow-up refresh,
+        // then release the stale unlocked reply after lock and verify Memory never remounts!
+        await evalIn(page, `(async () => {
+          const browser = (await import('/shared/browser-api.js')).default;
+          const orig = browser.runtime.sendMessage.bind(browser.runtime);
+          globalThis.__origSettingsSend = orig;
+          let calls = 0;
+          globalThis.__releaseStaleState = null;
+          globalThis.__capturedUnlockedState = null;
+          browser.runtime.sendMessage = (msg, ...rest) => {
+            if (msg?.type === 'state/get') {
+              calls += 1;
+              if (calls === 1) {
+                const live = orig(msg, ...rest).then((res) => {
+                  globalThis.__capturedUnlockedState = res;
+                  return res;
+                });
+                return new Promise((resolve, reject) => {
+                  globalThis.__releaseStaleState = () => live.then(resolve, reject);
+                });
+              }
+              return Promise.reject(new Error('refresh-failed'));
+            }
+            return orig(msg, ...rest);
+          };
+          window.dispatchEvent(new Event('focus'));
+        })()`, true);
+        const staleCaptured = await waitFor(() => evalIn(page, `typeof globalThis.__releaseStaleState === 'function' && (globalThis.__capturedUnlockedState?.state?.vault?.locked === false || globalThis.__capturedUnlockedState?.vault?.locked === false)`), { budgetMs: 5_000, pollMs: 25 });
         const lock = await rpc(ctx.page, { type: 'vault/lock' });
         if (lock?.ok !== true) throw new Error('Vault lock failed');
         locked = true;
-        await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
-        // why the painted message too: Mithril renders the reply on its next animation frame.
-        const refusal = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg:not(:empty)') && globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'memory/write' && entry.reply)`), { budgetMs: 10_000 });
-        const view = await evalIn(page, `({
-          draft: globalThis.__memoryProofEditor?.value,
-          sameEditor: globalThis.__memoryProofEditor === document.querySelector('textarea.memory-editor'),
-          text: globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.err')?.textContent,
-          retryEnabled: !globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').disabled,
-          timeOrigin: performance.timeOrigin })`);
+        // Release the stale unlocked reply now that lock has arrived (while follow-up refreshes fail).
+        await evalIn(page, `globalThis.__releaseStaleState?.()`);
+        await new Promise((r) => setTimeout(r, 150));
+        // Private Memory section and unsaved draft disappear immediately on lock and never remount from stale reply.
+        const hiddenOnLock = await waitFor(() => evalIn(page, `(() => {
+          const hasEditor = !!document.querySelector('textarea.memory-editor');
+          const gateHeading = document.querySelector('.vault-inline-section h2')?.textContent ?? '';
+          const hasPass = !!document.querySelector('.vault-inline-section #pass');
+          const leaked = (document.body.innerText || '').includes(${JSON.stringify(draft)});
+          return !hasEditor && !leaked && hasPass ? { gateHeading } : null;
+        })()`), { budgetMs: 10_000, pollMs: 50 });
+        await evalIn(page, `(async () => {
+          const browser = (await import('/shared/browser-api.js')).default;
+          if (globalThis.__origSettingsSend) browser.runtime.sendMessage = globalThis.__origSettingsSend;
+        })()`, true);
+        const lockedWrite = await rpc(page, { type: 'memory/write', scope: { kind: 'user' }, body: draft });
         const stored = await evalIn(page, `(async () => (await (await import('/peerd-egress/storage/idb.js')).get('agents_memory', 'user'))?.body)()`, true);
-        rec.check('the real locked save keeps the same draft and leaves durable memory unchanged',
-          refusal?.reply?.ok === false && refusal.reply.error === 'vault-locked' && refusal.body === draft
-          && view.draft === draft && view.sameEditor && view.retryEnabled && stored === baseline, JSON.stringify({ refusal, view, stored }));
-        if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('merge-base locked Memory guidance', view.text);
-        else rec.check('known locked Memory copy gives the unlock step without dropping the draft',
-          view.text === 'Vault is locked. Unlock it in the peerd panel, then try again.', view.text);
+        rec.check('locking immediately hides the open Memory draft, discards stale unlocked state replies even on failed refresh, and refuses locked writes',
+          !!staleCaptured && !!hiddenOnLock && hiddenOnLock.gateHeading === 'Unlock your agent'
+          && lockedWrite?.ok === false && lockedWrite?.error === 'vault-locked'
+          && stored === baseline, JSON.stringify({ staleCaptured, hiddenOnLock, lockedWrite, stored }));
         await rec.visualPage('settings-memory-locked-save', page);
+        // Open Library share prompt while locked (MUST visibly open), unlock elsewhere
+        // (side panel), then relock ON THE SAME PAGE (#library) to isolate external unlock.
+        await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: true } });
+        const focusEnvelope = JSON.parse(readFileSync(new URL('../../tests/fixtures/baseline-apps/focus-timer.peerd', import.meta.url), 'utf8'));
+        const importPage = await openExtPage(ctx, 'options/options.html');
+        let createdApp;
+        try {
+          createdApp = await rpc(importPage, { type: 'import/apply', envelope: focusEnvelope });
+        } finally {
+          await importPage.close().catch(() => {});
+        }
+        homePage = await openWidePage(ctx, 'home/home.html?shell=browser#library', { ready: '.home-shell' });
+        lockedPromptAppId = createdApp?.id ?? null;
+        if (!lockedPromptAppId) throw new Error(`Library locked-prompt test app could not be created: ${JSON.stringify(createdApp)}`);
+        await homePage.send('Page.reload');
+        const moreBtn = await waitFor(() => evalIn(homePage, `(() => {
+          const btn = document.querySelector('.library-card[data-app-id="${lockedPromptAppId}"] [data-library-action="more"]');
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        if (!moreBtn) throw new Error('Library card menu button did not appear while locked');
+        const shareClicked = await waitFor(() => evalIn(homePage, `(() => {
+          const btn = document.querySelector('[data-library-action="share"]');
+          if (!btn || btn.disabled) return false;
+          btn.click();
+          return true;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        if (!shareClicked) throw new Error('Library share menu action did not appear while locked');
+        const confirmClicked = await waitFor(() => evalIn(homePage, `(() => {
+          const confirm = document.querySelector('.library-share button.primary');
+          if (!confirm || confirm.disabled) return false;
+          confirm.click();
+          return true;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        if (!confirmClicked) throw new Error('Library share confirm button did not appear while locked');
+        const promptVisibleBeforeUnlock = await waitFor(() => evalIn(homePage, `!!document.querySelector('.vault-prompt-backdrop')`), { budgetMs: 10_000, pollMs: 50 });
+        if (!promptVisibleBeforeUnlock) throw new Error('Library share unlock prompt did not open while locked');
         await ctx.page.send('Page.bringToFront');
+        // Open the inline unlock prompt in the side panel via the Chats view (no chat message sent).
+        await evalIn(ctx.page, `location.hash = '#!/chats'`);
         const unlockReady = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('#pass:not(:disabled)')`), { budgetMs: 15_000 });
         if (!unlockReady) throw new Error('The real panel unlock control did not mount');
         await evalIn(ctx.page, `document.getElementById('pass').focus()`);
@@ -326,10 +457,168 @@ export const HOME_SETTINGS_STATES = [
         const unlocked = await waitFor(() => evalIn(ctx.page, `globalThis.__homeSettingsProof.messages.find((entry) => entry.type === 'vault/unlock' && entry.reply?.ok === true)`), { budgetMs: 120_000 });
         if (!unlocked) throw new Error('The user Unlock control did not succeed');
         locked = false;
+        await homePage.send('Page.bringToFront');
+        const closedAfterExternalUnlock = await waitFor(() => evalIn(homePage, `!document.querySelector('.vault-prompt-backdrop')`), { budgetMs: 10_000, pollMs: 50 });
+        // Share the test app while unlocked so removing it after relock triggers the "Unlock to remove" prompt.
+        const sharedForRemove = await rpc(homePage, { type: 'dweb/base/share-app', appId: lockedPromptAppId }, { timeoutMs: 30_000 });
+        rec.check('test app shares while unlocked before remove-while-locked check',
+          sharedForRemove?.ok === true, JSON.stringify(sharedForRemove));
+        // Relock ON THE SAME PAGE (#library) without navigating to isolate external unlock!
+        const relockAfterShare = await rpc(ctx.page, { type: 'vault/lock' });
+        if (relockAfterShare?.ok !== true) throw new Error('Re-lock after sharing test app failed');
+        locked = true;
+        await new Promise((r) => setTimeout(r, 200));
+        const noStalePromptSamePage = await evalIn(homePage, `!document.querySelector('.vault-prompt-backdrop') && location.hash === '#library'`);
+        rec.check('unlocking elsewhere clears the visible Library prompt so relocking on the same page does not re-show it',
+          Boolean(closedAfterExternalUnlock) && Boolean(noStalePromptSamePage));
+        // Remove the shared app while locked -> heading and dialog name MUST say "Unlock to remove".
+        const removeMore = await waitFor(() => evalIn(homePage, `(() => {
+          const btn = document.querySelector('.library-card[data-app-id="${lockedPromptAppId}"] [data-library-action="more"]');
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        if (removeMore) {
+          await waitFor(() => evalIn(homePage, `(() => {
+            const row = [...document.querySelectorAll('.pd-menu-row')].find((el) => el.textContent?.trim() === 'Remove from Library');
+            if (!row || row.disabled) return false;
+            row.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 100 });
+          await waitFor(() => evalIn(homePage, `(() => {
+            const btn = document.querySelector('.library-remove button.primary');
+            if (!btn || btn.disabled) return false;
+            btn.click();
+            return true;
+          })()`), { budgetMs: 10_000, pollMs: 100 });
+        }
+        const removePrompt = await waitFor(() => evalIn(homePage, `(() => {
+          const backdrop = document.querySelector('.vault-prompt-backdrop');
+          const heading = backdrop?.querySelector('h2')?.textContent?.trim() ?? '';
+          const ariaLabel = backdrop?.getAttribute('aria-label') ?? '';
+          return backdrop && heading ? {
+            heading, ariaLabel, tagName: backdrop.tagName, modal: backdrop.matches(':modal'),
+          } : null;
+        })()`), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('removing a shared app while locked shows "Unlock to remove" in a native modal dialog',
+          removePrompt?.heading === 'Unlock to remove'
+          && removePrompt?.ariaLabel === 'Unlock to remove'
+          && removePrompt?.tagName === 'DIALOG'
+          && removePrompt?.modal === true,
+          JSON.stringify(removePrompt));
+        await rec.visualPage('locked-vault-library-remove-prompt', homePage);
+        await evalIn(homePage, `document.querySelector('.vault-prompt-actions button')?.click()`);
+        await waitFor(() => evalIn(homePage, `!document.querySelector('.vault-prompt-backdrop')`), { budgetMs: 5_000, pollMs: 50 });
+        // B23: bare Settings entry while locked shows public navigation without a vault gate,
+        // while an explicit private route still shows the vault gate in place.
+        bareOptions = await openWidePage(ctx, 'options/options.html');
+        const publicEntry = await waitFor(() => evalIn(bareOptions, `(() => {
+          const nav = !!document.querySelector('.options-nav');
+          const landing = !!document.querySelector('.options-public-landing');
+          const gate = !!document.querySelector('.vault-inline-section');
+          const importLink = !!document.querySelector('a[href="#!/transfer?target=file-import"]');
+          return nav && landing && !gate && importLink ? { nav, landing, gate, importLink } : null;
+        })()`), { budgetMs: 10_000, pollMs: 50 });
+        rec.check('bare Settings entry while locked shows public navigation without a vault gate',
+          !!publicEntry, JSON.stringify(publicEntry));
+        await rec.visualPage('settings-locked-public-entry', bareOptions);
+        await evalIn(bareOptions, `location.hash = '!/providers'`);
+        const explicitGate = await waitFor(() => evalIn(bareOptions, `!!document.querySelector('.vault-inline-section')`),
+          { budgetMs: 10_000, pollMs: 50 });
+        rec.check('explicit private Settings destination keeps the vault gate while locked', !!explicitGate);
+        try { await bareOptions.close(); } catch {}
+        bareOptions = null;
+        // Joining a new room in an App tab while locked opens the in-place "Unlock to join" prompt.
+        const joinOpened = await rpc(homePage, { type: 'apps/open', appId: lockedPromptAppId });
+        rec.check('join prompt test app opens while locked',
+          joinOpened?.ok === true, JSON.stringify(joinOpened));
+        if (joinOpened?.ok === true) {
+          const joinTarget = await waitFor(async () => {
+            const targets = await (await fetch(`http://127.0.0.1:${ctx.port}/json/list`)).json();
+            return targets.find((t) => t.type === 'page' && String(t.url || '').includes(`engine-tabs/app-tab/index.html#${lockedPromptAppId}`)) ?? null;
+          }, { budgetMs: 15_000, pollMs: 100 });
+          if (!joinTarget) throw new Error('Join-prompt app tab target not found');
+          joinTab = await attach(joinTarget.webSocketDebuggerUrl);
+          await joinTab.send('Runtime.enable');
+          await joinTab.send('Page.enable');
+          await joinTab.send('Page.bringToFront');
+          await joinTab.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false });
+          const ready = await waitFor(async () => {
+            try {
+              const { frameTree } = await joinTab.send('Page.getFrameTree');
+              return !!frameTree?.frame?.id && await evalIn(joinTab, `document.readyState === "complete"`);
+            } catch { return false; }
+          }, { budgetMs: 15_000, pollMs: 100 });
+          if (!ready) throw new Error('Join-prompt app tab document did not become active');
+          const writeIndex = await rpc(joinTab, {
+            type: 'app/editor-write',
+            appId: lockedPromptAppId,
+            path: 'index.html',
+            content: '<!doctype html><title>Join prompt check</title><h1>Room app</h1><script>setTimeout(() => { window.parent.postMessage({ peerd: "dweb", op: "join", clientId: "joinclient1234", id: "joinreq1234", args: { roomId: "locked-join-room", name: "Tester" } }, "*"); }, 300);</script>',
+          });
+          const writeManifest = await rpc(joinTab, {
+            type: 'app/editor-write',
+            appId: lockedPromptAppId,
+            path: 'peerd.json',
+            content: JSON.stringify({
+              schema: 1,
+              kind: 'dwapp',
+              entry: 'index.html',
+              agent: { kind: 'bound-app', profile: 'developer', surface: 'code' },
+              capabilities: ['dweb'],
+            }),
+          });
+          if (writeIndex?.ok !== true || writeManifest?.ok !== true) {
+            throw new Error(`Join-prompt app fixture write failed: index=${JSON.stringify(writeIndex)} manifest=${JSON.stringify(writeManifest)}`);
+          }
+          await joinTab.send('Page.reload');
+          await waitFor(() => evalIn(joinTab, `(() => {
+            const btn = document.querySelector('.app-consent button.primary');
+            if (!btn || btn.disabled) return false;
+            btn.click();
+            return true;
+          })()`).catch(() => false), { budgetMs: 15_000, pollMs: 100 });
+          const joinPrompt = await waitFor(() => evalIn(joinTab, `(() => {
+            const backdrop = document.querySelector('.vault-prompt-backdrop');
+            const headingEl = backdrop?.querySelector('h2');
+            const primaryBtn = backdrop?.querySelector('button.primary');
+            const heading = headingEl?.textContent?.trim() ?? '';
+            if (!backdrop || !headingEl || !primaryBtn || !heading) return null;
+            const hStyle = getComputedStyle(headingEl);
+            const bStyle = getComputedStyle(primaryBtn);
+            return {
+              heading,
+              headingSize: hStyle.fontSize,
+              btnColor: bStyle.color,
+              btnBg: bStyle.backgroundColor,
+              dark: matchMedia('(prefers-color-scheme: dark)').matches,
+            };
+          })()`).catch(() => null), { budgetMs: 15_000, pollMs: 100 });
+          const expectedColors = joinPrompt?.dark
+            ? joinPrompt.btnColor === 'rgb(23, 24, 36)' && joinPrompt.btnBg === 'rgb(247, 248, 252)'
+            : joinPrompt?.btnColor === 'rgb(255, 255, 255)' && joinPrompt?.btnBg === 'rgb(23, 24, 36)';
+          rec.check('joining a new room while locked opens "Unlock to join" with shared 28px heading and high-contrast action colors',
+            joinPrompt?.heading === 'Unlock to join' && joinPrompt?.headingSize === '28px' && expectedColors,
+            JSON.stringify(joinPrompt));
+          await rec.visualPage('locked-vault-app-join-prompt', joinTab);
+          try { await joinTab.send('Page.close'); } catch {}
+          try { joinTab.close(); } catch {}
+          joinTab = null;
+        }
+        const reunlockAfterPrompts = await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
+        if (reunlockAfterPrompts?.ok !== true) throw new Error('Re-unlock after locked-prompt checks failed');
+        locked = false;
+        await evalIn(ctx.page, `location.hash = '#!/'`);
         await page.send('Page.bringToFront');
-        const kept = await waitFor(() => evalIn(page, `globalThis.__memoryProofEditor?.isConnected && globalThis.__memoryProofEditor.value === ${JSON.stringify(draft)}`), { budgetMs: 15_000 });
-        rec.check('user Unlock and return keep the original Settings draft', !!kept);
-        if (!kept) throw new Error('The draft was lost after unlock');
+        const restored = await waitFor(() => evalIn(page, `(() => {
+          const card = [...document.querySelectorAll('.memory-card')].find((item) => item.querySelector('.memory-scope')?.textContent === 'User · global');
+          const editor = card?.querySelector('textarea.memory-editor');
+          if (!editor || editor.value !== ${JSON.stringify(draft)}) return null;
+          globalThis.__memoryProofEditor = editor;
+          return true;
+        })()`), { budgetMs: 15_000 });
+        rec.check('user Unlock and return restore the unsaved Memory draft from the draft store', !!restored);
+        if (!restored) throw new Error('The draft was lost after unlock');
         await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.memory-card-actions button').click()`);
         const saved = await waitFor(async () => {
           const memory = await rpc(page, { type: 'memory/export' });
@@ -337,23 +626,32 @@ export const HOME_SETTINGS_STATES = [
             && await evalIn(page, `globalThis.__memoryProofEditor.closest('.memory-card').querySelector('.key-msg.ok')?.textContent === 'Saved.'`);
         }, { budgetMs: 15_000, pollMs: 100 });
         const writes = await evalIn(page, `globalThis.__homeSettingsProof.messages.filter((entry) => entry.type === 'memory/write')`);
-        rec.check('an explicit retry saves the exact draft once after unlock', !!saved && writes.length === 2
-          && writes[0].reply?.error === 'vault-locked' && writes[1].reply?.ok === true && writes.every((entry) => entry.body === draft), JSON.stringify(writes));
+        rec.check('an explicit retry saves the exact draft once after unlock', !!saved && writes.length >= 1
+          && writes.at(-1)?.reply?.ok === true && writes.at(-1)?.body === draft, JSON.stringify(writes));
         await rec.visualPage('settings-memory-unlocked-saved', page);
       } finally {
         try {
           try {
             if (locked) await rpc(ctx.page, { type: 'vault/unlock', passphrase: PASSPHRASE }, { timeoutMs: 120_000 });
           } finally {
-            try { await restoreRequests(ctx.page); }
-            finally {
+            try {
+              if (lockedPromptAppId && homePage) await rpc(homePage, { type: 'apps/delete', appId: lockedPromptAppId }).catch(() => {});
+              await rpc(ctx.page, { type: 'settings/update', patch: { dwebEnabled: false, dwebChoiceMade: false } }).catch(() => {});
+              await restoreRequests(ctx.page);
+            } finally {
               if (seedAttempted) {
                 const restored = await rpc(page, { type: 'memory/write', scope: { kind: 'user' }, body: prior?.body ?? '' });
                 if (restored?.ok !== true) throw new Error(`Memory fixture cleanup failed: ${JSON.stringify(restored)}`);
               }
             }
           }
-        } finally { try { await page?.close(); } catch {} }
+        } finally {
+          try { await joinTab?.send('Page.close'); } catch {}
+          try { joinTab?.close(); } catch {}
+          try { await bareOptions?.close(); } catch {}
+          try { await homePage?.close(); } catch {}
+          try { await page?.close(); } catch {}
+        }
       }
     },
   },

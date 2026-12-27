@@ -35,7 +35,7 @@ export const decodeDidKey = (did) => {
   }
   const tagged = base58decode(did.slice(DID_PREFIX.length));
   if (tagged.length !== 34 || tagged[0] !== 0xed || tagged[1] !== 0x01) {
-    throw new Error('decodeDidKey: unsupported key type (peerd is Ed25519-only)');
+    throw new Error('decodeDidKey: unsupported key type (Peerd is Ed25519-only)');
   }
   return tagged.slice(2);
 };

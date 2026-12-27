@@ -120,7 +120,7 @@ export const SessionsView = {
       m('.sessions-toolbar', [
         m('h2', 'Chats'),
         m('.spacer'),
-        m('button', { disabled: ui.effectBusy || ui.effectUnconfirmed, onclick: newChat }, '+ New chat'),
+        m('button.primary', { disabled: ui.effectBusy || ui.effectUnconfirmed, onclick: newChat }, '+ New chat'),
       ]),
 
       ui.loading

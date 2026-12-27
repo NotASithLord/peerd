@@ -327,7 +327,7 @@ describe('session-aware composer readiness', () => {
       const textarea = mounted.root.querySelector('textarea');
       if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('textarea missing');
       expect(textarea?.disabled).toBe(false);
-      expect(textarea?.placeholder).toBe('Message peerd…');
+      expect(textarea?.placeholder).toBe('Message Peerd…');
       textarea.value = 'hello locally';
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
       m.redraw.sync?.();
@@ -494,7 +494,7 @@ describe('session-aware composer readiness', () => {
     operationId: `send.other-surface.${id}`, text: 'sent from another window', goal: false,
     sessionId: id, hadAttachments: false, source: 'composer',
   });
-  /** @param {string} id */
+  /** @param {string | null} id */
   const readyState = (id) => ({
     session: { sessionId: id, provider: 'ollama' },
     providers: { current: 'ollama', hasKey: false, model: 'local' },
@@ -574,4 +574,150 @@ describe('session-aware composer readiness', () => {
       }
     });
   }
+
+  it('B26: non-retryable session mismatch keeps draft in original chat, explains refusal without retry advice, and offers matching action', async () => {
+    const id = 'b26-original-chat';
+    localStorage.removeItem(`peerd.draft.${id}`);
+    localStorage.removeItem(`peerd.unconfirmed-send.${id}`);
+    const mounted = mountInput(readyState(id), {
+      send: async (/** @type {any} */ msg) => {
+        if (msg?.type === 'agent/send') {
+          return {
+            ok: false,
+            error: 'agent-send-session-mismatch',
+            outcomeKnown: true,
+            retryable: false,
+            operationId: msg.operationId,
+          };
+        }
+        return { ok: true };
+      },
+    });
+    try {
+      await settle();
+      const textarea = mounted.root.querySelector('textarea');
+      if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('textarea missing');
+      textarea.value = 'Draft meant for original chat';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      m.redraw.sync?.();
+      /** @type {HTMLFormElement} */ (mounted.root.querySelector('form.input-bar')).requestSubmit();
+      await settle();
+
+      // Draft stays saved for the original chat (not wiped by pre-send clear).
+      expect(textarea.value).toBe('Draft meant for original chat');
+      expect(localStorage.getItem(`peerd.draft.${id}`)).toBe('Draft meant for original chat');
+      // Must NOT recommend "try again" and must NOT enter the unknown-result delivery fence.
+      const note = mounted.root.querySelector('#composer-readiness-note')?.textContent ?? '';
+      expect(note.toLowerCase().includes('try again')).toBe(false);
+      expect(note).toContain('different chat');
+      expect(mounted.root.textContent?.includes('Check delivery')).toBe(false);
+      // Offers matching action to return to the original chat.
+      const returnBtn = [...mounted.root.querySelectorAll('button')].find((b) => b.textContent === 'Return to this chat');
+      expect(!!returnBtn).toBe(true);
+      returnBtn?.click();
+      await settle();
+      expect(mounted.sent.some((msg) => msg.type === 'session/switch' && msg.sessionId === id)).toBe(true);
+    } finally {
+      mounted.unmount();
+      localStorage.removeItem(`peerd.draft.${id}`);
+      localStorage.removeItem(`peerd.unconfirmed-send.${id}`);
+    }
+  });
+
+  it('B26: fresh chat Start a new chat uses session/reset, checks result before clearing notice, keeps draft on failure, and uses plain provider/attachment copy', async () => {
+    localStorage.removeItem('peerd.draft.__new__');
+    localStorage.removeItem('peerd.unconfirmed-send.__new__');
+    let resetShouldSucceed = false;
+    let sendCode = 'agent-send-session-mismatch';
+    const freshAttachState = {
+      ...readyState(null),
+      session: { sessionId: null, provider: 'anthropic' },
+      providers: { current: 'anthropic', hasKey: true, model: 'claude' },
+      composer: { provider: 'anthropic', model: 'claude', canSend: true, reason: null },
+    };
+    const mounted = mountInput(freshAttachState, {
+      send: async (/** @type {any} */ msg) => {
+        if (msg?.type === 'agent/send') {
+          return {
+            ok: false,
+            error: sendCode,
+            outcomeKnown: true,
+            retryable: false,
+            operationId: msg.operationId,
+          };
+        }
+        if (msg?.type === 'session/reset') {
+          return resetShouldSucceed ? { ok: true } : { ok: false, error: 'reset-failed' };
+        }
+        return { ok: false, error: 'unknown-route' };
+      },
+    });
+    try {
+      await settle();
+      const textarea = mounted.root.querySelector('textarea');
+      if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('textarea missing');
+      // Stage an attachment as well to ensure refusal never renders raw error codes beside the plain message.
+      const fileInput = /** @type {HTMLInputElement | null} */ (mounted.root.querySelector('input.attach-input'));
+      expect(!!fileInput).toBe(true);
+      if (fileInput) {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['hello'], 'note.txt', { type: 'text/plain' }));
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        for (let i = 0; i < 40 && !mounted.root.querySelector('.attach-chip'); i += 1) {
+          await new Promise((r) => setTimeout(r, 10));
+          m.redraw.sync?.();
+        }
+        expect(mounted.root.querySelector('.attach-chip') !== null).toBe(true);
+      }
+      textarea.value = 'Fresh chat draft';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      m.redraw.sync?.();
+      /** @type {HTMLFormElement} */ (mounted.root.querySelector('form.input-bar')).requestSubmit();
+      await settle();
+
+      expect(textarea.value).toBe('Fresh chat draft');
+      expect(mounted.root.textContent?.includes('agent-send-session-mismatch')).toBe(false);
+      const startNewBtn = [...mounted.root.querySelectorAll('button')].find((b) => b.textContent === 'Start a new chat');
+      expect(!!startNewBtn).toBe(true);
+
+      // When session/reset fails, keep both the notice and the draft, and NEVER send session/new.
+      startNewBtn?.click();
+      await settle();
+      expect(mounted.sent.some((msg) => msg.type === 'session/new')).toBe(false);
+      expect(mounted.sent.some((msg) => msg.type === 'session/reset')).toBe(true);
+      expect(mounted.root.querySelector('#composer-readiness-note')?.textContent).toContain('different chat');
+      expect(textarea.value).toBe('Fresh chat draft');
+
+      // When session/reset succeeds, clear the notice.
+      resetShouldSucceed = true;
+      const retryStartNewBtn = [...mounted.root.querySelectorAll('button')].find((b) => b.textContent === 'Start a new chat');
+      retryStartNewBtn?.click();
+      await settle();
+      expect(mounted.root.querySelector('#composer-readiness-note')).toBe(null);
+
+      // Separate plain advice for unknown-provider vs provider-key-missing.
+      sendCode = 'unknown-provider';
+      textarea.value = 'Check provider advice';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      m.redraw.sync?.();
+      /** @type {HTMLFormElement} */ (mounted.root.querySelector('form.input-bar')).requestSubmit();
+      await settle();
+      const unavailableNote = mounted.root.querySelector('#composer-readiness-note')?.textContent ?? '';
+      expect(unavailableNote).toContain('unavailable');
+      expect(unavailableNote.includes('API key')).toBe(false);
+      expect(mounted.root.textContent?.includes('unknown-provider')).toBe(false);
+
+      sendCode = 'provider-key-missing';
+      /** @type {HTMLFormElement} */ (mounted.root.querySelector('form.input-bar')).requestSubmit();
+      await settle();
+      const missingKeyNote = mounted.root.querySelector('#composer-readiness-note')?.textContent ?? '';
+      expect(missingKeyNote).toContain('API key');
+      expect(mounted.root.textContent?.includes('provider-key-missing')).toBe(false);
+    } finally {
+      mounted.unmount();
+      localStorage.removeItem('peerd.draft.__new__');
+      localStorage.removeItem('peerd.unconfirmed-send.__new__');
+    }
+  });
 });

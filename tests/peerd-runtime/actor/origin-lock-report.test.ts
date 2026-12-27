@@ -234,7 +234,7 @@ describe('the report is useful, not just safe', () => {
   test('a lifetime-cap stop at an IdP never suggests an IdP helper', () => {
     const text = describeLandingStop({
       action: 'end',
-      reason: 'this task has already signed in as many times as peerd allows, so it was stopped',
+      reason: 'this task has already signed in as many times as Peerd allows, so it was stopped',
       from: 'https://app.test',
       to: 'https://accounts.google.com/signin',
     });
@@ -293,7 +293,7 @@ describe('landingStopCard - group mapping over the shipped reason set', () => {
       'this sign-in was not authorized, so this task was stopped',
       'the sign-in step left its approved provider, so this task was stopped',
       'the sign-in authorization was invalid or expired, so this task was stopped',
-      'this task has already signed in as many times as peerd allows, so it was stopped',
+      'this task has already signed in as many times as Peerd allows, so it was stopped',
       'this is a sign-in service that helpers may only visit while signing in to another site',
     ];
     for (const reason of signInReasons) {
@@ -321,11 +321,11 @@ describe('landingStopCard - group mapping over the shipped reason set', () => {
 
   test('an unaddressable landing is NO ADDRESS and offers no action - even an IP literal', () => {
     for (const [reason, to] of [
-      ['this page has no address peerd can pin work to', 'data:text/html,x'],
+      ['this page has no address Peerd can pin work to', 'data:text/html,x'],
       // The REAL occurrence: a loadable page whose host cannot be
       // canonicalised still parses as a URL, so its origin starts with http -
       // an origin-shaped landing must not resurrect the action.
-      ['the tab moved to a page peerd cannot verify, so this task was stopped', 'http://192.0.2.7/admin'],
+      ['the tab moved to a page Peerd cannot verify, so this task was stopped', 'http://192.0.2.7/admin'],
     ] as const) {
       const card = landingStopCard({ action: 'end', reason, from: 'https://app.test', to });
       expect(card.group).toBe('NO ADDRESS');

@@ -49,14 +49,14 @@ export const FirstTabOffer = () => {
     view: ({ attrs: { send, onAnswered, beforeKeep } }) =>
       m('section.first-tab-offer', { 'aria-labelledby': 'first-tab-offer-title' }, [
         m('.first-tab-offer-text', [
-          m('h2#first-tab-offer-title', 'Keep peerd as the first tab?'),
-          m('p', 'It stays at the start of your tabs in every window, so peerd is one click away.'),
+          m('h2#first-tab-offer-title', 'Keep Peerd as the first tab?'),
+          m('p', 'It stays at the start of your tabs in every window, so Peerd is one click away.'),
           m('p', 'You can turn this on later in Settings.'),
           failed ? m('p.error', { role: 'alert' },
-            'peerd could not turn this on. Try again, or turn it on in Settings.') : null,
+            'Peerd could not turn this on. Try again, or turn it on in Settings.') : null,
         ]),
         m('.first-tab-offer-actions', [
-          m('button.first-tab-keep', {
+          m('button.primary.first-tab-keep', {
             type: 'button', disabled: busy, onclick: () => keep(send, onAnswered, beforeKeep),
           }, busy ? 'Saving…' : 'Keep it'),
           m('button.secondary.first-tab-later', {
@@ -69,7 +69,7 @@ export const FirstTabOffer = () => {
 
 /** The side panel's answer to "Keep it": the new tabs open out of sight. */
 export const FirstTabKept = {
-  view: () => m('p.first-tab-kept', { role: 'status' }, 'peerd is now the first tab in every window.'),
+  view: () => m('p.first-tab-kept', { role: 'status' }, 'Peerd is now the first tab in every window.'),
 };
 
 /**
@@ -113,8 +113,8 @@ export const FirstTabHint = {
       onDismiss();
     },
   }, [
-    m('h2#first-tab-hint-title', 'peerd lives here.'),
-    m('p', 'Click P anytime to ask peerd or open your apps.'),
+    m('h2#first-tab-hint-title', 'Peerd lives here.'),
+    m('p', 'Click P anytime to ask Peerd or open your apps.'),
     m('.first-tab-hint-actions',
       m('button.first-tab-hint-ok', { type: 'button', onclick: onDismiss }, 'Got it')),
   ]),

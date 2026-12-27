@@ -76,8 +76,8 @@ export const PacingBar = {
     if (!pacing || !pacing.origin) return null;
     const left = secondsLeft(pacing.untilMs, Date.now());
     const why = pacing.reason === 'server-deadline'
-      ? 'the site asked peerd to wait'
-      : 'peerd is keeping under this site’s limit';
+      ? 'the site asked Peerd to wait'
+      : 'Peerd is keeping under this site’s limit';
     return m('.goal-bar.pacing-bar', { role: 'status', 'aria-live': 'polite' }, [
       m('span.peerd-spinner.peerd-spinner--sm', { 'aria-hidden': 'true' }),
       m('span.goal-bar-label', 'Waiting'),

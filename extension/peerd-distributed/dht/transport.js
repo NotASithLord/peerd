@@ -28,10 +28,11 @@ const RESP = 1;
  *   mesh: any, identity: { did: string }, selfId: Uint8Array,
  *   store: any, providers?: any, dial?: (((contact: any, opts?: {signal?: AbortSignal}) => Promise<boolean>) & {retrieval?:ReturnType<typeof import('../transport/room-retrieval.js').createRoomRetrieval>,acquireLookup?:(contact:any,opts:{signal?:AbortSignal})=>Promise<{release:()=>void}>}) | null,
  *   timeoutMs?: number, now?: () => number, k?: number, alpha?: number,
+ *   beforeGetProviders?: ((key: string) => Promise<void> | void) | null,
  * }} opts
  * @returns {{ node: any, detach: () => void }}
  */
-export const attachDht = ({ mesh, identity, selfId, store, providers = null, dial = null, timeoutMs = 8000, now = Date.now, k, alpha }) => {
+export const attachDht = ({ mesh, identity, selfId, store, providers = null, dial = null, timeoutMs = 8000, now = Date.now, k, alpha, beforeGetProviders = null }) => {
   /** @type {Map<string, { did: string, resolve: (v: any) => void, timer: ReturnType<typeof setTimeout> }>} */
   const pending = new Map(); // reqId -> { resolve, timer }
   let reqSeq = 0;
@@ -96,7 +97,7 @@ export const attachDht = ({ mesh, identity, selfId, store, providers = null, dia
     }
   };
 
-  const node = createDhtNode({ identity, selfId, store, providers, rpc, now, k, alpha, retainContact: (did) => mesh.hasLink(did) });
+  const node = createDhtNode({ identity, selfId, store, providers, rpc, beforeGetProviders, now, k, alpha, retainContact: (did) => mesh.hasLink(did) });
 
   const off = mesh.onEnvelope(async (/** @type {{ env: any, purpose?:string }} */ { env, purpose }) => {
     if (closed || env.ch !== CH_DHT || !env.body) return;

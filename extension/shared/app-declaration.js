@@ -41,3 +41,20 @@ export const verifiedDeclaration = (app) => {
   const declared = bundleDeclaration(app.files, app.entryFile);
   return declared && { hash: app.dweb.hash, ...declared };
 };
+
+/**
+ * The art paths a bundle declares in its own peerd.json. A missing or invalid
+ * peerd.json, or a path the parser refused, gives null for that kind.
+ * @param {Record<string, string|Uint8Array>} files
+ * @returns {{icon:string|null, preview:string|null}}
+ */
+export const declaredArt = (files) => {
+  try {
+    const raw = Object.hasOwn(files, 'peerd.json') ? files['peerd.json'] : null;
+    if (raw === null) return { icon: null, preview: null };
+    const contract = /** @type {{icon?:string, preview?:string}} */ (parseAppManifest(
+      typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw),
+    ));
+    return { icon: contract.icon ?? null, preview: contract.preview ?? null };
+  } catch { return { icon: null, preview: null }; }
+};

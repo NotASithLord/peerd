@@ -155,7 +155,7 @@ export const DenylistView = {
           value: ui.draft,
           oninput: (/** @type {Event} */ e) => { ui.draft = /** @type {HTMLInputElement} */ (e.target).value; },
         }),
-        m('button', { type: 'submit', disabled: ui.busy || !ui.draft.trim() }, 'Block'),
+        m('button.primary', { type: 'submit', disabled: ui.busy || !ui.draft.trim() }, 'Block'),
       ]),
 
       // Search — client-side substring filter across BOTH sections, with
@@ -352,7 +352,7 @@ const confirmStrip = (vnode, p, user) => {
   }, [
     m(`code.denylist-item${user ? '.is-user' : ''}`, p),
     m('span.denylist-badge',
-      { title: user ? 'A pattern you added' : 'Ships with peerd — can be disabled, not deleted' },
+      { title: user ? 'A pattern you added' : 'Ships with Peerd - can be disabled, not deleted' },
       user ? 'user' : 'built-in'),
     m('span.denylist-consequence', consequence),
     m('button.linkish.danger-text', {

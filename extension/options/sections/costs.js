@@ -30,38 +30,73 @@ const fmtTok = (n) => {
   return `${(v / 1_000_000).toFixed(1)}M`;
 };
 
+/** @param {unknown} value */
+const isValidUsageTotal = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
 export const CostsSection = {
   /** @param {{ state: any, attrs: { send: Send } }} vnode */
   oninit(vnode) {
     vnode.state.usage = null;
+    vnode.state.usageError = false;
+    vnode.state.loadSeq = 0;
+    CostsSection.loadUsage(vnode);
+  },
+
+  /** @param {{ state: any, attrs: { send: Send } }} vnode */
+  loadUsage(vnode) {
+    const seq = (vnode.state.loadSeq = (vnode.state.loadSeq ?? 0) + 1);
+    vnode.state.usage = null;
+    vnode.state.usageError = false;
     vnode.attrs.send({ type: 'cost/total' }).then((/** @type {any} */ r) => {
-      if (r?.ok) vnode.state.usage = { usd: r.usd, tokens: r.tokens, chats: r.chats };
+      if (vnode.state.loadSeq !== seq) return;
+      if (r?.ok && isValidUsageTotal(r.usd) && isValidUsageTotal(r.tokens)
+          && isValidUsageTotal(r.chats) && Number.isInteger(r.chats)) {
+        vnode.state.usage = { usd: r.usd, tokens: r.tokens, chats: r.chats };
+        vnode.state.usageError = false;
+      } else {
+        vnode.state.usage = null;
+        vnode.state.usageError = true;
+      }
       m.redraw();
-    }).catch(() => {});
+    }).catch(() => {
+      if (vnode.state.loadSeq !== seq) return;
+      vnode.state.usage = null;
+      vnode.state.usageError = true;
+      m.redraw();
+    });
   },
 
   /** @param {{ attrs: { state: any, send: Send }, state: any }} vnode */
-  view: ({ attrs: { state, send }, state: ui }) => {
+  view: (vnode) => {
+    const { attrs: { state, send }, state: ui } = vnode;
     // Cost telemetry (feature 06). spendLimitUsd 0 = no hard limit.
     const spendLimitUsd = Number(state.settings?.spendLimitUsd) || 0;
 
     return m('div', [
       m('h3', 'Total usage'),
-      m('p', 'Cumulative BYOK usage across every chat, computed locally '
-        + 'from the built-in pricing table — usage never leaves your browser.'),
+      m('p', 'Estimated spend across your chats using your own provider keys, calculated locally '
+        + 'from built-in rate estimates. Usage never leaves your browser.'),
       ui.usage
         ? m('.logs-usage', [
             m('span.logs-usage-label', 'Total usage'),
             m('span.logs-usage-value',
-              `${fmtUsd(ui.usage.usd)} · ${fmtTok(ui.usage.tokens)} tok${ui.usage.chats ? ` · ${ui.usage.chats} chat${ui.usage.chats === 1 ? '' : 's'}` : ''}`),
+              `${fmtUsd(ui.usage.usd)} · ${fmtTok(ui.usage.tokens)} ${ui.usage.tokens === 1 ? 'token' : 'tokens'}${ui.usage.chats ? ` · ${ui.usage.chats} chat${ui.usage.chats === 1 ? '' : 's'}` : ''}`),
           ])
-        : m('p.muted', 'Loading…'),
+        : ui.usageError
+          ? m('.costs-usage-error', { role: 'alert' }, [
+              m('p.muted', 'Could not load total usage.'),
+              m('button.secondary', {
+                type: 'button',
+                onclick: () => CostsSection.loadUsage(vnode),
+              }, 'Retry'),
+            ])
+          : m('p.muted', 'Loading…'),
 
       m('.settings-divider'),
       m('h3', 'Spend limit'),
-      m('p', 'Optional hard cap on per-session spend. When a conversation’s '
-        + 'accumulated cost crosses this amount, peerd halts the agent mid-turn. '
-        + 'Set to 0 (or blank) for no limit.'),
+      m('p', 'Optional cap on how much a single chat can spend. When a conversation '
+        + 'reaches this amount, Peerd stops before continuing. '
+        + 'Leave blank or set to 0 for no limit.'),
       m('div', { style: 'display:flex; gap:8px; align-items:center;' }, [
         m('span', { style: 'opacity:0.7;' }, '$'),
         m('input', {
@@ -152,9 +187,9 @@ const PricingOverrides = {
           ? m('span.muted', { style: 'font-size:12px; font-weight:400;' }, `(${overrideCount} overridden)`)
           : null,
       ]),
-      m('p', 'Rates used for the cost meter, in USD per 1M tokens. Override any '
-        + 'value to correct stale pricing; leave blank to use the built-in '
-        + 'default. Local only.'),
+      m('p', 'Estimated rates used for the cost meter, in US dollars per million tokens. '
+        + 'Override any value to match current pricing, or leave blank for the built-in '
+        + 'default. Stored only on this device.'),
       m('button.secondary', {
         type: 'button',
         'aria-expanded': String(ui.open),

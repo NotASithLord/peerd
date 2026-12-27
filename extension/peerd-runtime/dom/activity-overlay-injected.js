@@ -102,15 +102,13 @@ export function activityOverlayInjected(label, originLabel) {
         '  padding: 9px 11px; max-width: 320px;',
         '  box-shadow: 0 8px 28px rgba(0,0,0,.34), 0 2px 6px rgba(0,0,0,.22);',
         '}',
-        // The brand orb, matching the side panel's .peerd-spinner exactly —
-        // same conic gradient, same mask, same 0.85s cadence (the brand-wide
-        // spinner cadence). This is the ONE place colour is allowed here; the
-        // rest of the pill is monochrome, per the brand rule.
+        // The spinner, matching the side panel's .peerd-spinner: one accent
+        // arc on a border-color track, 0.85s. An injected body reads no page
+        // tokens, so the values are literal: the dark-theme accent and border,
+        // for the dark pill.
         '.orb {',
         '  flex: none; width: 14px; height: 14px; border-radius: 50%;',
-        '  background: conic-gradient(from 0deg, #00B7EB, #D946EF, #F59E0B, #22C55E, #EF4444, #00B7EB);',
-        '  -webkit-mask: radial-gradient(closest-side, transparent 58%, #000 60%);',
-        '          mask: radial-gradient(closest-side, transparent 58%, #000 60%);',
+        '  border: 2px solid #373947; border-top-color: #91A5FF;',
         '  animation: peerd-act-spin 0.85s linear infinite;',
         '}',
         '@keyframes peerd-act-spin { to { transform: rotate(360deg); } }',

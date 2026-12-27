@@ -143,34 +143,58 @@ export const normalizeSettingsPatch = (patch, {
   return next;
 };
 
+const LOCKED_WRITABLE_SETTINGS_KEYS = new Set(['dwebEnabled', 'dwebDiscoveryEnabled', 'dwebChoiceMade']);
+const LOCKED_BROWSING_SETTINGS_KEYS = [
+  'dwebEnabled', 'dwebDiscoveryEnabled', 'dwebChoiceMade',
+  'firstTabEnabled', 'firstTabOffered', 'vaultAutoLockMs',
+];
+
+/** @param {Record<string, any>} settings */
+export const pickLockedBrowsingSettings = (settings) => {
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const key of LOCKED_BROWSING_SETTINGS_KEYS) {
+    if (Object.hasOwn(settings, key)) out[key] = settings[key];
+  }
+  return out;
+};
+
 /**
  * Native authority-owned settings mutations. Validation is pure; the injected
  * lifecycle hook owns effects such as vault deadlines and feature teardown.
  * @param {Object} deps
  * @param {Promise<unknown>} deps.ready
- * @param {{get:()=>Record<string,any>,update:(patch:Record<string,any>)=>Promise<any>,reset:(keys:string[])=>Promise<any>}} deps.settingsStore
+ * @param {{get:()=>Record<string,any>,update:(patch:Record<string,any>,current?:()=>boolean)=>Promise<any>,reset:(keys:string[],current?:()=>boolean)=>Promise<any>}} deps.settingsStore
  * @param {Record<string,any>} deps.defaults
  * @param {string[]} deps.knownProviderNames
  * @param {boolean} deps.dwebEnabled
  * @param {(value:string)=>string} deps.normalizeVariant
  * @param {(value:string)=>string} deps.normalizeEngine
+ * @param {()=>boolean} [deps.isVaultLocked]
+ * @param {()=>()=>boolean} [deps.captureUnlockAuthority]
  * @param {(patch:Record<string,any>)=>void} [deps.onChanging]
  * @param {(patch:Record<string,any>)=>Promise<void>|void} [deps.onChanged]
  * @param {()=>void} [deps.pushState]
  */
 export const makeKernelSettingsRoutes = ({
   ready, settingsStore, defaults, knownProviderNames, dwebEnabled,
-  normalizeVariant, normalizeEngine, onChanging = () => {},
+  normalizeVariant, normalizeEngine, isVaultLocked = () => false,
+  captureUnlockAuthority = () => (isVaultLocked() ? () => false : () => !isVaultLocked()),
+  onChanging = () => {},
   onChanged = () => {}, pushState = () => {},
 }) => {
+  const projectedSettings = () => (isVaultLocked()
+    ? pickLockedBrowsingSettings(settingsStore.get())
+    : { ...settingsStore.get() });
   const failure = (/** @type {string} */ code, /** @type {string} */ action) => ({
     ok: false,
     error: `Peerd could not confirm whether ${action} finished. Refresh settings before trying again.`,
     code, outcomeKnown: false, outcomeKind: 'unknown', retryable: false,
-    settings: { ...settingsStore.get() },
+    settings: projectedSettings(),
   });
   return Object.freeze({
     'settings/update': async (/** @type {{patch?:unknown}} */ { patch } = {}) => {
+      const entryAuthority = captureUnlockAuthority();
       await ready;
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         return { ok: false, error: 'invalid-patch' };
@@ -188,18 +212,28 @@ export const makeKernelSettingsRoutes = ({
       if (Object.keys(next).length === 0) {
         return { ok: false, error: 'no-known-keys-in-patch' };
       }
+      const isPrivate = Object.keys(next).some((key) => !LOCKED_WRITABLE_SETTINGS_KEYS.has(key));
+      const isCurrent = isPrivate ? () => entryAuthority() && !isVaultLocked() : () => true;
+      if (isPrivate && !isCurrent()) {
+        return { ok: false, error: 'vault-locked' };
+      }
       try {
         onChanging(next);
-        await settingsStore.update(next);
+        await settingsStore.update(next, isCurrent);
         await onChanged(next);
         pushState();
-        return { ok: true, settings: { ...settingsStore.get() } };
-      } catch {
+        return { ok: true, settings: projectedSettings() };
+      } catch (cause) {
         pushState();
+        if (isPrivate && !isCurrent()
+            && /** @type {{ message?: string }} */ (cause)?.message === 'settings-authority-retired') {
+          return { ok: false, error: 'vault-locked', outcomeKnown: true };
+        }
         return failure('settings-update-outcome-unknown', 'the settings update');
       }
     },
     'settings/reset': async (/** @type {{keys?:unknown}} */ { keys } = {}) => {
+      const entryAuthority = captureUnlockAuthority();
       await ready;
       if (!Array.isArray(keys) || keys.length === 0) {
         return { ok: false, error: 'keys-required' };
@@ -207,16 +241,25 @@ export const makeKernelSettingsRoutes = ({
       const known = keys.filter((key) => typeof key === 'string'
         && Object.hasOwn(defaults, key));
       if (known.length === 0) return { ok: false, error: 'no-known-keys' };
+      const isPrivate = known.some((key) => !LOCKED_WRITABLE_SETTINGS_KEYS.has(key));
+      const isCurrent = isPrivate ? () => entryAuthority() && !isVaultLocked() : () => true;
+      if (isPrivate && !isCurrent()) {
+        return { ok: false, error: 'vault-locked' };
+      }
       const changed = Object.fromEntries(known.map((key) => [key, defaults[key]]));
       try {
         if (changed.dwebEnabled === false) onChanging(changed);
-        await settingsStore.reset(known);
+        await settingsStore.reset(known, isCurrent);
         for (const key of known) changed[key] = settingsStore.get()[key];
         await onChanged(changed);
         pushState();
-        return { ok: true, settings: { ...settingsStore.get() } };
-      } catch {
+        return { ok: true, settings: projectedSettings() };
+      } catch (cause) {
         pushState();
+        if (isPrivate && !isCurrent()
+            && /** @type {{ message?: string }} */ (cause)?.message === 'settings-authority-retired') {
+          return { ok: false, error: 'vault-locked', outcomeKnown: true };
+        }
         return failure('settings-reset-outcome-unknown', 'resetting settings');
       }
     },

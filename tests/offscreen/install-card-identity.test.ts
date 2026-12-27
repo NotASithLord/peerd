@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { publishedAppHead } from '../../extension/offscreen/published-app-head.js';
 import {
   discoveredAppFromRow,
   discoveredIdentityError,
@@ -81,4 +82,47 @@ test('projection exposes only host retrieval history, never signed-head claims',
   expect(discoveredAppFromRow({head}).retrieval).toBeNull();
   expect(discoveredAppFromRow({head,retrieval}).retrieval).toEqual(retrieval);
   expect(discoveredAppFromRow({head,retrieval:{...retrieval,expiresAt:NaN}}).retrieval).toBeNull();
+});
+
+test('Discover uses the manifest time and never uses the sequence or observation time', () => {
+  const hash = 'a'.repeat(64);
+  const published = { hash, uri: `peerd://${hash}`, size: 72 };
+  const row = { head: publishedAppHead(published), seq: 200, lastSeen: 400 };
+  expect(discoveredAppFromRow(row)).toMatchObject({ basedOn: null, changes: '', sharedAt: null });
+  const source = { publisher: 'did:key:source', dwapp_id: 'b'.repeat(64) };
+  for (const versionId of [null, 'v1']) {
+    expect(discoveredAppFromRow({
+      ...row, head: publishedAppHead({ ...published, created: 100 }),
+      based_on: { ...source, ...(versionId ? { version_id: versionId } : {}) }, changes: 'New layout',
+    })).toMatchObject({
+      basedOn: { publisher: source.publisher, dwappId: source.dwapp_id, versionId },
+      changes: 'New layout', sharedAt: 100,
+    });
+  }
+});
+
+test('B07: identityForDiscoveredUri preserves verified based_on and changes and rejects conflicts', () => {
+  const hash = 'c'.repeat(64);
+  const uri = `peerd://did:key:zForker/${hash}`;
+  const based_on = { publisher: 'did:key:zAuthor', dwapp_id: 'd'.repeat(64), version_id: 'e'.repeat(64) };
+  expect(identityForDiscoveredUri([{
+    dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+    based_on, changes: 'Added dark mode',
+    head: { version_id: hash, content_addr: uri },
+  }], uri)).toEqual({
+    dwappId: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+    basedOn: based_on, changes: 'Added dark mode',
+  });
+  expect(identityForDiscoveredUri([
+    {
+      dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+      based_on, changes: 'Added dark mode',
+      head: { version_id: hash, content_addr: uri },
+    },
+    {
+      dwapp_id: 'dwapp-fork', slug: 'notes-fork', seq: 2, publisher: 'did:key:zForker',
+      changes: 'Different note',
+      head: { version_id: hash, content_addr: uri },
+    },
+  ], uri)).toBe(null);
 });

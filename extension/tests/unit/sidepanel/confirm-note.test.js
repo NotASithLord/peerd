@@ -15,7 +15,7 @@
 
 import m from '/vendor/mithril/mithril.js';
 import { describe, it, expect } from '../../framework.js';
-import { ConfirmModal } from '/sidepanel/components/app.js';
+import { App, ConfirmModal } from '/sidepanel/components/app.js';
 
 /** @param {any} prompt */
 const mount = (prompt) => {
@@ -109,6 +109,52 @@ describe('sidepanel.confirm note (issue 242)', () => {
     try {
       const labels = [...root.querySelectorAll('.peerd-modal-actions button')].map((b) => b.textContent);
       expect(labels).toEqual(['Reject', 'Allow once']);
+    } finally { unmount(); }
+  });
+});
+
+describe('sidepanel.confirm actions', () => {
+  it('puts the one primary action last', () => {
+    const { root, unmount } = mount(base);
+    try {
+      const buttons = [...root.querySelectorAll('.peerd-modal-actions button')];
+      expect(buttons.map((button) => button.classList.contains('primary')))
+        .toEqual(buttons.map((_button, index) => index === buttons.length - 1));
+      expect(buttons[0]?.textContent).toBe('Reject');
+      expect(buttons.at(-1)?.textContent).toBe('Allow once');
+    } finally { unmount(); }
+  });
+});
+
+describe('sidepanel header', () => {
+  /** @param {boolean} optionsActive */
+  const mountHeader = (optionsActive) => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const state = /** @type {any} */ ({ vault: { initialized: true, locked: false }, settings: {} });
+    m.mount(root, { view: () => m(App, {
+      state, send: async () => ({ ok: true }), voiceManager: null, uiActions: {},
+      view: 'none', optionsActive,
+    }) });
+    return { root, unmount: () => { m.mount(root, null); root.remove(); } };
+  };
+
+  it('shows the wordmark drawing, with no letter blocks and no channel badge', () => {
+    const { root, unmount } = mountHeader(false);
+    try {
+      const mark = root.querySelector('.topbar-brand svg.topbar-wordmark');
+      expect(mark?.getAttribute('aria-label')).toBe('Peerd');
+      expect(mark?.querySelectorAll('path').length).toBe(5);
+      expect(mark?.classList.contains('is-away')).toBe(false);
+      expect(root.querySelector('.topbar .block, .topbar .wordmark, .channel-badge')).toBe(null);
+      expect(root.querySelector('.topbar-brand')?.textContent).toBe('');
+    } finally { unmount(); }
+  });
+
+  it('marks the wordmark as away while a Peerd full-tab page is in front', () => {
+    const { root, unmount } = mountHeader(true);
+    try {
+      expect(root.querySelector('svg.topbar-wordmark')?.classList.contains('is-away')).toBe(true);
     } finally { unmount(); }
   });
 });

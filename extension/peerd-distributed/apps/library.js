@@ -149,6 +149,10 @@ export const createLibrary = ({ cap = DEFAULT_CAP, isBlocked = () => false, now 
       slug: e.slug,
       name: e.item.value.name,
       description: e.item.value.description,
+      based_on: e.item.value.based_on,
+      changes: e.item.value.changes,
+      // The signed art hashes only. A card never carries picture bytes.
+      art: e.item.value.art,
       head: e.item.value.head,
       seq: e.seq,
       providers: pruneContributors(e),

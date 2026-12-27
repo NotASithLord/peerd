@@ -31,7 +31,7 @@ export const FORM_SUBMISSION_CODES = Object.freeze({
 });
 
 export const CROSS_ORIGIN_FORM_SUBMISSION_MESSAGE =
-  'This form submits to another site. peerd did not click, type, or submit. Review and complete the form in the open tab, then submit it yourself if you want to continue. Do not retry with another click, selector, type submit, or page code.';
+  'This form submits to another site. Peerd did not click, type, or submit. Review and complete the form in the open tab, then submit it yourself if you want to continue. Do not retry with another click, selector, type submit, or page code.';
 
 const crossOriginFormSubmissionRefusalReceipt = () => ({
   ok: /** @type {const} */ (false),
@@ -95,8 +95,8 @@ export const formatBrowserTargetRefusal = (verdict, effectCompleted = undefined)
       ? 'a cloud metadata page'
       : 'a localhost, private network, or link-local page';
     message = completed
-      ? `Navigation loaded ${target}. peerd stopped further browser automation for it.`
-      : `This tab is on ${target}. peerd did not run this tool.`;
+      ? `Navigation loaded ${target}. Peerd stopped further browser automation for it.`
+      : `This tab is on ${target}. Peerd did not run this tool.`;
   }
   const modelContract = {
     code: verdict.code,
@@ -117,7 +117,7 @@ export const unverifiedBrowserTargetVerdict = (overrides = {}) => ({
   outcome: 'not_run',
   retryable: true,
   message: overrides.message
-    ?? 'peerd could not verify which document is currently loaded in this tab. The browser tool was not run.',
+    ?? 'Peerd could not verify which document is currently loaded in this tab. The browser tool was not run.',
   correction: overrides.correction
     ?? 'Wait for the page to finish loading, then retry once. If this continues, handle the page directly in the browser.',
 });
@@ -220,8 +220,8 @@ export const browserNetworkGuardUnavailableVerdict = (reason = 'network_guard_un
     outcome: 'not_run',
     retryable: false,
     message: installFailed
-      ? 'peerd did not run this browser tool because private-network request blocking could not be installed.'
-      : 'peerd did not run this browser tool because private-network request blocking is unavailable.',
+      ? 'Peerd did not run this browser tool because private-network request blocking could not be installed.'
+      : 'Peerd did not run this browser tool because private-network request blocking is unavailable.',
     correction: unsupported
       ? 'Do not retry this browser action in the current context. Update to a supported current browser version, then begin a new attempt.'
       : installFailed
@@ -243,7 +243,7 @@ const browserNetworkGuardPostNavigationVerdict = (reason) => {
     ...base,
     stage: BROWSER_TARGET_STAGES.COMMITTED_ORIGIN,
     outcome: /** @type {const} */ ('page_loaded_not_automated'),
-    message: 'Navigation loaded a public page, but peerd stopped further browser automation because private-network request blocking could not be installed.',
+    message: 'Navigation loaded a public page, but Peerd stopped further browser automation because private-network request blocking could not be installed.',
   };
 };
 
@@ -262,8 +262,8 @@ export const sensitiveSiteBrowserTargetVerdict = () => ({
   stage: BROWSER_TARGET_STAGES.COMMITTED_ORIGIN,
   outcome: 'page_loaded_not_automated',
   retryable: false,
-  message: 'Navigation loaded a site protected by the user denylist. peerd stopped further browser automation for it.',
-  correction: 'Handle this site directly, or remove its denylist pattern only if you want peerd to access it.',
+  message: 'Navigation loaded a site protected by the user denylist. Peerd stopped further browser automation for it.',
+  correction: 'Handle this site directly, or remove its denylist pattern only if you want Peerd to access it.',
 });
 
 export class BrowserNetworkGuardUnavailableError extends BrowserAutomationPolicyError {
@@ -280,8 +280,8 @@ const privateTargetMessage = (stage, reason) => {
     ? 'a cloud metadata page'
     : 'a localhost, private network, or link-local page';
   return stage === BROWSER_TARGET_STAGES.COMMITTED_ORIGIN
-    ? `Navigation loaded ${target}. peerd stopped further browser automation for it.`
-    : `peerd does not automate ${target}. No browser action was run.`;
+    ? `Navigation loaded ${target}. Peerd stopped further browser automation for it.`
+    : `Peerd does not automate ${target}. No browser action was run.`;
 };
 
 /** @param {unknown} target
