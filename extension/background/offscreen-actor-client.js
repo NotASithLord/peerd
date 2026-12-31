@@ -880,19 +880,18 @@ export const makeOffscreenActorClient = ({
     pendingClaims.add(claimDrain);
     grant.pendingClaimsByCall.set(msg.callId, pendingClaims);
     let handedToDispatch = false;
-    const releaseClaim = () => {
+    const releaseClaim = (refused = false) => {
+      if (refused && !grant.effectReceipts.has(msg.effectId)) {
+        grant.effectReceipts.set(msg.effectId, Object.freeze({
+          callId: msg.callId, effectId: msg.effectId, operation,
+          outcome: 'not-performed', outcomeKnown: true, performed: false,
+          retryable: false, code: 'authority_claim_refused',
+          error: 'exact authority claim was refused before host dispatch',
+        }));
+      }
       pendingClaims.delete(claimDrain);
       if (pendingClaims.size === 0) grant.pendingClaimsByCall.delete(msg.callId);
       resolveClaim();
-    };
-    const refuseReservedClaim = () => {
-      if (grant.effectReceipts.has(msg.effectId)) return;
-      grant.effectReceipts.set(msg.effectId, Object.freeze({
-        callId: msg.callId, effectId: msg.effectId, operation,
-        outcome: 'not-performed', outcomeKnown: true, performed: false,
-        retryable: false, code: 'authority_claim_refused',
-        error: 'exact authority claim was refused before host dispatch',
-      }));
     };
     try {
       const ctx = await contextForOperation(grant, operation);
@@ -940,10 +939,7 @@ export const makeOffscreenActorClient = ({
         effect: { callId: msg.callId, effectId: msg.effectId, parentEffect },
       });
     } finally {
-      if (!handedToDispatch) {
-        refuseReservedClaim();
-        releaseClaim();
-      }
+      if (!handedToDispatch) releaseClaim(true);
     }
   };
   const domainEntry = (
@@ -976,7 +972,7 @@ export const makeOffscreenActorClient = ({
   const dwebEntry = entryForDomain('dweb');
   // why: domain admission reserves the run claim before route-local validation.
   const refuseClaimedEntry = (/** @type {any} */ entry, /** @type {any} */ refusal) => {
-    entry?.releaseClaim?.();
+    entry?.releaseClaim?.(true);
     return refusal;
   };
   // why: semantic effects have one sealed envelope; accepting another shape would create a fallback.
@@ -1546,7 +1542,7 @@ export const makeOffscreenActorClient = ({
   ) => {
     const operation = fixedOperation(routeOperation);
     if (!entry || entry.operation !== operation) {
-      entry?.releaseClaim?.();
+      entry?.releaseClaim?.(true);
       return { ok: false, error: `${operation}: authority mismatch`, outcomeKnown: true };
     }
     const policy = controllerDomainOperationPolicy(operation);
@@ -2174,25 +2170,22 @@ export const makeOffscreenActorClient = ({
         'podId', 'jobId', 'stream', 'offset', 'limit',
       ]);
       const args = entry?.args;
-      const boundPodId = entry?.ctx?.actorType === 'pod'
-        ? entry.ctx.actorInstanceId : null;
+      const podId = entry?.ctx?.actorType === 'pod' ? entry.ctx.actorInstanceId : msg.podId;
       if (!entry || msg.podId !== args?.podId || msg.jobId !== args?.jobId
           || msg.stream !== args?.stream || msg.offset !== args?.offset
           || msg.limit !== args?.limit
-          || boundPodId && msg.podId !== boundPodId) {
+          || msg.podId !== undefined && msg.podId !== podId) {
         return refuseClaimedEntry(entry, {
           ok: false, error: 'pod/status: authority mismatch', outcomeKnown: true,
         });
       }
       const status = entry.ctx?.podClient?.status;
       if (typeof status !== 'function') {
-        return refuseClaimedEntry(entry, {
-          ok: false, error: 'pod_unavailable', outcomeKnown: true,
-        });
+        return refuseClaimedEntry(entry, { ok: false, error: 'pod_unavailable', outcomeKnown: true });
       }
       return runDomainEffect(entry, 'pod/status', () => status({
         sessionId: entry.ctx.session?.sessionId,
-        podId: msg.podId, jobId: msg.jobId, stream: msg.stream,
+        podId, jobId: msg.jobId, stream: msg.stream,
         offset: msg.offset, limit: msg.limit,
       }));
     },
@@ -2203,22 +2196,20 @@ export const makeOffscreenActorClient = ({
       const grant = grantFor(msg, sender, boundGrant);
       const entry = await domainEntry(grant, msg, 'pod', ['podId', 'jobId']);
       const args = entry?.args;
-      const boundPodId = entry?.ctx?.actorType === 'pod'
-        ? entry.ctx.actorInstanceId : null;
+      const podId = entry?.ctx?.actorType === 'pod' ? entry.ctx.actorInstanceId : msg.podId;
       if (!entry || typeof msg.jobId !== 'string' || msg.jobId !== args?.jobId
-          || msg.podId !== args?.podId || boundPodId && msg.podId !== boundPodId) {
+          || msg.podId !== args?.podId
+          || msg.podId !== undefined && msg.podId !== podId) {
         return refuseClaimedEntry(entry, {
           ok: false, error: 'pod/cancel: authority mismatch', outcomeKnown: true,
         });
       }
       const cancel = entry.ctx?.podClient?.cancel;
       if (typeof cancel !== 'function') {
-        return refuseClaimedEntry(entry, {
-          ok: false, error: 'pod_unavailable', outcomeKnown: true,
-        });
+        return refuseClaimedEntry(entry, { ok: false, error: 'pod_unavailable', outcomeKnown: true });
       }
       return runDomainEffect(entry, 'pod/cancel', () => cancel(msg.jobId, {
-        sessionId: entry.ctx.session?.sessionId, podId: msg.podId,
+        sessionId: entry.ctx.session?.sessionId, podId,
       }), HOST_EFFECT_OUTCOME.podCancel);
     },
     'pod/read-file': async (
@@ -2228,22 +2219,20 @@ export const makeOffscreenActorClient = ({
       const grant = grantFor(msg, sender, boundGrant);
       const entry = await domainEntry(grant, msg, 'pod', ['podId', 'path']);
       const args = entry?.args;
-      const boundPodId = entry?.ctx?.actorType === 'pod'
-        ? entry.ctx.actorInstanceId : null;
+      const podId = entry?.ctx?.actorType === 'pod' ? entry.ctx.actorInstanceId : msg.podId;
       if (!entry || typeof msg.path !== 'string' || msg.path !== args?.path
-          || msg.podId !== args?.podId || boundPodId && msg.podId !== boundPodId) {
+          || msg.podId !== args?.podId
+          || msg.podId !== undefined && msg.podId !== podId) {
         return refuseClaimedEntry(entry, {
           ok: false, error: 'pod/read-file: authority mismatch', outcomeKnown: true,
         });
       }
       const readFile = entry.ctx?.podClient?.readFile;
       if (typeof readFile !== 'function') {
-        return refuseClaimedEntry(entry, {
-          ok: false, error: 'pod_unavailable', outcomeKnown: true,
-        });
+        return refuseClaimedEntry(entry, { ok: false, error: 'pod_unavailable', outcomeKnown: true });
       }
       return runDomainEffect(entry, 'pod/read-file', () => readFile(msg.path, {
-        sessionId: entry.ctx.session?.sessionId, podId: msg.podId,
+        sessionId: entry.ctx.session?.sessionId, podId,
       }));
     },
     'pod/write-file': async (
@@ -2255,24 +2244,22 @@ export const makeOffscreenActorClient = ({
         'podId', 'path', 'content',
       ]);
       const args = entry?.args;
-      const boundPodId = entry?.ctx?.actorType === 'pod'
-        ? entry.ctx.actorInstanceId : null;
+      const podId = entry?.ctx?.actorType === 'pod' ? entry.ctx.actorInstanceId : msg.podId;
       if (!entry || typeof msg.path !== 'string' || typeof msg.content !== 'string'
           || msg.path !== args?.path || msg.content !== args?.content
-          || msg.podId !== args?.podId || boundPodId && msg.podId !== boundPodId) {
+          || msg.podId !== args?.podId
+          || msg.podId !== undefined && msg.podId !== podId) {
         return refuseClaimedEntry(entry, {
           ok: false, error: 'pod/write-file: authority mismatch', outcomeKnown: true,
         });
       }
       const writeFile = entry.ctx?.podClient?.writeFile;
       if (typeof writeFile !== 'function') {
-        return refuseClaimedEntry(entry, {
-          ok: false, error: 'pod_unavailable', outcomeKnown: true,
-        });
+        return refuseClaimedEntry(entry, { ok: false, error: 'pod_unavailable', outcomeKnown: true });
       }
       return runDomainEffect(entry, 'pod/write-file', () => writeFile(
         msg.path, msg.content, {
-          sessionId: entry.ctx.session?.sessionId, podId: msg.podId,
+          sessionId: entry.ctx.session?.sessionId, podId,
         },
       ), HOST_EFFECT_OUTCOME.podMutation);
     },
