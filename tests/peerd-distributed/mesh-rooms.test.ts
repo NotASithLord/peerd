@@ -133,14 +133,14 @@ const createFakeEther = () => {
       const [local, remote] = memoryPair();
       const id = `offer-${n++}`;
       pending.set(id, remote);
-      signaling.send({ type: 'offer', sdp: id });
+      await signaling.send({ type: 'offer', sdp: id });
       return local;
     },
     async accept({ offer, signaling }: any) {
       const remote = pending.get(offer.sdp);
       if (!remote) throw new Error(`fake transport: unknown offer ${offer.sdp}`);
       pending.delete(offer.sdp);
-      signaling.send({ type: 'answer', sdp: offer.sdp });
+      await signaling.send({ type: 'answer', sdp: offer.sdp });
       return { channel: Promise.resolve(remote) };
     },
   });
@@ -465,8 +465,8 @@ test('room capabilities require both signed advertisements and preserve the loca
     rooms.push(await join('capabilities', ids[1], node, ether));
     rooms.push(await join('capabilities', ids[2], node, ether));
     await waitFor(() => rooms.every(room => room.peers().length === 2));
-    for (const peer of rooms[0].peers()) expect(peer.info.caps).toEqual(['content', 'admission-ready-v3', 'routing-witness-v1', 'routed-retrieval-v1']);
-    expect(rooms[1].peers().find((peer: any) => peer.did === ids[0].did).info.caps).toEqual(['content', 'admission-ready-v3', 'routing-witness-v1', 'routed-retrieval-v1']);
+    for (const peer of rooms[0].peers()) expect(peer.info.caps).toEqual(['content', 'admission-ready-v3', 'routing-witness-v1', 'route-hints-v1', 'routed-retrieval-v1']);
+    expect(rooms[1].peers().find((peer: any) => peer.did === ids[0].did).info.caps).toEqual(['content', 'admission-ready-v3', 'routing-witness-v1', 'route-hints-v1', 'routed-retrieval-v1']);
     expect(rooms[1].peers().find((peer: any) => peer.did === ids[2].did).info.caps).toContain(TOPIC_SYNC_WINDOW);
   } finally { rooms.forEach(room => room.leave()); }
 });
