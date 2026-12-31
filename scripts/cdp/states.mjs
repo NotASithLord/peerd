@@ -29,7 +29,7 @@ import {
   GIT_FIXTURE_HOST, GIT_FIXTURE_TLS_CERT, GIT_FIXTURE_TLS_KEY,
 } from '../acceptance/git-smart-http-fixture.mjs';
 import {
-  rpc, evalIn, waitFor, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
+  rpc, evalIn, waitFor, capturePage, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
   reloadReadyPanel, resetSession, launchPeerd, unlockAndReady, freezeAnimations,
   sleep, setEmulatedTheme, PASSPHRASE, PANEL_METRICS, NARROW_PANEL_METRICS,
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
@@ -43,6 +43,7 @@ import { WEBVM_TERMINAL_STATE } from './webvm-terminal-state.mjs';
 import { WASMER_STATE } from './wasmer-state.mjs';
 import { DISCOVER_VISUAL_STATES, discoverSurface } from './discover-visuals.mjs';
 import { APP_RUNTIME_STATES } from './app-runtime-state.mjs';
+import { APP_FILE_SERVER_STATE, GAME_WASM } from './app-file-server-state.mjs';
 import { PERF_CHAT_NOTEBOOK_STATES } from './perf-chat-notebook-state.mjs';
 import { CHAT_ONBOARDING_STATES } from './chat-onboarding-state.mjs';
 import { HOME_SETTINGS_STATES } from './home-settings-state.mjs';
@@ -775,6 +776,7 @@ export const STATES = [
   ...DISCOVER_VISUAL_STATES,
   ...PEER_NETWORK_STATUS_STATES,
   ...APP_RUNTIME_STATES,
+  APP_FILE_SERVER_STATE,
   ...PERF_CHAT_NOTEBOOK_STATES,
   ...CHAT_ONBOARDING_STATES,
   ...HOME_SETTINGS_STATES,
@@ -11310,6 +11312,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       ? sseToolCall('sandbox_create', {
         kind: 'app', name: 'Editor recovery', files: {
           'index.html': '<!doctype html><title>Editor recovery</title><h1>Draft recovery</h1><script>peerd.data.set("first", {saved:true})</script>',
+          'game.wasm': { base64: GAME_WASM },
         },
       }) : sseText('EDITOR-RECOVERY-READY') }),
     async run(ctx, rec) {
@@ -11750,6 +11753,14 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Download edits'
             && document.getElementById('boot').classList.contains('is-hidden')
             && globalThis.__editorDeleteAttempts === 0 && globalThis.__editorWriteAttempts === 1`));
+        const retryFocus = await evalIn(page, `(() => {
+          document.getElementById('app-save-retry').focus();
+          document.querySelector('.pe-node[data-path="game.wasm"]').click();
+          document.querySelector('#app-security-notice button').focus();
+          document.querySelector('#app-security-notice button').click();
+          return document.activeElement?.id;
+        })()`);
+        rec.check('Dismiss returns focus to Download edits after a save failure', retryFocus === 'app-save-retry', retryFocus);
         await rec.shotPage('unknown-save', page);
         await evalIn(page, `document.getElementById('app-save-retry').click()`);
         const downloaded = await waitFor(() => readFile(join(directory, 'notes.txt'), 'utf8').catch(() => null),
@@ -11776,10 +11787,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           };
         })()`, true);
         rec.check('download and subsequent suspension preserve the dirty buffer without retry or reload',
-          after?.draft === draft && after.saved === '' && after.attempts === 1
-            && after.guard === true && after.url === target.url && after.noticeVisible === true,
-          JSON.stringify(after));
+          after?.draft === draft && after.saved === '' && after.attempts === 1 && after.guard === true
+            && after.url === target.url && after.noticeVisible === true, JSON.stringify(after));
         await page.send('Page.bringToFront');
+        await capturePage(page, { bringToFront: false });
         await rec.visualPage('app-editor-recovery', page);
         await rec.shotPage('draft-preserved', page);
       } finally {
