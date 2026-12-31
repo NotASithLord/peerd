@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { APP_FILE_UPLOAD_ENABLED } from '../../extension/shared/channel-config.js';
 import {
   availableView, browserMode, contentFocusStep, hashForRoute, homeView, manageIdFromRoute, networkChoicePage,
   pageRegionLabel, pageTitle, restoreView, routeFromHash,
@@ -371,6 +372,7 @@ test('B03: home.js renders only PeerNetworkStep on Discover with declined networ
         initialExplicit: explicit,
         m: mStub,
         DWEB_ENABLED: true,
+        APP_FILE_UPLOAD_ENABLED,
         inBrowser: true,
         availableView,
         hashForRoute,
@@ -491,6 +493,7 @@ test('B03: home.js renders only PeerNetworkStep on Discover with declined networ
   expect(walk(manageBefore, (v) => v.tag === '.options-gate')).toBeNull();
   const libBefore = walk(manageBefore, (v) => v.tag === 'LibrarySection');
   expect(libBefore?.attrs?.manageId).toBe('app-42');
+  expect(libBefore?.attrs?.upload).toBe(APP_FILE_UPLOAD_ENABLED);
   const manageFinishBtn = walk(manageBefore, (v) => v.attrs?.['data-home-action'] === 'finish-setup');
   expect(manageFinishBtn).not.toBeNull();
   await manageFinishBtn.attrs.onclick();

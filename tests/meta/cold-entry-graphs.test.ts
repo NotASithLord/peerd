@@ -46,9 +46,10 @@ const richUiEntries = {
 // window-scoped panel visibility, explicit known-refusal send guidance, Recent caption
 // stacking, release size tracking, Network technical details disclosure, and single-route
 // provider setup + plain assistant cards. Exact.
+// The Library import flag and chat file hint add no modules.
 const RICH_UI_GRAPH_CEILINGS = {
-  sidepanel: { modules: 64, graphBytes: 691_869 },
-  home: { modules: 69, graphBytes: 807_747 },
+  sidepanel: { modules: 64, graphBytes: 692_485 },
+  home: { modules: 69, graphBytes: 808_421 },
 } as const;
 
 const nativeKernelEntry = 'background/vault-kernel-chrome.js';
