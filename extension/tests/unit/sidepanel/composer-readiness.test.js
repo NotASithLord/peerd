@@ -146,6 +146,10 @@ describe('sidepanel own-send scroll', () => {
       expect(secondList.scrollTop).toBe(0);
       expect(/** @type {HTMLTextAreaElement} */ (surfaces[0].querySelector('textarea')).value)
         .toBe('Keep the blocked draft');
+      state.session.messages.length = 0;
+      await settle();
+      expect(root.querySelector('.empty-state')?.textContent).toContain('Peerd is starting up.');
+      expect(root.querySelector('.empty-state button')).toBeFalsy();
     } finally {
       for (const finish of finishReplies) finish({ ok: true });
       await settle();
@@ -390,15 +394,12 @@ describe('session-aware composer readiness', () => {
       textarea.value = 'keep this startup draft';
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
       m.redraw.sync?.();
-      expect(mounted.root.querySelector('#composer-readiness-note')?.textContent)
-        .toBe('Starting up. Try again in a moment.');
-      const sendButton = /** @type {HTMLButtonElement|null} */ (
-        mounted.root.querySelector('button.send-btn')
-      );
-      expect(sendButton?.disabled).toBe(true);
-      mounted.root.querySelector('form')?.dispatchEvent(
-        new Event('submit', { bubbles: true, cancelable: true }),
-      );
+      const note = mounted.root.querySelector('#composer-readiness-note');
+      expect(note?.textContent).toBe('Starting up. Try again in a moment.');
+      expect(note?.getAttribute('role')).toBe('status');
+      expect(note?.getAttribute('aria-live')).toBe('polite');
+      expect(/** @type {HTMLButtonElement|null} */ (mounted.root.querySelector('button.send-btn'))?.disabled).toBe(true);
+      mounted.root.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await settle();
       expect(mounted.sent.some((msg) => msg.type === 'agent/send')).toBe(false);
       expect(textarea.value).toBe('keep this startup draft');

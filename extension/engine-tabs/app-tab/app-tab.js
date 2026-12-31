@@ -1000,8 +1000,6 @@ const clearSaveFailure = () => {
   if (saveOutcomeUnknown) return;
   const restoreFocus = saveStatus.contains(document.activeElement);
   saveStatus.hidden = true;
-  saveRetry.disabled = false;
-  saveRetry.textContent = 'Retry';
   if (restoreFocus) {
     if (saveReturnFocus?.isConnected) saveReturnFocus.focus({ preventScroll: true });
     else editorApi?.focus?.();
@@ -1617,13 +1615,14 @@ const editMode = async () => {
   if (!editorApi) {
     // why: classify files by their bytes before the editor builds its tree.
     await readForRender();
+    const status = byId('app-edit-status');
     editorApi = await createEditor({
       mountEl: editorMount,
       opfsBase: ['peerd-apps', appId],
       pinnedFile: appMeta.entryFile,
       isReadOnlyFile: (path) => binaryFilePaths.has(path) || isBinaryAssetPath(path),
       onReadOnlyFile: (path) => showNotice(
-        `${path} is a binary file and cannot be edited here. Ask Peerd to replace it, or import another App package.`,
+        `${path} is read-only. Ask Peerd to replace it. To import an app, open Library > More actions. Choose Add from a file or Import from Git.`,
         { persistent: true },
       ),
       writeFile: async (path, content) => {
@@ -1647,10 +1646,13 @@ const editMode = async () => {
         if (appMeta) delete appMeta.fileKinds[path];
       },
       onSaveError: showSaveFailure,
-      onMutationError: (action, path, error) => showSaveFailure(path, error, action),
-      onDirtyChange: (dirty) => { if (!dirty) clearSaveFailure(); },
+      onMutationError: (action, path, error) => {
+        status.textContent = 'App editor';
+        showSaveFailure(path, error, action);
+      },
+      onDirtyChange: (dirty) => { if (dirty) status.textContent = 'App editor'; else clearSaveFailure(); },
       onSaved: () => {
-        if (!editorApi?.hasUnsavedChanges()) clearSaveFailure();
+        if (!saveOutcomeUnknown && !editorApi?.hasUnsavedChanges()) status.textContent = 'Edits saved.';
       },
     });
   }

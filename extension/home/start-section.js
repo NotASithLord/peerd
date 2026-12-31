@@ -8,6 +8,7 @@ import { FindDialog } from './find-dialog.js';
 import { searchLabel } from './find-model.js';
 import { builtIn } from './discover-model.js';
 import { recentApps } from './library-model.js';
+import { needsCheck } from './library-check.js';
 
 /** @typedef {import('./library-model.js').App} App */
 /**
@@ -52,10 +53,10 @@ export const StartSection = ({ attrs }) => {
   const load = () => fetchApps(false);
   const refresh = () => fetchApps(true);
   const onVisible = () => { if (!document.hidden) void refresh(); };
-  const onInstalled = () => { void refresh(); };
   /** @param {App} app */
   const open = async app => {
     if (opening) return;
+    if (needsCheck(app.id)) return attrs.onNavigate?.('library');
     opening = true;
     error = '';
     try {
@@ -77,13 +78,13 @@ export const StartSection = ({ attrs }) => {
     oncreate() {
       document.addEventListener('visibilitychange', onVisible);
       window.addEventListener('focus', onVisible);
-      window.addEventListener('peerd:app-installed', onInstalled);
+      window.addEventListener('peerd:app-installed', refresh);
     },
     onremove() {
       dead = true;
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
-      window.removeEventListener('peerd:app-installed', onInstalled);
+      window.removeEventListener('peerd:app-installed', refresh);
     },
     /** @param {{attrs:StartAttrs, children:unknown}} node */
     view: ({ attrs: now, children }) => {
