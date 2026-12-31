@@ -562,6 +562,8 @@ button.linklike.disc-app-maker { padding: 0; font-size: 13px; text-align: left; 
 
 .disc-panel { padding: 18px; border: 1px solid var(--border); border-radius: var(--r4); background: var(--elev); display: flex; flex-direction: column; gap: 14px; }
 .disc-panel p { margin: 0; }
+.disc-transfer { display: grid; justify-items: start; gap: 8px; }
+.disc-transfer progress { width: 100%; accent-color: var(--accent); }
 .disc-panel .error { font-size: 14px; }
 .disc-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .disc-panel-cta { display: flex; flex-direction: column; gap: 6px; }
