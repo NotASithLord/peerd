@@ -13366,9 +13366,9 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         rec.check('the first command completes with its real output',
           job?.exitCode === 0 && job?.state === 'completed'
             && job?.stdout === 'pod-ready-proof\n', podFirstCommand.result);
-        const entries = (await auditEntries(ctx)).filter((entry) => !priorAuditIds.has(entry.id));
-        rec.check('the first command crosses the production tool relay', entries.some((entry) =>
-          entry.type === 'tool_executed' && entry.details?.tool === 'pod_exec'));
+        const audited = await waitFor(async () => (await auditEntries(ctx)).some((entry) =>
+          !priorAuditIds.has(entry.id) && entry.type === 'tool_executed' && entry.details?.tool === 'pod_exec'), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('the first command crosses the production tool relay', !!audited);
         await rec.shot('first-command');
       } finally {
         await rpc(ctx.page, { type: 'agent/stop' }).catch(() => {});
