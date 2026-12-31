@@ -56,7 +56,7 @@ const makeHarness = ({
     isPanelOpen: () => panelOpen,
     getFrontDoorView: () => frontDoorView,
     closePanel: () => { calls.push('close'); },
-    openHome: () => { calls.push('home'); },
+    openHome: (_, options) => { calls.push(`home:${options?.windowId}`); },
   });
   return { action, command, focus, calls, coldKeys, api };
 };
@@ -77,7 +77,7 @@ describe('thin-kernel synchronous front door', () => {
   test('keeps home preference, shortcut toggle, Firefox sidebar, and command filter exact', async () => {
     const home = makeHarness({ frontDoorView: 'home' });
     home.action.emit({ windowId: 4 });
-    expect(home.calls).toEqual(['home']);
+    expect(home.calls).toEqual(['home:4']);
 
     const toggle = makeHarness({ panelOpen: true });
     toggle.command.emit('unrelated', { windowId: 5 });
