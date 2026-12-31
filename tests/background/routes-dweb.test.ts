@@ -1,4 +1,6 @@
 import { describe, test, expect } from 'bun:test';
+import { useFakeIndexedDB } from '../setup.ts';
+import { idb } from '../../extension/peerd-egress/background.js';
 import { makeDwebRoutes } from '../../extension/background/routes/dweb.js';
 import { createDwebRollbackGuard } from '../../extension/background/dweb-rollback-guard.js';
 import { createDwebPublicationFence } from '../../extension/background/dweb-publication-fence.js';
@@ -335,10 +337,10 @@ describe('dweb app store', () => {
   });
   test('seed-only install derives executable files before storage and persists the original bytes', async () => {
     const f = await signedSeed();
-    const saved: any[] = [];
+    await useFakeIndexedDB();
     let created: any;
     const { deps } = baseDeps({
-      idb: { get: async () => null, put: async (_store: string, value: any) => { saved.push(value); } },
+      idb,
       appClient: { create: async (args: any) => { created = args; return { id: args.appId, ...args }; } },
     });
     const result = await makeDwebRoutes(deps)['dweb/app-install']({
@@ -348,7 +350,17 @@ describe('dweb app store', () => {
     expect(result.ok).toBe(true);
     expect(created.files).toEqual(f.files);
     expect(created.entryFile).toBe('index.html');
-    expect(saved[0].value[f.hash]).toEqual(f.handoff.seedBundle);
+    const key = `dweb-seed:${created.appId}`;
+    try {
+      // why: The callback in the request cannot be stored. Neither row may survive that failure.
+      await expect(created.persistInstall(f.hash, created)).rejects.toBeTruthy();
+      expect(await idb.get('apps', key)).toBeUndefined();
+      expect(await idb.get('apps', f.hash)).toBeUndefined();
+      await created.persistInstall(f.hash, created.dweb);
+      await expect(created.persistInstall(f.hash, f.handoff)).rejects.toBeTruthy();
+      expect((await idb.get('apps', key)).value[f.hash]).toEqual(f.handoff.seedBundle);
+      expect((await idb.get('apps', f.hash)).value).toEqual(created.dweb);
+    } finally { await Promise.all([idb.del('apps', key), idb.del('apps', f.hash)]); }
     expect(result.app.dweb.seed_hash).toBe(f.hash);
   });
   test('install and update store what the decoded files ask of Peerd, bound to their hash, never what the host sent', async () => {

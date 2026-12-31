@@ -34,7 +34,7 @@ const world = ({ sanitize = true }: { sanitize?: boolean } = {}) => {
     repositories: {
       coordinate: async (_ref: unknown, operation: () => Promise<unknown>) => operation(),
       initApp: async () => {}, destroyApp: async () => {}, fork: async () => {},
-      statusApp: async () => ({ oid: 'a'.repeat(40) }),
+      statusApp: async (id: string) => ({ oid: await registry.get(id) ? 'a'.repeat(40) : null }),
       rollbackWorkingTree: async () => ({ oid: 'a'.repeat(40) }),
       replaceWorkingTree: async (ref: { id: string }, { files }: { files: Record<string, string | Uint8Array> }) => {
         disks.set(ref.id, new Map(Object.entries(files).map(([path, value]) => [
