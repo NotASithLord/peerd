@@ -7701,6 +7701,7 @@ export const STATES = [
       return { sse: sseText(callIndex === 0 ? 'HOME-COMPOSER-REPLY' : 'HOME-STOPPED-REPLY-MUST-NOT-RENDER') };
     },
     async run(ctx, rec) {
+      await chooseFixtureNetwork(ctx, false);
       const panelUrl = await evalIn(ctx.page, 'location.href');
       let page = null;
       let releaseLive = () => {};
@@ -10160,7 +10161,6 @@ export const STATES = [
         modelResponder: (index) => ({ sse: index === 0 ? sseToolCall('sandbox_create', { kind: 'notebook', name: 'Moved Notebook' }) : sseText('Notebook ready.') }) });
       let browser;
       let notebook;
-      let panel;
       let panelSession;
       try {
         await unlockAndReady(child.page);
@@ -10198,12 +10198,13 @@ export const STATES = [
           targets: lastNativeTargets.map(({ targetId, type, url }) => ({ targetId, type, url })), before, after,
         })}`);
         ({ sessionId: panelSession } = await browser.send('Target.attachToTarget', { targetId: nativeTarget.targetId, flatten: true }));
-        panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
+        const panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
         const ownerWindow = await evalIn(panel, `chrome.windows.getCurrent().then((window) => window.id)`, true);
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base native panel window', { ownerWindow, after });
         else rec.check('native pull-in opens in the moved tab window', ownerWindow === after.windowId, JSON.stringify({ ownerWindow, after }));
         if (!await waitFor(() => evalIn(panel, `!!document.querySelector('.input-bar textarea')`))) throw new Error('native panel did not become ready');
         await panel.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS);
+        await capturePage(panel); // why: Chrome can repeat the old panel in the first frame after a resize.
         await rec.visualPage('pull-in-moved-tab', panel);
       } finally {
         if (panelSession) await browser.send('Target.detachFromTarget', { sessionId: panelSession });
