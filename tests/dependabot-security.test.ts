@@ -445,7 +445,7 @@ describe('Dependabot security automation policy', () => {
       const trusted = join(root, 'trusted');
       cpSync(join(import.meta.dir, '../packaging'), join(trusted, 'packaging'), { recursive: true });
       write(root, 'trusted/node_modules/es-module-lexer/package.json', JSON.stringify({
-        name: 'es-module-lexer', type: 'module', main: 'index.js',
+        name: 'es-module-lexer', type: 'module', exports: { './minimal': './index.js' },
       }));
       write(root, 'trusted/node_modules/es-module-lexer/index.js', "throw new Error('dependency package executed');\n");
       const command = [join(trusted, 'packaging/dependabot-security.ts'), 'validate-prepared',

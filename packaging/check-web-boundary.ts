@@ -28,7 +28,7 @@
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
-import { init, parse } from 'es-module-lexer';
+import { init, parse } from 'es-module-lexer/minimal';
 import { REPO_ROOT, TEMPLATES_DIR, STORE_LOADER_TEMPLATE } from './lib.ts';
 import {
   WEB_DIST, WEB_SWAPS, WEB_STUB_PATHS, KNOWN_BROWSER_TOUCHES,
@@ -65,7 +65,7 @@ export const checkWebBoundary = async (): Promise<void> => {
   if (!existsSync(WEB_DIST)) {
     throw new Error('web-dist/ not found — run `bun run package:web` first.');
   }
-  await init;
+  await init();
   const f: Findings = { violations: [], warnings: [] };
 
   const allFiles = walk(WEB_DIST).map((p) => relative(WEB_DIST, p));
