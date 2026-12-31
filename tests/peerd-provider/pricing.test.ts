@@ -10,12 +10,13 @@ import { DEFAULT_PRICING, costOf, resolvePricing } from '../../extension/peerd-p
 import { PROVIDER_MODEL_CATALOG } from '../../extension/peerd-provider/metadata.js';
 
 describe('DEFAULT_PRICING ↔ MODEL_CATALOG parity', () => {
-  test('every Anthropic catalog id has a rate card', () => {
-    const ids = PROVIDER_MODEL_CATALOG.anthropic.map((row) => row.model);
-    expect(ids.length).toBeGreaterThan(0);
-    for (const id of ids) {
-      expect(DEFAULT_PRICING[id]).toBeDefined();
+  test('each Anthropic and OpenAI catalog model has a price', () => {
+    for (const catalog of [PROVIDER_MODEL_CATALOG.anthropic, PROVIDER_MODEL_CATALOG.openai]) {
+      expect(catalog.length).toBeGreaterThan(0);
+      for (const { model } of catalog) expect(DEFAULT_PRICING[model]).toBeDefined();
     }
+    expect(DEFAULT_PRICING['gpt-5.1']).toEqual({ input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 });
+    expect(DEFAULT_PRICING['gpt-5.4-mini']).toEqual({ input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite: 0 });
   });
 
   test('no rate card exists for the nonexistent claude-haiku-4-6', () => {

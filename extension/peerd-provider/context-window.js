@@ -87,6 +87,7 @@ export const DEFAULT_CONTEXT_WINDOWS = Object.freeze({
   'gpt-5':          272_000,
   'gpt-5-mini':     272_000,
   'gpt-5.1':        272_000,
+  'gpt-5.4-mini':   272_000,
 
   // ---- Z.ai GLM (native adapter; bare model ids) ----
   // Source: docs.z.ai/guides/llm/glm-5.2 — GLM-5.2 ships a 1M lossless context;

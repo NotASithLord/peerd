@@ -66,7 +66,7 @@ export const CONTRIBUTOR_KNOWN_MODEL_FAMILIES = Object.freeze({
   'anthropic/claude-3.5-sonnet': 'claude-sonnet',
   'anthropic/claude-3.5-haiku': 'claude-haiku',
   'gpt-5.1': 'gpt',
-  'gpt-5.1-mini': 'gpt',
+  'gpt-5.4-mini': 'gpt',
   'gpt-5': 'gpt',
   'gpt-5-mini': 'gpt',
   'gpt-4.1': 'gpt',
