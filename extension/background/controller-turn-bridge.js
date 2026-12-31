@@ -22,7 +22,7 @@ import {
   stampLifecycleToolResult,
 } from './host-effect-verdict.js';
 import { semanticCallAuditEntry } from './semantic-call-audit.js';
-import { parsePodShell, podGitRemoteIntents } from '/peerd-engine/authority.js';
+import { podCommandForCall } from '/peerd-engine/authority.js';
 import { bindRepositoryToolAuthority } from './repository-tool-authority.js';
 import { bindVmToolAuthority } from './vm-tool-authority.js';
 import { bindNotebookToolAuthority } from './notebook-tool-authority.js';
@@ -2026,29 +2026,26 @@ export const makeControllerTurnBridge = ({
           }, effect.callId);
         }
         case 'turn.pod.resolve': {
-          const entry = domainExecutionEntry(
-            run, value, operation, 'pod', ['podId'], ['command'],
-          );
-          if (!entry || value.podId !== entry.call?.args?.podId) {
+          const entry = domainExecutionEntry(run, value, operation, 'pod', ['podId'], ['command']);
+          const pod = entry && podCommandForCall(value.command);
+          if (!pod || entry.domainState.pod || value.podId !== entry.call.args.podId) {
             return failed('Pod resolution authority mismatch', true);
           }
+          entry.domainState.pod = pod;
           const ctx = entry.custody?.ctx;
-          if (typeof ctx?.podClient?.resolveId !== 'function') {
-            return failed('pod_unavailable', true);
-          }
+          if (typeof ctx?.podClient?.resolveId !== 'function') return failed('pod_unavailable', true);
           const result = /** @type {any} */ (await runDomainEffect(
             run, entry, operation, () =>
               ctx.podClient.resolveId({ sessionId: ctx.session?.sessionId, podId: value.podId }),
           ));
           if (result?.ok === true && typeof result.value?.authorityValue === 'string') {
             entry.domainState.podId = result.value.authorityValue;
-            if (typeof value.command === 'string') entry.domainState.command = value.command;
           }
           return result;
         }
         case 'turn.pod.read-remote': {
           const entry = domainExecutionEntry(run, value, operation, 'pod', ['podId']);
-          const intent = entry ? podGitRemoteIntents(entry.domainState.command ?? '')[0] : null;
+          const intent = entry?.domainState.pod?.intent;
           if (!entry || typeof value.podId !== 'string'
               || value.podId !== entry.domainState.podId
               || !intent || intent.url) {
@@ -2064,8 +2061,7 @@ export const makeControllerTurnBridge = ({
         }
         case 'turn.pod.confirm-git': {
           const entry = domainExecutionEntry(run, value, operation, 'pod', ['op']);
-          const intents = entry ? podGitRemoteIntents(entry.domainState.command ?? '') : [];
-          const intent = intents.length === 1 ? intents[0] : null;
+          const intent = entry?.domainState.pod?.intent;
           const target = intent?.url ?? entry?.domainState?.remote?.url;
           if (!entry || typeof entry.domainState.podId !== 'string'
               || !intent || value.op !== intent.op || typeof target !== 'string') {
@@ -2098,18 +2094,12 @@ export const makeControllerTurnBridge = ({
             'command', 'podId', 'timeoutMs', 'background', 'remoteGitGrant',
           ]);
           const args = entry?.call?.args;
-          let program;
-          let intents;
-          try {
-            program = parsePodShell(args?.command ?? '');
-            intents = podGitRemoteIntents(args?.command ?? '');
-          } catch { return failed('Pod command authority mismatch', true); }
+          const pod = entry?.domainState.pod;
           const expectedTimeout = Math.min(300_000, Math.max(1, Number(args?.timeoutMs) || 30_000));
-          const expectedBackground = args?.background === true || program.background;
-          const expectedGrant = intents.length === 1
-            ? entry?.domainState?.remoteGitGrant ?? null : null;
-          if (!entry || intents.length > 1 || typeof entry.domainState.podId !== 'string'
-              || value.command !== args?.command || value.podId !== entry.domainState.podId
+          const expectedBackground = args?.background === true || pod?.background;
+          const expectedGrant = pod?.intent ? entry.domainState.remoteGitGrant : null;
+          if (!pod?.command || pod.intent && !expectedGrant || typeof entry.domainState.podId !== 'string'
+              || value.command !== pod.command || value.podId !== entry.domainState.podId
               || value.timeoutMs !== expectedTimeout || value.background !== expectedBackground
               || !sameCanonicalStructuredClone(value.remoteGitGrant, expectedGrant)) {
             return failed('Pod execution authority mismatch', true);
