@@ -611,15 +611,15 @@ const popToSide = () => {
     if (p?.catch) p.catch((/** @type {unknown} */ e) => console.warn('[home] sidePanel.open failed', e));
   } catch (e) { console.warn('[home] sidePanel.open threw', e); }
 };
-// Bring the chat back from the panel into home (the inverse of pop-to-side / the
-// "go to tab" card). The panel's own close button does the same.
-// why stash 'chat' here: the user asked for the chat, so the close must land on
-// Chat even after they navigated meanwhile (setView cleared the stash) or when
-// the panel opened while home was already on a tool view (nothing was stashed).
 const closeLocalPanelMessage = () => (typeof homeTab?.windowId === 'number' && Number.isInteger(homeTab.windowId) && homeTab.windowId >= 0
   ? { type: 'sidepanel/close', windowId: homeTab.windowId }
   : { type: 'sidepanel/close' });
-const bringChatHome = () => { stashedChatView = 'chat'; settleUiEffect(send(closeLocalPanelMessage())); };
+// why: Firefox requires the click to close its sidebar. Chrome needs the window ID.
+const bringChatHome = () => {
+  stashedChatView = 'chat';
+  if (!browser.sidebarAction?.close) return settleUiEffect(send(closeLocalPanelMessage()));
+  void browser.sidebarAction.close().catch((cause) => showEffectFailure(null, cause));
+};
 
 // Actor Space spans every session, but its room action still lands on one
 // concrete chat. When home owns chat, navigate there; when the side panel owns
