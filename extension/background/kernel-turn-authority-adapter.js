@@ -2967,6 +2967,21 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       await syncNetworkCustody();
       return false;
     };
+    const podTabState = async (/** @type {any} */ message, /** @type {any} */ sender, ready = false) => {
+      const podId = message?.podId;
+      const tracker = engine.podTabTracker;
+      if (!trustedEngineMessage(sender) || typeof podId !== 'string' || tracker.parseIdFromUrl(sender.tab.url) !== podId) return false;
+      if (!await engine.podRegistry.get(podId)) return ready ? false : { ok: false, error: 'pod-not-found' };
+      const tabId = tracker.getTabId(podId);
+      if (ready) {
+        if (tabId === sender.tab.id) tracker.onTabReady(podId, tabId);
+        return false;
+      }
+      if (tabId != null && tabId !== sender.tab.id) return { ok: false, error: 'pod-already-open' };
+      tracker.onTabPending(podId, sender.tab.id);
+      await syncNetworkCustody();
+      return { ok: true };
+    };
     const engineRoutes = {
       'vm/tab-ready': vmTabState,
       'vm/tab-failed': (/** @type {any} */ message, /** @type {any} */ sender) => vmTabState(message, sender, true),
@@ -2980,20 +2995,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         await syncNetworkCustody();
         return false;
       },
-      'pod/tab-adopt': async (/** @type {any} */ message, /** @type {any} */ sender) => {
-        if (!trustedEngineMessage(sender) || typeof message?.podId !== 'string'
-            || engine.podTabTracker.parseIdFromUrl(sender.tab.url) !== message.podId) return false;
-        if (!await engine.podRegistry.get(message.podId)) {
-          return { ok: false, error: 'pod-not-found' };
-        }
-        const liveTabId = engine.podTabTracker.getTabId(message.podId);
-        if (liveTabId != null && liveTabId !== sender.tab.id) {
-          return { ok: false, error: 'pod-already-open' };
-        }
-        engine.podTabTracker.onTabPending(message.podId, sender.tab.id);
-        await syncNetworkCustody();
-        return { ok: true };
-      },
+      'pod/tab-adopt': podTabState,
+      'pod/tab-ready': (/** @type {any} */ message, /** @type {any} */ sender) => podTabState(message, sender, true),
       'app/tab-ready': (/** @type {any} */ message, /** @type {any} */ sender) =>
         trustedEngineMessage(sender) ? attachAppTabActor(message, sender) : false,
       'app/actor-retry': (/** @type {any} */ message, /** @type {any} */ sender) =>

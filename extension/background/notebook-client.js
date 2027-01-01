@@ -23,7 +23,7 @@ export const JS_TAB_GROUP_TITLE = 'peerd';
 /**
  * @param {Object} deps
  * @param {ReturnType<typeof import('/peerd-engine/background.js').createNotebookRegistry>} deps.registry
- * @param {ReturnType<typeof import('./notebook-tab-tracker.js').createJsTabTracker>} deps.tracker
+ * @param {ReturnType<typeof import('./tab-tracker.js').createJsTabTracker>} deps.tracker
  */
 export const createJsClient = ({ registry, tracker }) => {
   /** @param {{ sessionId?: string, notebookId?: string }} [opts] */

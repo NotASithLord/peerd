@@ -15,7 +15,8 @@ import {
 } from '../../extension/background/kernel-turn-authority-adapter.js';
 import { createSessionStore, makeTurnSlots } from '../../extension/peerd-runtime/kernel-custody.js';
 import { buildAppManifest } from '../../extension/peerd-engine/app-manifest.js';
-import { VMBootFailedError } from '../../extension/peerd-engine/background.js';
+import { createPodTabTracker } from '../../extension/background/tab-tracker.js';
+import { POD_TAB_PATH, VMBootFailedError } from '../../extension/peerd-engine/background.js';
 import { createContextSnapshots } from '../../extension/shared/model-context-snapshot.js';
 import { createScriptRunRegistry } from '../../extension/background/script-runs.js';
 import { projectControllerToolSurface } from '../../extension/peerd-runtime/controller-tool-projection.js';
@@ -224,7 +225,6 @@ const harness = async (
   }]);
   const vmTabTracker = tracker('vm');
   const jsTabTracker = tracker('notebook');
-  const podTabTracker = tracker('pod');
   const appTabTracker = tracker('app');
   const tabs = new Map<number, any>([
     [9, { id: 9, windowId: 1, url: 'https://example.com/work', title: 'Example', active: true }],
@@ -313,7 +313,7 @@ const harness = async (
   let actorConfig: any;
   const engine: any = {
     vmRegistry, jsRegistry, podRegistry, appRegistry,
-    vmTabTracker, jsTabTracker, podTabTracker, appTabTracker,
+    vmTabTracker, jsTabTracker, podTabTracker: createPodTabTracker(), appTabTracker,
     vmClient: { onTabClosed: () => {} }, jsClient: {}, podClient: {},
     appClient: {
       readFile: async ({ path }: any) => path === 'peerd.json' ? appManifest : '',
@@ -1265,9 +1265,13 @@ describe('kernel turn authority adapter', () => {
     expect(await routes['js/tab-ready'](
       { notebookId: 'notebook-1' }, { tab: { id: 22, url: 'notebook://notebook-1' } },
     )).toBe(false);
-    expect(await routes['pod/tab-adopt'](
-      { podId: 'pod-1' }, { tab: { id: 23, url: 'pod://pod-1' } },
-    )).toEqual({ ok: true });
+    const pod = { podId: 'pod-1' };
+    const tab = { id: 23, url: chrome.runtime.getURL(POD_TAB_PATH) + '#' + pod.podId };
+    expect(await routes['pod/tab-adopt'](pod, { tab })).toEqual({ ok: true });
+    await routes['pod/tab-ready'](pod, { tab: { ...tab, id: 24 } });
+    expect(h.engine.podTabTracker.isReady(pod.podId)).toBe(false);
+    await routes['pod/tab-ready'](pod, { tab });
+    expect(h.engine.podTabTracker.isReady(pod.podId)).toBe(true);
     expect(await routes['vm/tab-ready'](
       { vmId: 'vm-1' }, { tab: { id: 24, url: 'vm://other' } },
     )).toBe(false);

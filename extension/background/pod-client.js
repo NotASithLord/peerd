@@ -34,8 +34,8 @@ export const createPodClient = ({
     return created.id;
   };
 
-  /** @param {{sessionId?:string,podId?:string}} options */
-  const resolveQueued = (options) => options.podId || !options.sessionId
+  /** @param {{sessionId?:string,podId?:string}} [options] */
+  const resolveQueued = (options = {}) => options.podId || !options.sessionId
     ? resolveId(options)
     : resolveQueue.enqueue(`resolve:${options.sessionId}`, () => resolveId(options));
 
@@ -73,7 +73,7 @@ export const createPodClient = ({
   };
 
   return {
-    resolveId,
+    resolveId: resolveQueued,
     resolveExistingId,
     /** @param {string} command @param {{sessionId?:string,podId?:string,timeoutMs?:number,background?:boolean,remoteGitGrant?:{op:string,url:string}|null,signal?:AbortSignal}} [options] */
     exec: async (command, options = {}) => {

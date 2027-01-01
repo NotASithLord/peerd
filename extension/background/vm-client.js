@@ -89,7 +89,7 @@ export const VM_TAB_GROUP_TITLE = 'peerd';
 /**
  * @param {Object} deps
  * @param {ReturnType<typeof import('/peerd-engine/background.js').createVmRegistry>} deps.registry
- * @param {ReturnType<typeof import('./vm-tab-tracker.js').createVmTabTracker>} deps.tracker
+ * @param {ReturnType<typeof import('./tab-tracker.js').createVmTabTracker>} deps.tracker
  * @param {(tabId: number, message: object) => Promise<any>} [deps.sendTabMessage]
  *   Injected message IO (defaults to browser.tabs.sendMessage) so the
  *   queue/interrupt behavior is testable without live VM tabs.
