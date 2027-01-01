@@ -17,6 +17,7 @@ import browser from '/shared/browser-api.js';
 import { openOptions } from '/shared/open-options.js';
 import { savedContactNames } from './discover-model.js';
 import { discoveryAddress } from './discovery-address.js';
+import { checkPrefix, needsCheck, setCheck } from './library-check.js';
 import { icon } from '/shared/icons.js';
 import { primeAppArt } from '/shared/app-art-cache.js';
 import { appMark, appPicture, hasPicture } from '/shared/ui/app-mark.js';
@@ -34,7 +35,7 @@ import {
  *   apps:App[], query:string, favOnly:boolean, busyId:string|null, manageOpenId:string|null,
  *   removeId:string|null, headerMenuOpen:boolean, contacts:Map<string,string>,
  *   heard:import('./discover-model.js').DwebApp[],
- *   error:string|null, warning:string|null, notice:string|null, unconfirmedApps:Set<string>,
+ *   error:string|null, warning:string|null, notice:string|null,
  *   shareEditId:string|null, draft:{name:string, changes:string, changed:boolean, copied:boolean, error:string},
  *   shareDrafts:Map<string, {name:string, changes:string}>,
  *   serving:{running:boolean, announcedHashes:Set<string>},
@@ -109,37 +110,24 @@ const fmtWhen = (ms) => {
   try { return new Date(ms).toLocaleDateString(); } catch { return ''; }
 };
 
-/** @param {unknown} cause @param {string} action */
-const mutationFailureCopy = (cause, action) =>
-  /** @type {{outcomeKnown?:boolean}} */ (cause)?.outcomeKnown === false
-    ? `Peerd could not confirm whether ${action} finished. Check your Library before you try again.`
-    : `Peerd could not ${action}. Try again.`;
-
 /** @param {unknown} cause */
 const outcomeUnknown = (cause) =>
   /** @type {{outcomeKnown?:boolean}} */ (cause)?.outcomeKnown === false;
 
-/**
- * Preserve an App effect's unknown custody in the UI. While an outcome is
- * unconfirmed, every effect control for that App is disabled; the existing
- * A catalog read is not a causal receipt: the timed-out send can still land
- * after that read. The card remains fenced until the user explicitly confirms
- * that they inspected the current Library state.
- * @param {{state:any}} vnode @param {App} app @param {unknown} cause
- * @param {string} action @param {boolean} [transportLost]
- */
+/** @param {boolean} unknown @param {string} action */
+const mutationFailureCopy = (unknown, action) => unknown
+  ? `Peerd could not confirm whether ${action} finished. Check your Library before you try again.`
+  : `Peerd could not ${action}. Try again.`;
+
+/** @param {{state:any}} vnode @param {App} app @param {unknown} cause @param {string} action @param {boolean} [transportLost] */
 const recordMutationFailure = (vnode, app, cause, action, transportLost = false) => {
   const unknown = transportLost || outcomeUnknown(cause);
-  if (unknown) vnode.state.unconfirmedApps.add(app.id);
-  vnode.state.error = mutationFailureCopy(
-    unknown ? { outcomeKnown: false } : cause,
-    action,
-  );
+  if (unknown) setCheck(app.id, true);
+  vnode.state.error = mutationFailureCopy(unknown, action);
 };
 
 /**
- * Git effects require Git state reconciliation, not merely an App catalog
- * refresh. Keep their latch separate so opening the App remains available.
+ * Check Git changes separately so the user can still open the App.
  * @param {{state:any}} vnode @param {App} app @param {unknown} cause
  * @param {string} action @param {boolean} [transportLost]
  */
@@ -148,16 +136,8 @@ const recordRepositoryFailure = (vnode, app, cause, action, transportLost = fals
   if (unknown) vnode.state.repositoryUnconfirmed.add(app.id);
   vnode.state.error = unknown
     ? `Peerd could not confirm whether ${action} finished. Recheck Git, look at the result, then allow changes.`
-    : mutationFailureCopy(cause, action);
+    : mutationFailureCopy(false, action);
 };
-
-// A rejected runtime-message promise has crossed browser dispatch but carries
-// no host receipt. In Firefox an event-page discard takes exactly this shape;
-// conservatively require reconciliation before any Git effect is retried.
-/** @param {string} action */
-const gitTransportFailureCopy = (action) => mutationFailureCopy(
-  { outcomeKnown: false }, action,
-);
 
 /**
  * @param {string | undefined} filename
@@ -218,22 +198,12 @@ const focusLibraryAction = (appId, action) => {
 export const LibrarySection = {
   /** @param {{ state: any, attrs: LibraryAttrs }} vnode */
   oninit(vnode) {
-    vnode.state.attrs = vnode.attrs;
-    vnode.state._lastDweb = !!vnode.attrs.dweb;
-    vnode.state._dead = false;
-    vnode.state.apps = null;        // null = loading
-    vnode.state.error = null;
-    vnode.state.warning = null;
-    vnode.state.query = '';
-    vnode.state.favOnly = false;
-    vnode.state.renamingId = null;
-    vnode.state.renameValue = '';
-    vnode.state.manageOpenId = null;   // the app whose Manage dialog is open
-    vnode.state.removeId = null;       // the app whose remove dialog is open
-    vnode.state.headerMenuOpen = false;
-    vnode.state.busyId = null;
-    vnode.state.shareEditId = null;    // the app whose share dialog is open
-    vnode.state.shareDrafts = new Map();
+    Object.assign(vnode.state, {
+      attrs: vnode.attrs, _lastDweb: !!vnode.attrs.dweb, _dead: false,
+      apps: null, error: null, warning: null, query: '', favOnly: false,
+      renamingId: null, renameValue: '', manageOpenId: null, removeId: null,
+      headerMenuOpen: false, busyId: null, shareEditId: null, shareDrafts: new Map(),
+    });
     vnode.state.serving = { running: false, announcedHashes: new Set() };
     vnode.state.servingSeq = 0;
     vnode.state.contacts = new Map();
@@ -271,7 +241,6 @@ export const LibrarySection = {
     vnode.state.gitImportLocked = false;
     vnode.state.gitImportSawLocked = false;
     vnode.state.notice = null;
-    vnode.state.unconfirmedApps = new Set(); // App effects awaiting catalog reconciliation
     vnode.state.listReadSeq = 0;
     vnode.state.confirmedListRead = 0;
     vnode.state.manageRequest = vnode.attrs.manageId
@@ -282,7 +251,6 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   oncreate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     // ONE section-level outside-click closer for the header menu.
     // .closest keeps clicks inside the menu or on its trigger from closing it.
     vnode.state._onDocDown = (/** @type {MouseEvent} */ e) => {
@@ -303,20 +271,29 @@ export const LibrarySection = {
     };
     document.addEventListener('keydown', vnode.state._onSlash);
     LibrarySection.showManageTarget(vnode);
-    // A dweb install (Discover section) creates a new app in the catalog; re-fetch
-    // so it appears here at once. Decoupled page-level bus — the sections share no
-    // store.
+    // why: Another tab can fail to restore the files while a dialog is open.
+    const ui = vnode.state;
+    ui._onCheck = (/** @type {StorageEvent} */ event) => {
+      if (!event.key?.startsWith(checkPrefix)) return;
+      const id = event.key.slice(checkPrefix.length);
+      if (event.newValue) {
+        if (ui.shareEditId === id) ui.shareDrafts.set(id, { name: ui.draft.name, changes: ui.draft.changes });
+        for (const field of ['shareEditId', 'removeId', 'renamingId', 'updateConflictId', 'repositoryOpenId']) {
+          if (ui[field] === id) ui[field] = null;
+        }
+        if (ui.armedRestore?.appId === id) ui.armedRestore = null;
+        delete ui.repositories[id];
+      }
+      m.redraw();
+    };
+    window.addEventListener('storage', ui._onCheck);
     vnode.state._onInstalled = () => LibrarySection.refresh(liveNode(vnode));
     window.addEventListener('peerd:app-installed', vnode.state._onInstalled);
     // why: each update check requests manifests. Only this timer should poll for updates.
     vnode.state._updTimer = setInterval(() => {
       if (!document.hidden) LibrarySection.refreshUpdates(liveNode(vnode));
     }, 30_000);
-    // Auto-refresh the catalog itself: it changes out from under the page —
-    // the agent builds an app, a headless job finishes, another tab renames
-    // one. Poll quietly so the grid stays live without a manual ↻. Paused when
-    // the tab's hidden (pointless) and skipped mid-interaction (an open menu /
-    // live rename / share dialog / armed delete would be clobbered by a swap).
+    // why: Do not replace the list during an edit or a confirmation.
     vnode.state._listTimer = setInterval(() => {
       const s = vnode.state;
       if (document.hidden || s.headerMenuOpen || s.manageOpenId || s.removeId || s.renamingId || s.shareEditId
@@ -329,18 +306,19 @@ export const LibrarySection = {
     window.addEventListener('focus', vnode.state._onVisible);
   },
   /** @param {LibraryNode} vnode */
-  onbeforeupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
-  },
-  /** @param {LibraryNode} vnode */
   onupdate(vnode) {
-    vnode.state.attrs = vnode.attrs;
     LibrarySection.showManageTarget(vnode);
     const nextDweb = !!vnode.attrs.dweb;
     if (vnode.state._lastDweb !== nextDweb) {
       vnode.state._lastDweb = nextDweb;
       LibrarySection.refreshServing(vnode);
       if (nextDweb) LibrarySection.refreshUpdates(vnode);
+      else if (vnode.state.shareEditId) {
+        const { shareDrafts, shareEditId, draft } = vnode.state;
+        shareDrafts.set(shareEditId, { name: draft.name, changes: draft.changes });
+        vnode.state.shareEditId = null;
+        focusLibraryAction(shareEditId, 'more');
+      }
     }
   },
   /** @param {{ state: any }} vnode */
@@ -348,6 +326,7 @@ export const LibrarySection = {
     vnode.state._dead = true;
     document.removeEventListener('mousedown', vnode.state._onDocDown);
     document.removeEventListener('keydown', vnode.state._onSlash);
+    window.removeEventListener('storage', vnode.state._onCheck);
     window.removeEventListener('peerd:app-installed', vnode.state._onInstalled);
     document.removeEventListener('visibilitychange', vnode.state._onVisible);
     window.removeEventListener('focus', vnode.state._onVisible);
@@ -391,7 +370,7 @@ export const LibrarySection = {
           vnode.state.manageRequest = null;
         } else if (!req.refreshed) {
           req.refreshed = true;
-          LibrarySection.confirmManageTarget(vnode);
+          LibrarySection.refreshAppList(vnode);
         }
       }
       return;
@@ -408,12 +387,12 @@ export const LibrarySection = {
     }
     if (!req.refreshed) {
       req.refreshed = true;
-      LibrarySection.confirmManageTarget(vnode);
+      LibrarySection.refreshAppList(vnode);
     }
   },
 
   /** @param {LibraryNode} vnode */
-  confirmManageTarget(vnode) {
+  refreshAppList(vnode) {
     const current = liveNode(vnode);
     const readSeq = ++vnode.state.listReadSeq;
     current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
@@ -503,29 +482,12 @@ export const LibrarySection = {
     LibrarySection.refreshServing(vnode);
   },
 
-  // The background poll's refetch: unlike refresh(), it never blanks the grid
-  // to a spinner or clears a live mutation error — it swaps in the new list on
-  // success and stays SILENT on failure (the manual ↻ is the loud path). Skips
-  // when a manual refresh is already in flight so the two don't stack.
+  // why: Keep the list and any error visible during a background refresh.
   /** @param {{ state: any, attrs: { send: Send, dweb?: boolean } }} vnode */
   quietRefresh(vnode, checkUpdates = true) {
     if (vnode.state.refreshing || vnode.state.shareEditId || vnode.state.busyId) return;
     const current = liveNode(vnode);
-    const readSeq = ++vnode.state.listReadSeq;
-    current.attrs.send({ type: 'apps/list' }).then((/** @type {any} */ r) => {
-      if (!vnode.state._dead && r?.ok && Array.isArray(r.apps)) {
-        if (readSeq >= vnode.state.confirmedListRead) {
-          vnode.state.confirmedListRead = readSeq;
-          vnode.state.apps = r.apps;
-          if (vnode.state.manageOpenId && !r.apps.some((/** @type {App} */ app) => app.id === vnode.state.manageOpenId)) {
-            vnode.state.manageOpenId = null;
-          }
-          void primeAppArt(current.attrs.send, r.apps);
-        }
-        LibrarySection.showManageTarget(liveNode(vnode));
-        m.redraw();
-      }
-    }).catch(() => { /* quiet — best-effort background sync */ });
+    LibrarySection.refreshAppList(current);
     if (checkUpdates) LibrarySection.refreshUpdates(current);
     LibrarySection.refreshServing(current);
   },
@@ -536,14 +498,13 @@ export const LibrarySection = {
   refreshUpdates(vnode) {
     if (!vnode.attrs.dweb) return;
     vnode.attrs.send({ type: 'dweb/base/updates' }).then((/** @type {any} */ r) => {
-      if (r?.ok) {
+      if (r?.ok && !vnode.state.busyId) {
         const updates = r.updates ?? {};
         const id = vnode.state.updateConflictId;
-        const current = vnode.state.updates[id];
-        const fresh = updates[id];
-        if (current && fresh && current.version_id === fresh.version_id && Number.isSafeInteger(current.conflictToken)) {
+        const current = vnode.state.updates[id], fresh = updates[id];
+        if (current && fresh && current.version_id === fresh.version_id && current.uri === fresh.uri && Number.isSafeInteger(current.conflictToken)) {
           fresh.conflictToken = current.conflictToken;
-        }
+        } else vnode.state.updateConflictId = null;
         vnode.state.updates = updates;
         m.redraw();
       }
@@ -574,22 +535,17 @@ export const LibrarySection = {
     } finally { m.redraw(); }
   },
 
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   */
-  openApp(vnode, app) {
-    vnode.state.error = null;
-    vnode.state.notice = null;
+  /** @param {LibraryNode} vnode @param {App} app */
+  async openApp(vnode, app) {
+    if (needsCheck(app.id)) return;
+    vnode.state.error = vnode.state.notice = null;
     vnode.state.busyId = app.id;
-    vnode.attrs.send({ type: 'apps/open', appId: app.id }).then((/** @type {any} */ r) => {
+    try {
+      const r = await vnode.attrs.send({ type: 'apps/open', appId: app.id });
       if (!r?.ok) recordMutationFailure(vnode, app, r, 'open this App');
-    }).catch((cause) => {
+    } catch (cause) {
       recordMutationFailure(vnode, app, cause, 'open this App', true);
-    }).finally(() => {
-      vnode.state.busyId = null;
-      m.redraw();
-    });
+    } finally { vnode.state.busyId = null; m.redraw(); }
   },
 
   /**
@@ -605,14 +561,11 @@ export const LibrarySection = {
    * @param {App} app
    */
   async commitRename(vnode, app) {
-    // why this guard: the input commits on BOTH Enter and blur, and an
-    // Escape nulls renamingId then triggers blur. Gating on the active id
-    // means only the live rename commits, exactly once — Escape cancels
-    // (renamingId already null) and the Enter→blur pair fires only once.
+    // why: Enter and blur can both save. Escape or a warning cancels the rename.
     if (vnode.state.renamingId !== app.id) return;
     const name = vnode.state.renameValue.trim();
     vnode.state.renamingId = null;
-    if (!name || name === app.name) { m.redraw(); return; }
+    if (!name || name === app.name || needsCheck(app.id)) { m.redraw(); return; }
     vnode.state.notice = null;
     try {
       const r = await vnode.attrs.send({ type: 'apps/rename', appId: app.id, name });
@@ -628,6 +581,7 @@ export const LibrarySection = {
    * @param {App} app
    */
   async confirmDelete(vnode, app) {
+    if (needsCheck(app.id)) return;
     const currentCard = document.querySelector(appCardSelector(app.id));
     const adjacentCard = currentCard?.nextElementSibling ?? currentCard?.previousElementSibling;
     const adjacentAppId = adjacentCard instanceof HTMLElement
@@ -726,9 +680,8 @@ export const LibrarySection = {
           }
           return;
         }
-        const unknown = outcomeUnknown(reply);
-        ui.gitImportOutcomeUnknown = unknown;
-        ui.error = mutationFailureCopy(unknown ? { outcomeKnown: false } : reply, 'import this Git App');
+        ui.gitImportOutcomeUnknown = outcomeUnknown(reply);
+        ui.error = mutationFailureCopy(ui.gitImportOutcomeUnknown, 'import this Git App');
         return;
       }
       const opened = await vnode.attrs.send({ type: 'apps/open', appId: reply.record.id });
@@ -744,7 +697,7 @@ export const LibrarySection = {
       LibrarySection.refresh(vnode);
     } catch {
       ui.gitImportOutcomeUnknown = true;
-      ui.error = gitTransportFailureCopy('import this Git App');
+      ui.error = mutationFailureCopy(true, 'import this Git App');
     } finally {
       ui.gitImportBusy = false;
       m.redraw();
@@ -773,16 +726,15 @@ export const LibrarySection = {
     // Opening or refreshing Git is the synchronization boundary for edits made
     // in the App tab and for every repository mutation below, so no prior
     // commit-to-tree preview remains truthful past this point.
-    for (const key of Object.keys(ui.repositoryDiffs)) {
-      if (key.startsWith(`${app.id}:`)) delete ui.repositoryDiffs[key];
-    }
-    if (ui.repositoryDiffKey?.startsWith(`${app.id}:`)) ui.repositoryDiffKey = null;
+    ui.repositoryDiffs = {};
+    ui.repositoryDiffKey = null;
     ui.busyId = app.id;
     try {
       const [statusReply, historyReply] = await Promise.all([
         vnode.attrs.send({ type: 'apps/repository/status', appId: app.id }),
         vnode.attrs.send({ type: 'apps/repository/history', appId: app.id, depth: 20 }),
       ]);
+      if (ui.repositoryOpenId !== app.id) return;
       if (statusReply?.ok && historyReply?.ok) {
         ui.repositories[app.id] = {
           status: statusReply.status, remote: statusReply.remote ?? null,
@@ -808,6 +760,7 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {string} [message] */
   async checkpointRepository(vnode, app, message = 'manual checkpoint') {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     ui.error = null; ui.busyId = app.id;
     try {
@@ -849,7 +802,7 @@ export const LibrarySection = {
   async repositoryCreateBranch(vnode, app) {
     const ui = vnode.state;
     const name = ui.repositoryBranch.trim();
-    if (!name) return;
+    if (!name || needsCheck(app.id)) return;
     ui.error = null; ui.busyId = app.id;
     try {
       const r = await vnode.attrs.send({ type: 'apps/repository/branch', appId: app.id, name, checkout: true });
@@ -871,7 +824,7 @@ export const LibrarySection = {
   async repositoryCheckoutBranch(vnode, app) {
     const ui = vnode.state;
     const name = ui.repositoryCheckout;
-    if (!name || name === ui.repositories[app.id]?.status?.branch) return;
+    if (!name || name === ui.repositories[app.id]?.status?.branch || needsCheck(app.id)) return;
     ui.error = null; ui.busyId = app.id;
     try {
       const r = await vnode.attrs.send({ type: 'apps/repository/checkout', appId: app.id, name });
@@ -892,6 +845,7 @@ export const LibrarySection = {
    * @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app
    * @param {'link'|'fetch'|'push'} op */
   async repositoryRemote(vnode, app, op) {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     ui.error = null; ui.notice = null; ui.busyId = app.id;
     try {
@@ -915,6 +869,7 @@ export const LibrarySection = {
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {string} oid */
   async restoreRepository(vnode, app, oid) {
+    if (needsCheck(app.id)) return;
     const ui = vnode.state;
     const now = Date.now();
     const armed = ui.armedRestore;
@@ -950,7 +905,7 @@ export const LibrarySection = {
   /** @param {LibraryNode} vnode @param {App} app */
   async makeVersion(vnode, app) {
     const ui = vnode.state;
-    if (!vnode.attrs.dweb || !installed(app) || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
+    if (!vnode.attrs.dweb || !installed(app) || ui.busyId || needsCheck(app.id)) return;
     ui.error = null;
     ui.notice = null;
     ui.busyId = app.id;
@@ -1002,9 +957,9 @@ export const LibrarySection = {
     const ui = vnode.state;
     const { name, changes, changed } = ui.draft;
     const request = shareRequest(app, name, changes, changed);
-    if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || ui.unconfirmedApps.has(app.id)) return;
+    if (!request || !vnode.attrs.dweb || ui.shareEditId !== app.id || ui.busyId || needsCheck(app.id)) return;
+    ui.shareDrafts.set(app.id, { name, changes });
     if (vnode.attrs.vaultLocked && typeof vnode.attrs.onRequireUnlock === 'function') {
-      ui.shareDrafts.set(app.id, { name, changes });
       ui.shareEditId = null;
       vnode.attrs.onRequireUnlock('share');
       return;
@@ -1023,6 +978,7 @@ export const LibrarySection = {
           return;
         }
         app.name = rename.app.name;
+        if (ui.shareEditId !== app.id || needsCheck(app.id)) return;
       }
       action = 'share this app';
       const r = await vnode.attrs.send(request);
@@ -1040,7 +996,6 @@ export const LibrarySection = {
           ui.warning = 'The update was shared. Peerd will remove the old files the next time you share or remove this app.';
         }
       } else if (r?.error === 'vault-locked' && !outcomeUnknown(r)) {
-        ui.shareDrafts.set(app.id, { name, changes });
         openedUnlock = true;
         vnode.attrs.onRequireUnlock?.('share');
       } else if (r?.error === 'dweb-disabled' && !outcomeUnknown(r)) {
@@ -1056,24 +1011,21 @@ export const LibrarySection = {
     }
   },
 
-  // Pull a newer announced version of an installed app, overwriting it in place.
-  /**
-   * @param {{ state: any, attrs: { send: Send } }} vnode
-   * @param {App} app
-   * @param {'fork'|'replace'} [strategy]
-   */
+  /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app @param {'fork'|'replace'} [strategy] */
   async updateApp(vnode, app, strategy) {
     const up = vnode.state.updates[app.id];
-    if (!up) return;
-    vnode.state.error = null;
-    vnode.state.notice = null;
-    vnode.state.warning = null;
+    if (!up || !liveNode(vnode).attrs.dweb || vnode.state.busyId || needsCheck(app.id)) return;
+    if (strategy && (vnode.state.updateConflictId !== app.id || !Number.isSafeInteger(up.conflictToken))) return;
+    vnode.state.error = vnode.state.notice = vnode.state.warning = null;
+    vnode.state.updateConflictId = null;
+    if (vnode.state.repositoryOpenId === app.id) vnode.state.repositoryOpenId = vnode.state.armedRestore = null;
+    delete vnode.state.repositories[app.id];
     vnode.state.busyId = app.id;
-    let succeeded = false;
+    let updated;
     try {
       const r = await vnode.attrs.send({ type: 'dweb/base/update-app', appId: app.id, uri: up.uri, name: up.name, dwappId: up.dwapp_id, slug: up.slug, seq: up.seq, publisher: up.publisher, ...(strategy ? { strategy, conflictToken: up.conflictToken } : {}) });
       if (r?.ok) {
-        succeeded = true;
+        updated = r;
         delete vnode.state.updates[app.id];      // cleared: we're now on the new version
         if (r.app?.dweb) {
           app.dweb = r.app.dweb;
@@ -1081,35 +1033,32 @@ export const LibrarySection = {
           if (size !== undefined) app.size = size;
           else delete app.size;
         }
-        vnode.state.updateConflictId = null;
         vnode.state.notice = r.fork
           ? `Kept your local work as “${r.fork.name}” and updated this app.`
           : 'Updated this app.';
-        if (r.fork) LibrarySection.quietRefresh(vnode);
         const warnings = new Set(Array.isArray(r.warnings) ? r.warnings : []);
         if (r.warning) warnings.add(r.warning);
         const notices = [];
         if (warnings.has('audit-write-failed')) {
           notices.push('The update was installed, but its security audit entry could not be written.');
-        } else if (warnings.has('previous-version-cleanup-pending')) {
-          notices.push('The update was installed.');
-        }
-        if (warnings.has('previous-version-cleanup-pending')) {
-          notices.push('Older shared bytes will be cleaned up on the next update or delete.');
-        }
+        } else if (warnings.has('previous-version-cleanup-pending')) notices.push('The update was installed.');
+        if (warnings.has('previous-version-cleanup-pending')) notices.push('Older shared bytes will be cleaned up on the next update or delete.');
         vnode.state.warning = notices.join(' ') || null;
       } else if (r?.error === 'local-changes' && Number.isSafeInteger(r.conflictToken)) {
         up.conflictToken = r.conflictToken;
         vnode.state.updateConflictId = app.id;
       } else {
         recordMutationFailure(vnode, app, r, 'update this App');
+        if (r?.error === 'discovery-card-not-found') LibrarySection.refreshUpdates(liveNode(vnode));
       }
     } catch (error) {
       recordMutationFailure(vnode, app, error, 'update this App', true);
     } finally {
       vnode.state.busyId = null;
+      if (needsCheck(app.id)) vnode.state.error = 'Peerd could not confirm the update.';
+      if (updated?.fork || strategy === 'fork') LibrarySection.quietRefresh(vnode);
       m.redraw();
-      focusLibraryAction(app.id, succeeded ? 'open' : 'update');
+      focusLibraryAction(app.id, updated ? 'open' : 'update');
     }
   },
 
@@ -1117,6 +1066,7 @@ export const LibrarySection = {
   view(vnode) {
     const ui = vnode.state;
     ui.attrs = vnode.attrs;
+    if (!vnode.attrs.dweb) ui.updateConflictId = null;
     if (ui.gitImportLocked) {
       if (vnode.attrs.vaultLocked === true) ui.gitImportSawLocked = true;
       else if (vnode.attrs.vaultLocked === false && ui.gitImportSawLocked) ui.gitImportLocked = false;
@@ -1370,7 +1320,7 @@ export const LibrarySection = {
         const line = attribution(app, ui.apps, ui.contacts, ui.heard).line;
         return m('button.library-preview', {
           key: app.id, type: 'button', 'aria-label': `Open ${app.name}`,
-          disabled: !!ui.busyId || ui.unconfirmedApps.has(app.id),
+          disabled: !!ui.busyId || needsCheck(app.id),
           onclick: () => LibrarySection.openApp(vnode, app),
         }, [
           pictures ? appPicture(app) : null,
@@ -1380,13 +1330,11 @@ export const LibrarySection = {
     ]);
   },
 
-  /**
-   * @param {LibraryNode} vnode
-   * @param {App} app
-   */
+  /** @param {LibraryNode} vnode @param {App} app */
   card(vnode, app) {
     const ui = vnode.state;
-    const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
+    const unconfirmed = needsCheck(app.id);
+    const busy = !!ui.busyId || unconfirmed;
     const renaming = ui.renamingId === app.id;
 
     const info = attribution(app, ui.apps, ui.contacts, ui.heard, vnode.attrs.dweb ? ui.serving : false);
@@ -1445,17 +1393,13 @@ export const LibrarySection = {
           onclick: openManage,
         }, icon('more', 18)),
       ]),
-      ui.unconfirmedApps.has(app.id) ? m('.library-repository-warning', {
+      unconfirmed ? m('.library-repository-warning', {
         role: 'alert', 'aria-live': 'assertive',
       }, [
         m('p', 'Peerd could not confirm the last change to this app. Check the app before you change it again.'),
         m('button.library-btn', {
-          type: 'button',
-          onclick: () => {
-            ui.unconfirmedApps.delete(app.id);
-            ui.error = null;
-            m.redraw();
-          },
+          type: 'button', disabled: !!ui.busyId,
+          onclick: () => { setCheck(app.id, false); ui.error = null; },
         }, 'I checked. Allow changes'),
       ]) : null,
       update?.changelog ? m('.library-changelog', update.changelog) : null,
@@ -1485,7 +1429,7 @@ export const LibrarySection = {
   manageDialog(vnode, app) {
     const ui = vnode.state;
     const { dweb, onDetails } = vnode.attrs;
-    const busy = !!ui.busyId || ui.unconfirmedApps.has(app.id);
+    const busy = !!ui.busyId || needsCheck(app.id);
     const info = attribution(app, ui.apps, ui.contacts, ui.heard, dweb ? ui.serving : false);
     const summary = manageSummary(info.line, validSize(app.size) ?? validSize(app.dweb?.size));
     const details = onDetails ? detailsId(app) : null;
@@ -1501,7 +1445,7 @@ export const LibrarySection = {
       m('button.pd-menu-row', {
         type: 'button', class: danger ? 'pd-menu-row--danger' : '', disabled: busy && !enabled,
         'data-library-action': name,
-        onclick: () => { close(); action(); },
+        onclick: () => { if (enabled || !needsCheck(app.id)) { close(); action(); } },
       }, [label, next ? icon('next', 16) : null]);
     const openBeside = async () => {
       const options = {
@@ -1526,7 +1470,7 @@ export const LibrarySection = {
       row('Rename', () => LibrarySection.startRename(vnode, app)),
       dweb && installed(app) && app.dweb?.dwapp_id && app.dweb.publisher
         ? row('Make your own version', () => { void LibrarySection.makeVersion(vnode, app); }) : null,
-      row('History & Git', () => { void LibrarySection.openRepository(vnode, app); }, { next: true }),
+      row('History & Git', () => { void LibrarySection.openRepository(vnode, app); }, { next: true, enabled: !ui.busyId }),
       row('Export', () => { void LibrarySection.exportApp(vnode, app); }),
       row(app.favorite ? 'Remove from favorites' : 'Add to favorites',
         () => { void LibrarySection.toggleFavorite(vnode, app); }),
@@ -1561,7 +1505,7 @@ export const LibrarySection = {
     const address = discoveryAddress(app.dweb ?? {});
     const busy = ui.busyId === app.id;
     const publishes = !link || draft.changed;
-    const formId = `library-share-form-${app.id}`;
+    const warningId = `library-share-warning-${app.id}`;
     const cancel = () => {
       if (busy) return;
       ui.shareDrafts.delete(app.id);
@@ -1585,14 +1529,11 @@ export const LibrarySection = {
       title: version ? 'Share your version' : `Share ${app.name}`,
       footer: publishes ? [
         m('button.secondary', { type: 'button', disabled: busy, onclick: cancel }, 'Cancel'),
-        m('button.primary', {
-          type: 'submit', form: formId,
+        m('button.primary.library-publish', {
+          type: 'button', 'aria-describedby': warningId, onclick: () => LibrarySection.shareApp(vnode, app),
           disabled: !!ui.busyId || !shareRequest(app, draft.name, draft.changes, draft.changed),
         }, version ? 'Share my version' : link ? 'Share an update' : 'Share'),
       ] : copyButton,
-    }, m('form', {
-      id: formId,
-      onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); void LibrarySection.shareApp(vnode, app); },
     }, [
       version && info.basedOn ? m('p.library-share-note', info.basedOn) : null,
       link ? [
@@ -1610,7 +1551,7 @@ export const LibrarySection = {
         mode === 'link' ? m('p', 'To share changes, choose Make your own version first.') : null,
       ] : [
         m('label', ['Name', m('input', {
-          type: 'text', value: draft.name, maxlength: 80, required: true, autofocus: true, disabled: busy,
+          type: 'text', value: draft.name, maxlength: 80, required: true, autofocus: true, disabled: busy, 'aria-describedby': warningId,
           oninput: (/** @type {{target:HTMLInputElement}} */ e) => { draft.name = e.target.value; },
         })]),
         version ? m('label', ['What is different?', m('input', {
@@ -1625,15 +1566,16 @@ export const LibrarySection = {
         m('li', link
           ? 'Keep Peerd open until someone else adds this new version from your computer.'
           : 'Keep Peerd open until someone else adds a copy from your computer.'),
-        m('li', 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
+        m('li', { id: warningId }, 'Your ordinary saved data stays on this computer. Other files inside the app are shared, so remove anything private first.'),
       ]) : null,
-    ]));
+    ]);
   },
 
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
   repositoryPanel(vnode, app) {
     const ui = vnode.state;
-    const effectBusy = ui.busyId === app.id || ui.repositoryUnconfirmed.has(app.id);
+    const readBusy = ui.busyId === app.id || ui.repositoryUnconfirmed.has(app.id);
+    const effectBusy = readBusy || needsCheck(app.id);
     const repo = ui.repositories[app.id];
     const panelAttrs = {
       role: 'region', 'aria-label': `History and Git for ${app.name}`, tabindex: '-1',
@@ -1779,7 +1721,7 @@ export const LibrarySection = {
             m('span.library-commit-message', [commit.safety ? m('span', { title: 'Private recovery checkpoint' }, 'safety · ') : null, commit.message || '(no message)']),
             m('span.muted', fmtWhen(commit.timestamp)),
             commit.safety ? null : m('button.library-btn', {
-              disabled: effectBusy,
+              disabled: readBusy,
               'aria-expanded': String(open),
               'aria-label': `${open ? 'Hide' : 'Show'} changes since ${commit.message || commit.oid.slice(0, 10)}`,
               onclick: () => LibrarySection.repositoryDiff(vnode, app, commit.oid),
@@ -1805,7 +1747,7 @@ export const LibrarySection = {
   /** @param {{ state: any, attrs: { send: Send } }} vnode @param {App} app */
   updateConflict(vnode, app) {
     const ui = vnode.state;
-    const effectBusy = ui.busyId === app.id || ui.unconfirmedApps.has(app.id);
+    const effectBusy = !!ui.busyId || needsCheck(app.id);
     return m('.library-update-conflict', { role: 'group', 'aria-live': 'assertive', 'aria-label': `Resolve update conflict for ${app.name}` }, [
       m('strong', 'You changed this app locally.'),
       m('p', 'Peerd will not overwrite your changes without asking. Keep a separate copy or replace your files.'),

@@ -586,7 +586,7 @@ export const InputBar = {
       const text = draft.text;
       if (!text || ui.busy || ui.unconfirmedSend) return;
       if (!canSubmit) {
-        if (setupPromptShown && unavailableCopy) {
+        if (setupPromptShown && unavailableCopy && composer.reason !== 'controller-not-ready') {
           ui.sendError = unavailableCopy;
           // EmptyState already shows the single Open settings setup route.
           ui.sendErrorAction = null;

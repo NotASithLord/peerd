@@ -854,10 +854,8 @@ export const EmptyState = {
   /** @param {EmptyStateVnode} vnode */
   view: ({ attrs, state: ui }) => {
     const { canSend, vaultLocked = false, onLockedSubmit, composer, send } = attrs;
-    // The home full-tab surface has room for a wider 3-across grid; the side
-    // panel stays 2-across (its column is narrow). One flag drives both the
-    // wider container and the 3-column track (CSS owns the actual widths).
     const isHome = attrs.surface === 'home';
+    const starting = composer?.reason === 'controller-not-ready';
     const prompts = promptsFor(attrs);
     const unconfirmed = hasUnconfirmedAgentSend(attrs.sessionId);
     const showPaths = !!canSend || (vaultLocked && typeof onLockedSubmit === 'function');
@@ -865,10 +863,9 @@ export const EmptyState = {
       class: isHome ? 'empty-state--home' : '',
       'data-active-tab-status': attrs.activeTabStatus ?? 'none',
     }, [
-    m('p', showPaths ? 'Peerd is ready.' : 'Provider setup needed.'),
-    m('p.muted', showPaths
-      ? 'Ask anything, or pick a path:'
-      : composerUnavailableCopy(composer)),
+    m('p', showPaths ? 'Peerd is ready.' : starting ? 'Peerd is starting up.' : 'Provider setup needed.'),
+    m('p.muted', showPaths ? 'Ask anything, or pick a path:'
+      : starting ? 'Your draft stays here.' : composerUnavailableCopy(composer)),
     showPaths
       ? m('.path-menu', { class: isHome ? 'path-menu--home' : '' }, prompts.map((p, i) => {
           const shown = ui.shown?.[i] ?? Infinity;
@@ -933,7 +930,7 @@ export const EmptyState = {
             ]),
           ]);
         }))
-      : m('button.primary', { onclick: () => openOptions('providers') }, 'Open settings'),
+      : starting ? null : m('button.primary', { onclick: () => openOptions('providers') }, 'Open settings'),
     ]));
   },
 };
