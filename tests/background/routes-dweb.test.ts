@@ -1294,12 +1294,10 @@ describe('dweb app store', () => {
     expect(replacement.files).toEqual({ 'i.html': 'upstream' });
     expect(order).toEqual(['lock-enter', 'fork-copy', 'replace-unlocked', 'lock-exit']);
   });
-  test('a failed forked update removes the local fork before returning', async () => {
+  test('a failed update removes the copy only if rollback succeeds', async () => {
     const deleted: string[] = [];
-    const { deps } = baseDeps({
-      appRegistry: {
-        get: async () => ({ id: 'a1', name: 'A', entryFile: 'i.html', tags: [], dweb: { git_oid: 'base' } }),
-      },
+    const failure = new Error('replacement failed');
+    const { deps, audits } = baseDeps({
       appClient: {
         opfsForApp: () => ({
           list: async () => [{ path: '/i.html' }],
@@ -1307,19 +1305,25 @@ describe('dweb app store', () => {
         }),
         create: async () => ({ id: 'fork-1', name: 'A: local fork' }),
         delete: async (id: string) => { deleted.push(id); return true; },
-        replaceVersionedFilesUnlocked: async () => { throw new Error('replacement failed'); },
+        replaceVersionedFilesUnlocked: async () => { throw failure; },
       },
-      repositories: {
-        statusApp: async () => ({ oid: 'local', branch: 'main', dirty: true }),
-        matches: async () => false,
-        fork: async () => ({ oid: 'local' }),
-      },
+      repositories: { matches: async () => false },
     });
-    expect(await makeDwebRoutes(deps)['dweb/app-update']({
-      appId: 'a1', strategy: 'fork', conflictToken: 0, files: { 'i.html': 'upstream' },
+    const update = makeDwebRoutes(deps)['dweb/app-update'];
+    const request = {
+      appId: 'a1', strategy: 'fork', files: { 'i.html': 'upstream' },
       entryFile: 'i.html', dweb: { version_id: 'v2' }, publicationGeneration: 1,
-    }, offscreenSender)).toEqual({ ok: false, error: 'replacement failed' });
+    };
+    expect(await update({ ...request, conflictToken: 0 }, offscreenSender))
+      .toEqual({ ok: false, error: 'replacement failed' });
     expect(deleted).toEqual(['fork-1']);
+
+    const receipt = { performed: true, outcomeKnown: false, outcomeKind: 'host-lost', retryable: false };
+    Object.assign(failure, receipt);
+    expect(await update({ ...request, conflictToken: 1 }, offscreenSender))
+      .toEqual({ ok: false, error: failure.message, ...receipt });
+    expect(deleted).toEqual(['fork-1']);
+    expect(audits.some((entry) => entry.type === 'dweb_app_updated')).toBe(false);
   });
   test('a failed fork cleanup retains explicit unknown custody', async () => {
     const { deps } = baseDeps({
