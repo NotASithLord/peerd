@@ -21,6 +21,8 @@ import { PacingBar } from './pacing-bar.js';
 import { TodoCard } from './todo-card.js';
 import { ActorFabric } from './actor-fabric.js';
 import { ContextInspector } from './context-inspector.js';
+import { VaultGate } from './vault-gate-lazy.js';
+import { ModalDialog } from '/shared/ui/dialog.js';
 import { composerForState, composerUnavailableCopy } from '../provider-readiness.js';
 
 // The transfer section's Blob + anchor pattern — the panel document is a
@@ -54,6 +56,16 @@ const saveJsonFile = (payload, filename) => {
  * @property {boolean} [inspectorOpen]       the context-inspector modal's open state
  * @property {Array<Record<string, any>>|null} [snapshots]  the inspector's fetched snapshots (null = loading)
  * @property {string|null} [snapshotsError]  why the fetch failed (locked vault, etc.), for an honest modal
+ * @property {boolean} [unlockPromptOpen]    in-place passcode prompt triggered when sending while locked
+ * @property {string|null} [lockedPromptDraft]  draft typed in locked composer while prompt is open
+ * @property {boolean} [unlockedFromThisPrompt] whether unlock succeeded through this dialog
+ * @property {{ text: string, nonce: number }|null} [adoptDraft] one-shot draft carry-over after unlock
+ * @property {number} [adoptDraftNonce]      monotone counter for adoptDraft
+ * @property {boolean} [mounted]             false once ChatView is removed
+ * @property {boolean} [vaultLocked]         tracked lock posture for in-flight exports
+ * @property {number} [lastUnlockedAt]       tracked unlock timestamp for in-flight exports
+ * @property {number} [unlockEpoch]          monotone counter bumped on lock/unlock
+ * @property {ChatViewVnode['attrs']} [latestAttrs] latest attrs for live page vault reads
  */
 
 /**
@@ -61,6 +73,7 @@ const saveJsonFile = (payload, filename) => {
  *   state: ChatState, send: Send, voiceManager: any, uiActions?: UiActions,
  *   surface?: string, activeTabStatus?: 'none'|'unknown'|'web'|'protected_private'|'protected_sensitive',
  *   holdNudges?: boolean,
+ *   getVaultSnapshot?: () => { locked: boolean, unlockedAt: number, unlockEpoch: number },
  * } }} ChatViewVnode
  */
 
@@ -74,12 +87,37 @@ export const ChatView = {
     vnode.state.hadMessages = (vnode.attrs.state?.session?.messages?.length ?? 0) > 0;
     vnode.state.hasObservedSession = vnode.state._sid != null;
     vnode.state.seenRecoveryIdsBySession = new Map();
+    vnode.state.unlockPromptOpen = false;
+    vnode.state.lockedPromptDraft = null;
+    vnode.state.unlockedFromThisPrompt = false;
+    vnode.state.adoptDraft = null;
+    vnode.state.adoptDraftNonce = 0;
+    vnode.state.mounted = true;
+    vnode.state.vaultLocked = Boolean(vnode.attrs.state?.vault && (!vnode.attrs.state.vault.initialized || vnode.attrs.state.vault.locked === true));
+    vnode.state.lastUnlockedAt = vnode.attrs.state?.vault?.unlockedAt ?? 0;
+    vnode.state.unlockEpoch = vnode.state.vaultLocked ? 0 : 1;
+    vnode.state.latestAttrs = vnode.attrs;
   },
 
   /** @param {ChatViewVnode} vnode */
-  view: ({ attrs: { state, send, voiceManager, uiActions, surface, activeTabStatus, holdNudges }, state: ui }) => {
-    const sid = state.session?.sessionId;
-    const messages = state.session?.messages ?? [];
+  onremove(vnode) {
+    vnode.state.mounted = false;
+    vnode.state.unlockEpoch = (vnode.state.unlockEpoch ?? 0) + 1;
+  },
+
+  /** @param {ChatViewVnode} vnode */
+  view: ({ attrs, state: ui }) => {
+    const { state, send, voiceManager, uiActions, surface, activeTabStatus, holdNudges } = attrs;
+    ui.latestAttrs = attrs;
+    const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
+    const unlockedAt = state?.vault?.unlockedAt ?? 0;
+    if (vaultLocked !== ui.vaultLocked || (!vaultLocked && unlockedAt && unlockedAt !== ui.lastUnlockedAt)) {
+      ui.vaultLocked = vaultLocked;
+      ui.lastUnlockedAt = unlockedAt;
+      ui.unlockEpoch = (ui.unlockEpoch ?? 0) + 1;
+    }
+    const sid = vaultLocked ? null : state.session?.sessionId;
+    const messages = vaultLocked ? [] : (state.session?.messages ?? []);
     const changedSession = sid !== ui._sid;
     const isUserVisibleSwitch = changedSession && ui.hasObservedSession && sid != null;
     if (sid !== ui._sid) {
@@ -98,7 +136,30 @@ export const ChatView = {
       && (isUserVisibleSwitch || !ui.hadMessages);
     if (messages.length > 0) ui.hadMessages = true;
     const composer = composerForState(state);
-    const canSend = !!composer.canSend;
+    const canSend = !vaultLocked && !!composer.canSend;
+    if (!vaultLocked && state.hydrated !== false) {
+      if (ui.unlockPromptOpen) ui.unlockPromptOpen = false;
+      if (ui.unlockedFromThisPrompt && ui.lockedPromptDraft) {
+        ui.adoptDraftNonce = (ui.adoptDraftNonce ?? 0) + 1;
+        ui.adoptDraft = { text: ui.lockedPromptDraft, nonce: ui.adoptDraftNonce };
+        ui.unlockedFromThisPrompt = false;
+        ui.lockedPromptDraft = null;
+        requestAnimationFrame(() => {
+          const field = document.querySelector('form.input-bar textarea');
+          if (field instanceof HTMLTextAreaElement && !field.disabled) field.focus();
+        });
+      } else {
+        ui.unlockedFromThisPrompt = false;
+        ui.lockedPromptDraft = null;
+      }
+    }
+    /** @param {{ text: string, goal?: boolean }} request */
+    const onLockedSubmit = ({ text }) => {
+      ui.lockedPromptDraft = text;
+      ui.unlockedFromThisPrompt = false;
+      ui.unlockPromptOpen = true;
+      m.redraw();
+    };
     // Fingerprint of the settings that shape the model-picker options. The
     // side panel gets live settings pushes (e.g. editing the OpenRouter
     // curated set in Settings while this chat stays open), so when this key
@@ -116,6 +177,9 @@ export const ChatView = {
       state.providers?.configRevision ?? 0,
       canSend ? '1' : '0',
     ].join('|');
+    const voiceCapability = detectVoiceCapability('auto', {
+      moonshineHostAvailable: state.capabilities?.moonshineVoiceHost?.status === 'available',
+    });
     const showVoiceOnboarding = !!state.settings
       && !state.settings.voiceOnboardingDismissed
       && !state.settings.voiceEnabled
@@ -125,16 +189,14 @@ export const ChatView = {
       // The surface shows another one-time card (the first tab prompts).
       && !holdNudges
       && messages.length === 0
-      && detectVoiceCapability('auto', {
-        moonshineHostAvailable: state.capabilities?.moonshineVoiceHost?.status === 'available',
-      }).engine !== null;
+      && voiceCapability.engine !== null;
 
     return m('.chat-view', [
       // Inline banner on the latest error from the SW. Sticks until the next
       // send (turn/streaming) or a chat switch (state push) clears lastError.
       // role=alert: a screen reader hears the mapped copy when it lands, so
       // the transcript's settle announcer only says that the turn failed.
-      state.lastError ? m('.error-banner', { role: 'alert' }, [
+      !vaultLocked && state.lastError ? m('.error-banner', { role: 'alert' }, [
         m('span', mapError(state.lastError)),
         // why conditional: only offer "Open settings" when Settings can
         // actually fix it (key/auth → providers, spend limit → costs). A
@@ -152,7 +214,7 @@ export const ChatView = {
       // Rate-limit retry indicator. Without this the retry is a blank
       // spinner — the user thinks it's broken and keeps re-sending (which
       // aborts the retry), so the error never surfaces. Make it loud.
-      state.rateLimit ? m('.rate-limit-banner', { role: 'status' }, [
+      !vaultLocked && state.rateLimit ? m('.rate-limit-banner', { role: 'status' }, [
         m('span.rl-spinner', { 'aria-hidden': 'true' }, '⏳'),
         m('span',
           `Rate limited — retrying${state.rateLimit.attempt ? ` (attempt ${state.rateLimit.attempt})` : ''}. `
@@ -161,39 +223,37 @@ export const ChatView = {
       ]) : null,
 
       // why: a deliberate site pause must remain visible and stoppable.
-      m(PacingBar, { pacing: state.pacing, send }),
+      !vaultLocked ? m(PacingBar, { pacing: state.pacing, send }) : null,
 
       // Goal mode (the mode-row Goal toggle) — a persistent "running · turn N ·
       // Stop" bar while THIS chat's autonomous goal run is live (each chat owns
       // its own run; a run in another chat shows its bar there). Self-hides
       // otherwise.
-      m(GoalBar, { goal: state.goalRuns?.[state.session?.sessionId ?? ''], send }),
+      !vaultLocked ? m(GoalBar, { goal: state.goalRuns?.[state.session?.sessionId ?? ''], send }) : null,
 
       // The goal run's plan-of-record (session.todos, the todo_* tools) — the
       // visible checklist that ticks as the run works. Renders straight off
       // the session snapshot; stays up after the run ends as its receipt.
-      m(TodoCard, {
+      !vaultLocked ? m(TodoCard, {
         todos: /** @type {any} */ (state.session)?.todos,
         active: !!state.goalRuns?.[state.session?.sessionId ?? '']?.active,
-      }),
+      }) : null,
 
-      // The Actor Fabric unifies the previously separate background-task bar,
-      // bound-actor cards, and spawned streams into one live topology. It is a
-      // projection only. Transcript cards remain the durable chronological
-      // receipt, and the fabric self-hides when this chat has no isolated work running.
-      m(ActorFabric, {
+      // Live Actor Fabric projection (self-hides when no isolated work runs).
+      !vaultLocked ? m(ActorFabric, {
         session: state.session,
         actors: state.actors,
         spawned: state.spawned,
         asyncTasks: state.asyncTasks,
-      }),
+      }) : null,
 
-      showVoiceOnboarding ? m(VoiceOnboardingCard, { send }) : null,
-
-      messages.length === 0 ? m(EmptyState, {
-        canSend, composer, send, surface, activeTabStatus, sessionId: sid,
-        actorExecution: state.capabilities?.actorExecution,
-      })
+      vaultLocked || messages.length === 0 ? m('.chat-empty-scroll', [
+        showVoiceOnboarding ? m(VoiceOnboardingCard, { send, capability: voiceCapability }) : null,
+        m(EmptyState, {
+          canSend, vaultLocked, onLockedSubmit, composer, send, surface, activeTabStatus, sessionId: sid,
+          actorExecution: state.capabilities?.actorExecution,
+        }),
+      ])
         : m(MessageList, {
             sessionId: state.session?.sessionId, followSequence: ui.sendSequence,
             announceOnMount,
@@ -236,14 +296,11 @@ export const ChatView = {
       // on a fresh chat it sets provider+model for the next send; mid-session
       // it switches the model on THIS session (model-only, same provider). The
       // component self-hides unless there are 2+ choices.
-      !state.vault?.locked
+      !vaultLocked
         ? m(ModelPicker, { send, sessionId: state.session?.sessionId, optionsKey: modelOptionsKey })
         : null,
 
-      // Feature 03: the Plan/Act permission selector. Lives in the chat
-      // context (not the global header — the TopBar is icon-budget-bound)
-      // right above the input, where the authority it grants is exercised.
-      m('.chat-mode-row', [
+      !vaultLocked ? m('.chat-mode-row', [
         m(ModeSelector, { permission: state.session?.permission, send }),
         // Reasoning-effort dial — same control family as Plan/Act ("how
         // the agent works"), so it sits beside it. Hidden while reasoning
@@ -294,27 +351,35 @@ export const ChatView = {
           ui.debugMenuOpen ? m('.debug-menu-backdrop', {
             onclick: () => { ui.debugMenuOpen = false; },
           }) : null,
-          ui.debugMenuOpen ? m('.debug-menu', [
-            m('button.debug-menu-item', {
-              onclick: async () => {
-                ui.debugMenuOpen = false;
-                const sessionId = state.session?.sessionId;
-                const reply = await send({ type: 'session/debugBundle', sessionId });
-                if (!reply?.ok) return;
-                saveJsonFile(reply.bundle, `peerd-debug-${String(sessionId).slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`);
-              },
-            }, 'export debug bundle (.json)'),
-            m('button.debug-menu-item', {
-              onclick: async () => {
-                ui.debugMenuOpen = false;
-                const sessionId = state.session?.sessionId;
-                const reply = await send({ type: 'session/debugBundle', sessionId });
-                if (!reply?.ok) return;
-                // why converted HERE: bundleToOtlp is pure, so the second
-                // format costs no second route and no SW round trip.
-                saveJsonFile(bundleToOtlp(reply.bundle), `peerd-trace-${String(sessionId).slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`);
-              },
-            }, 'export OTel trace (.json)'),
+          ui.debugMenuOpen ? (() => {
+            const readVault = () => {
+              const snap = ui.latestAttrs?.getVaultSnapshot?.();
+              if (snap) return snap;
+              const v = ui.latestAttrs?.state?.vault;
+              const locked = Boolean(v && (!v.initialized || v.locked === true));
+              return { locked, unlockedAt: locked ? 0 : (v?.unlockedAt ?? 0), unlockEpoch: ui.unlockEpoch ?? 0 };
+            };
+            /** @param {'json'|'otlp'} format */
+            const exportDebug = async (format) => {
+              ui.debugMenuOpen = false;
+              const sessionId = state.session?.sessionId;
+              const epoch = ui.unlockEpoch ?? 0;
+              const start = readVault();
+              const ok = () => {
+                if (ui.mounted !== true || ui.unlockEpoch !== epoch || ui.vaultLocked) return false;
+                const cur = readVault();
+                return !cur.locked && cur.unlockedAt === start.unlockedAt && cur.unlockEpoch === start.unlockEpoch;
+              };
+              if (!ok()) return;
+              const reply = await send({ type: 'session/debugBundle', sessionId });
+              if (!reply?.ok || !ok()) return;
+              const data = format === 'otlp' ? bundleToOtlp(reply.bundle) : reply.bundle;
+              const stem = format === 'otlp' ? 'peerd-trace' : 'peerd-debug';
+              saveJsonFile(data, `${stem}-${String(sessionId).slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`);
+            };
+            return m('.debug-menu', [
+              m('button.debug-menu-item', { onclick: () => exportDebug('json') }, 'export debug bundle (.json)'),
+              m('button.debug-menu-item', { onclick: () => exportDebug('otlp') }, 'export OTel trace (.json)'),
             state.settings?.devMode ? m('button.debug-menu-item', {
               onclick: async () => {
                 ui.debugMenuOpen = false;
@@ -331,9 +396,10 @@ export const ChatView = {
                 m.redraw();
               },
             }, 'context inspector') : null,
-          ]) : null,
+          ]);
+          })() : null,
         ]) : null,
-      ]),
+      ]) : null,
 
       // (The per-chat usage chip lives inside the InputBar action row,
       // next to the mic/Send buttons — feature 06.)
@@ -341,7 +407,46 @@ export const ChatView = {
         state, send, voiceManager, onSubmit: () => { ui.sendSequence += 1; },
         goalArmed: ui.goalArmed,
         onGoalSent: () => { ui.goalArmed = false; },
+        onLockedSubmit: vaultLocked ? onLockedSubmit : undefined,
+        adoptDraft: ui.adoptDraft,
+        setupPromptShown: !vaultLocked && messages.length === 0 && !canSend,
       }),
+
+      ui.unlockPromptOpen && vaultLocked ? (() => {
+        const promptDraft = ui.lockedPromptDraft;
+        const closePrompt = () => {
+          ui.unlockPromptOpen = false;
+          ui.unlockedFromThisPrompt = false;
+          ui.lockedPromptDraft = null;
+        };
+        return m(ModalDialog, {
+          class: 'vault-prompt-backdrop',
+          'aria-label': state.vault?.initialized ? 'Unlock your agent' : 'Set up your agent',
+          onclose: closePrompt,
+          fallbackFocus: () => {
+            const composerEl = document.querySelector('.input-bar textarea');
+            if (composerEl instanceof HTMLElement && !/** @type {HTMLTextAreaElement} */ (composerEl).disabled) {
+              composerEl.focus({ preventScroll: true });
+            }
+          },
+        }, m('.vault-prompt-card', [
+          m(VaultGate, {
+            state,
+            send,
+            promptScope: 'agent',
+            onUnlocked: () => {
+              ui.unlockPromptOpen = false;
+              ui.unlockedFromThisPrompt = true;
+              if (promptDraft) ui.lockedPromptDraft = promptDraft;
+              m.redraw();
+            },
+          }),
+          m('.vault-prompt-actions', m('button.secondary', {
+            type: 'button',
+            onclick: closePrompt,
+          }, 'Cancel')),
+        ]));
+      })() : null,
 
       // The context inspector modal (devMode, opened from the debug menu).
       ui.inspectorOpen ? m(ContextInspector, {
@@ -516,16 +621,37 @@ const ModelPicker = {
   },
 };
 
+/** @param {{ webSpeech?: boolean, moonshine?: boolean, cloudVendor?: string | null }} capability */
+const voiceOnboardingCopy = (capability) => {
+  const hasWebSpeech = !!capability?.webSpeech;
+  const hasLocal = !!capability?.moonshine;
+  const remoteWebSpeech = hasWebSpeech && capability?.cloudVendor !== null;
+  if (hasWebSpeech && hasLocal) {
+    return remoteWebSpeech
+      ? 'Talk to Peerd instead of typing. Built-in speech recognition sends '
+        + 'your audio to the browser\'s speech service, or you can download on-device '
+        + 'recognition in Settings to keep audio on this computer.'
+      : 'Talk to Peerd instead of typing. Built-in speech recognition keeps '
+        + 'your audio on this computer, or you can download on-device recognition in Settings.';
+  }
+  if (hasWebSpeech) {
+    return remoteWebSpeech
+      ? 'Talk to Peerd instead of typing. Built-in speech recognition sends '
+        + 'your audio to the browser\'s speech service.'
+      : 'Talk to Peerd instead of typing. Built-in speech recognition keeps '
+        + 'your audio on this computer.';
+  }
+  return 'Talk to Peerd instead of typing. On-device speech recognition '
+    + 'downloads once in Settings and keeps your audio on this computer.';
+};
+
 const VoiceOnboardingCard = {
-  /** @param {{ attrs: { send: Send } }} vnode */
-  view: ({ attrs: { send } }) => m('.onboarding-card', [
+  /** @param {{ attrs: { send: Send, capability?: { webSpeech?: boolean, moonshine?: boolean, cloudVendor?: string | null } } }} vnode */
+  view: ({ attrs: { send, capability = {} } }) => m('.onboarding-card', [
     m('h3', 'Try voice input'),
-    m('p.muted',
-      'Talk to peerd instead of typing. The Settings page lists what\'s '
-      + 'available in this browser — fully-local Moonshine when vendored, '
-      + 'or the browser\'s built-in Web Speech API as a fallback.'),
+    m('p.muted', voiceOnboardingCopy(capability)),
     m('.onboarding-actions', [
-      m('button', {
+      m('button.primary', {
         // Deep-link straight to the Voice page — this card is ABOUT
         // voice; the providers default would strand the user.
         onclick: () => openOptions('voice'),
@@ -554,8 +680,8 @@ const STARTER_PROMPTS = [
   { type: 'ask', label: 'Ask', text: 'What can you do?' },
   { type: 'web', label: 'Browse', text: 'Open Hacker News and summarize the top 5 stories.' },
   { type: 'notebook', label: 'Notebook', text: 'Make a notebook on Bitcoin halving math, with a chart.' },
-  { type: 'pod', label: 'Pod', text: 'Create a Pod and demonstrate files, a pipeline, JavaScript, and WASI.' },
-  { type: 'vm', label: 'Linux VM', text: 'Spin up a Linux VM and run `python3 --version`.' },
+  { type: 'pod', label: 'Pod', text: 'Create a Pod and run files and scripts.' },
+  { type: 'vm', label: 'Linux VM', text: 'Start a Linux VM and check the Python version.' },
   { type: 'app', label: 'App', text: 'Build me a drum machine I can play in the browser.' },
 ];
 
@@ -574,9 +700,9 @@ export const promptsFor = (attrs) => {
       : prompt));
   }
   const protectedCopy = attrs.activeTabStatus === 'protected_private'
-    ? 'This private-network page is protected. peerd will not read or automate it.'
+    ? 'This private-network page is protected. Peerd will not read or automate it.'
     : attrs.activeTabStatus === 'protected_sensitive'
-      ? 'This sensitive page is protected. peerd will not read or automate it.'
+      ? 'This sensitive page is protected. Peerd will not read or automate it.'
       : null;
   if (!protectedCopy) return STARTER_PROMPTS;
   return STARTER_PROMPTS.map((prompt) => (prompt.type === 'web'
@@ -588,13 +714,10 @@ export const promptsFor = (attrs) => {
 // (currentColor): conceptual paths (ask / web) are stroked LINE icons in
 // the same voice as the composer's send/clip glyphs; the engine
 // sandboxes wear the LOGO of the tech they run (Notebook → JS, VM → Linux/
-// Tux, Pod → terminal, App → HTML5) so the kind reads at a glance. The glyph + label carry
-// the path's module accent PERMANENTLY (cyan/green/amber). why: owner
-// override (2026-06-21) — this menu is a deliberate, wayfinding-first
-// departure from the "one rainbow accent on monochrome" brand rule; the
-// tile background + outline stay grey so color doesn't run away with the
-// surface. One glyph per TYPE, so the two "App" prompts share the HTML5
-// mark, etc.
+// Tux, Pod → terminal, App → HTML5) so the kind reads at a glance. The glyph
+// and the label take the one accent color (--accent); the tile fill and
+// outline stay neutral. One glyph per TYPE, so the two "App" prompts share
+// the HTML5 mark, etc.
 /** @param {...any} children */
 const pathIcon = (...children) => m('svg', {
   viewBox: '0 0 24 24', width: 28, height: 28, fill: 'none',
@@ -668,15 +791,15 @@ export const PATH_TYPE = { ms: 18, start: 980, cascade: 90 };
  * @property {boolean[]} started
  */
 
-/** @typedef {{ state: EmptyState_State, attrs: { canSend?: boolean, composer?: any, send: Send, sessionId?: string|null, surface?: string, activeTabStatus?: 'none'|'unknown'|'web'|'protected_private'|'protected_sensitive', actorExecution?: { status?: string } } }} EmptyStateVnode */
+/** @typedef {{ state: EmptyState_State, attrs: { canSend?: boolean, vaultLocked?: boolean, onLockedSubmit?: (req: { text: string, goal?: boolean }) => void, composer?: any, send: Send, sessionId?: string|null, surface?: string, activeTabStatus?: 'none'|'unknown'|'web'|'protected_private'|'protected_sensitive', actorExecution?: { status?: string } } }} EmptyStateVnode */
 
 // Arm the one-shot type-in (step 3) for every card. Idempotent via
 // `ui.armed`, so the redraw-driven onupdate can't re-trigger it; only runs
-// once the menu is actually shown (canSend) AND motion is allowed.
+// once the menu is actually shown (canSend || vaultLocked) AND motion is allowed.
 /** @param {EmptyStateVnode} vnode */
 const armReveal = (vnode) => {
   const ui = vnode.state;
-  if (ui.armed || reducedMotion() || !vnode.attrs.canSend) return;
+  if (ui.armed || reducedMotion() || (!vnode.attrs.canSend && !vnode.attrs.vaultLocked)) return;
   ui.armed = true;
   promptsFor(vnode.attrs).forEach((p, i) => {
     const text = p.text;
@@ -730,22 +853,23 @@ export const EmptyState = {
   },
   /** @param {EmptyStateVnode} vnode */
   view: ({ attrs, state: ui }) => {
-    const { canSend, composer, send } = attrs;
+    const { canSend, vaultLocked = false, onLockedSubmit, composer, send } = attrs;
     // The home full-tab surface has room for a wider 3-across grid; the side
     // panel stays 2-across (its column is narrow). One flag drives both the
     // wider container and the 3-column track (CSS owns the actual widths).
     const isHome = attrs.surface === 'home';
     const prompts = promptsFor(attrs);
     const unconfirmed = hasUnconfirmedAgentSend(attrs.sessionId);
+    const showPaths = !!canSend || (vaultLocked && typeof onLockedSubmit === 'function');
     return m('.placeholder', m('.empty-state', {
       class: isHome ? 'empty-state--home' : '',
       'data-active-tab-status': attrs.activeTabStatus ?? 'none',
     }, [
-    m('p', canSend ? 'peerd is ready.' : 'Provider setup needed.'),
-    m('p.muted', canSend
-      ? 'Ask anything — or pick a path:'
+    m('p', showPaths ? 'Peerd is ready.' : 'Provider setup needed.'),
+    m('p.muted', showPaths
+      ? 'Ask anything, or pick a path:'
       : composerUnavailableCopy(composer)),
-    canSend
+    showPaths
       ? m('.path-menu', { class: isHome ? 'path-menu--home' : '' }, prompts.map((p, i) => {
           const shown = ui.shown?.[i] ?? Infinity;
           const done = shown >= p.text.length;
@@ -772,6 +896,10 @@ export const EmptyState = {
             disabled: blocked || actorUnavailable || ui.busy || unconfirmed,
             onclick: async () => {
               if (ui.busy) return;
+              if (vaultLocked && typeof onLockedSubmit === 'function') {
+                onLockedSubmit({ text: p.text, goal: false });
+                return;
+              }
               ui.busy = true;
               const operationId = `send.${Date.now().toString(36)}.${crypto.randomUUID()}`;
               const pending = {
@@ -805,7 +933,7 @@ export const EmptyState = {
             ]),
           ]);
         }))
-      : m('button', { onclick: () => openOptions('providers') }, 'Open settings'),
+      : m('button.primary', { onclick: () => openOptions('providers') }, 'Open settings'),
     ]));
   },
 };

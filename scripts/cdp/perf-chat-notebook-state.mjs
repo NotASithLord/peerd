@@ -115,7 +115,7 @@ export const PERF_CHAT_NOTEBOOK_STATES = [
         try {
           if (home) {
             await home.send('Page.navigate', { url: 'about:blank' }).catch(() => {});
-            home.close();
+            await home.close();
             await ctx.page.send('Page.navigate', { url: panelUrl });
             await ctx.page.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS);
             const restored = await waitFor(() => evalIn(ctx.page, `!!document.querySelector('form.input-bar textarea')`), { budgetMs: 20_000 });

@@ -50,11 +50,10 @@ describe('home.actors', () => {
     try {
       expect(root.querySelectorAll('.actor-space-room').length).toBe(1);
       expect(root.querySelectorAll('.actor-space-node').length).toBe(3);
-      const stats = root.querySelectorAll('.actor-space-stat');
-      expect(stats[0].querySelector('strong')?.textContent).toBe('1');
-      expect(stats[0].querySelector('span')?.textContent).toBe('orchestrator');
-      expect(stats[1].querySelector('strong')?.textContent).toBe('2');
-      expect(stats[1].querySelector('span')?.textContent).toBe('isolated actors');
+      // One plain line of totals, not three stat cards.
+      expect(root.querySelector('.actor-space-summary')?.textContent).toBe('1 orchestrator · 2 isolated actors');
+      expect(root.querySelector('.actor-space-stat')).toBe(null);
+      expect(root.textContent?.includes('Live instance map')).toBe(false);
       expect(root.querySelector('.actor-space-node.is-bound')).toBeTruthy();
       expect(root.querySelector('.actor-space-node.is-subactor')).toBeTruthy();
 
@@ -147,7 +146,8 @@ describe('home.actors', () => {
     }) });
     await flush();
     try {
-      expect(root.querySelector('.actor-space-empty')?.textContent).toContain('The instance is quiet');
+      expect(root.querySelector('.empty-state')?.textContent).toBe('Nothing is running.');
+      expect(root.querySelector('.actor-space-summary')?.textContent).toBe('0 orchestrators · 0 isolated actors');
       expect(root.textContent).toContain('Every active orchestrator');
     } finally {
       m.mount(root, null);

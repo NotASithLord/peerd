@@ -28,7 +28,7 @@ export const GitCredentialsSection = {
       const r = await vnode.attrs.send({ type: 'git-cred/list' });
       if (r?.ok && Array.isArray(r.hosts)) vnode.state.hosts = r.hosts;
       else if (vnode.state.hosts === null) vnode.state.hosts = [];
-      if (r && !r.ok && r.error === 'locked') vnode.state.msg = { ok: false, text: 'Vault is locked — unlock in the peerd panel first.' };
+      if (r && !r.ok && r.error === 'locked') vnode.state.msg = { ok: false, text: 'Vault is locked - unlock in the Peerd panel first.' };
       m.redraw();
       return r;
     } catch {
@@ -42,7 +42,7 @@ export const GitCredentialsSection = {
       mutationFailureCopy(reply, {
         action, fallback: 'The Git credential could not be changed.',
         messages: {
-          locked: 'Vault is locked; unlock in the peerd panel first.',
+          locked: 'Vault is locked; unlock in the Peerd panel first.',
           'bad-host': 'Enter a real host like github.com (no localhost or IPs).',
           'bad-token': 'Paste a complete token (no spaces).',
         },
@@ -108,7 +108,7 @@ export const GitCredentialsSection = {
         'Tokens for private GitHub/GitLab repositories in WebVMs, Apps, Notebooks, and Pods. Each is '
         + 'encrypted in the same vault as your API keys, decrypted only for a clone, fetch, or push request to that host, '
         + 'bound to its host, and ', m('strong', 'never shown to the agent or the VM'),
-        '. peerd only sends it to that exact host over HTTPS (redirects are refused), '
+        '. Peerd only sends it to that exact host over HTTPS (redirects are refused), '
         + 'so it can’t leak elsewhere.',
       ]),
 
@@ -157,7 +157,7 @@ export const GitCredentialsSection = {
             placeholder: 'paste token…', value: ui.tokenInput, disabled: ui.busy || !!ui.uncertain,
             oninput: (/** @type {any} */ e) => { ui.tokenInput = e.target.value; },
           }),
-          m('button', {
+          m('button.primary', {
             type: 'submit',
             disabled: ui.busy || (ui.uncertain && ui.uncertain.kind !== 'save')
               || (!ui.uncertain && (!ui.hostInput.trim() || !ui.tokenInput.trim())),

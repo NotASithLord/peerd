@@ -22,7 +22,7 @@ const arg = (flag) => {
   return i >= 0 ? process.argv[i + 1] : null;
 };
 const only = (arg('only') || '').split(',').map((s) => s.trim()).filter(Boolean);
-const visualStates = STATES.filter((s) => s.kind === 'visual' && (!only.length || only.includes(s.name)));
+const visualStates = STATES.filter((s) => (s.kind === 'visual' || s.visual === true) && (!only.length || only.includes(s.name)));
 const selectedStates = visualStates.map((state) => state.name);
 if (!visualStates.length) {
   console.error('[vs-base] no visual states selected');
@@ -113,7 +113,7 @@ const materialiseBase = () => {
     // executable fixtures from the head. Re-read Git even for a reused worktree.
     const fixtureSources = {};
     const fixtureFiles = git('ls-tree', '-r', '--name-only', baseRef, '--', 'extension/tests/fixtures').split('\n');
-    for (const name of ['starters.js', 'explore.js', 'contacts.js']) {
+    for (const name of ['explore.js', 'contacts.js']) {
       const path = `extension/tests/fixtures/${name}`;
       fixtureSources[name] = fixtureFiles.includes(path) ? git('show', `${baseRef}:${path}`) : '';
     }

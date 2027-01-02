@@ -4,6 +4,8 @@ import {
   createFeatureLeaseCoordinator,
   FEATURE_LEASE_INTENT_KEY,
   FEATURE_LEASE_SCOPES,
+  LOCK_RETAINED_LEASE_SCOPES,
+  VAULT_FREE_LEASE_SCOPES,
 } from './feature-lease-coordinator.js';
 import {
   FEATURE_LEASE_HOST_PROTOCOL,
@@ -12,6 +14,8 @@ import {
 import { makeSerialLane, withDeadline } from '../shared/cold-util.js';
 
 const OFFSCREEN_SCOPES = new Set(OFFSCREEN_FEATURE_LEASE_SCOPES);
+const VAULT_FREE = new Set(VAULT_FREE_LEASE_SCOPES);
+const LOCK_RETAINED = new Set(LOCK_RETAINED_LEASE_SCOPES);
 export const FEATURE_HOST_RETIREMENT_KEY = 'feature-leases.host-retirement.v1';
 const HOST_RETIREMENT_SCHEMA = 1;
 const LEASE_KEYS = Object.freeze([
@@ -277,9 +281,13 @@ export const createProductionFeatureLeaseRuntime = ({
     const status = await readHost(false).catch(() => null);
     if (!status) return [];
     const wanted = new Set(scopes);
+    const active = coordinator.snapshot().leases;
     const results = [];
     for (const lease of status.leases ?? []) {
-      if (!wanted.has(lease?.scope)) continue;
+      const cur = active[lease?.scope];
+      if (!wanted.has(lease?.scope) || (cur?.status === 'active'
+          && cur.leaseId === lease.leaseId && cur.generation === lease.generation
+          && cur.hostEpoch === lease.hostEpoch)) continue;
       results.push(await hostEffect(() => sendHostMessage({
         type: 'feature-lease/host-stop',
         protocol: FEATURE_LEASE_HOST_PROTOCOL,
@@ -323,6 +331,8 @@ export const createProductionFeatureLeaseRuntime = ({
     return false;
   };
 
+  const retireError = (/** @type {string} */ code, /** @type {unknown} */ cause) =>
+    Object.assign(new Error(code, { cause }), { code, outcomeKnown: false });
   /**
    * A durable retirement marker is stronger than an ordinary host-loss hint:
    * an unreadable status cannot prove that the effectful renderer disappeared,
@@ -341,7 +351,7 @@ export const createProductionFeatureLeaseRuntime = ({
       const status = present === true ? await readHost(false).catch(() => null) : null;
       if (typeof status?.hostEpoch === 'string' && status.hostEpoch !== hostEpoch) {
         coordinator.confirmHostRetired(hostEpoch);
-        return true;
+        return false;
       }
       try {
         await hostEffect(closeOffscreen, 'close');
@@ -350,11 +360,7 @@ export const createProductionFeatureLeaseRuntime = ({
         if (residentHostEpoch === hostEpoch) residentHostEpoch = null;
         return true;
       } catch (cause) {
-        if (attempt + 1 >= attempts) {
-          throw Object.assign(new Error('feature-host-retirement-failed', { cause }), {
-            code: 'feature-host-retirement-failed', outcomeKnown: false,
-          });
-        }
+        if (attempt + 1 >= attempts) throw retireError('feature-host-retirement-failed', cause);
         await wait(Math.min(500, 50 * (2 ** attempt)));
       }
     }
@@ -382,18 +388,14 @@ export const createProductionFeatureLeaseRuntime = ({
               await wait(Math.min(500, 50 * (2 ** attempt)));
               continue;
             }
-            throw Object.assign(new Error('feature-host-retirement-failed', {
-              cause: retirementCause,
-            }), { code: 'feature-host-retirement-failed', outcomeKnown: false });
+            throw retireError('feature-host-retirement-failed', retirementCause);
           }
         }
         try {
           await retirementStore(() => store.set(FEATURE_HOST_RETIREMENT_KEY, null));
         } catch (clearCause) {
           hostRetirementLoaded = false;
-          throw Object.assign(new Error('feature-host-retirement-clear-failed', {
-            cause: clearCause,
-          }), { code: 'feature-host-retirement-clear-failed', outcomeKnown: false });
+          throw retireError('feature-host-retirement-clear-failed', clearCause);
         }
         hostRetirement = null;
         hostRetirementLoaded = true;
@@ -463,7 +465,8 @@ export const createProductionFeatureLeaseRuntime = ({
       pending.delete(scope);
       const state = work.get(scope);
       const posture = coordinator.snapshot();
-      const cancelled = retryTokens.get(scope) !== state.token || posture.locked
+      const cancelled = retryTokens.get(scope) !== state.token
+        || (posture.locked && !VAULT_FREE.has(scope))
         || posture.disabled.includes(scope);
       if (cancelled || state.attempts >= recoveryAttempts) {
         state.result = Object.freeze({ ok: false, outcomeKnown: true, scope,
@@ -493,11 +496,14 @@ export const createProductionFeatureLeaseRuntime = ({
       && typeof state?.poisonedHostEpoch === 'string')
     .map(([, state]) => /** @type {string} */ (state.poisonedHostEpoch)))];
 
+  const dropDurable = (/** @type {readonly any[]} */ items) => {
+    for (const item of items) durableScopes.delete(item.scope);
+  };
   const retirePoisoned = async () => {
     const retirements = [];
     for (const hostEpoch of poisonedEpochs()) {
       const affected = coordinator.hostLost(hostEpoch);
-      for (const item of affected) durableScopes.delete(item.scope);
+      dropDurable(affected);
       if (affected.length > 0) await retireHost(hostEpoch);
       retirements.push(Object.freeze({ hostEpoch, affected }));
     }
@@ -535,7 +541,7 @@ export const createProductionFeatureLeaseRuntime = ({
   const finishLock = async (/** @type {Promise<any[]>} */ resultsPromise) => {
     const results = await resultsPromise;
     const retirements = await retirePoisoned();
-    await stopOrphans(OFFSCREEN_FEATURE_LEASE_SCOPES);
+    await stopOrphans(OFFSCREEN_FEATURE_LEASE_SCOPES.filter((scope) => !LOCK_RETAINED.has(scope)));
     await closeIdleHost();
     return Object.freeze({ results, retirements });
   };
@@ -567,7 +573,7 @@ export const createProductionFeatureLeaseRuntime = ({
       else scopeUsers.set(scope, remaining);
       if (acquired && remaining === 0) {
         const finished = await hostLane(async () => {
-          if (!durableScopes.has(scope)) {
+          if (!durableScopes.has(scope) && (scopeUsers.get(scope) ?? 0) === 0) {
             return revokeUnsafe(scope, 'feature-disabled');
           }
           return null;
@@ -584,20 +590,9 @@ export const createProductionFeatureLeaseRuntime = ({
     return results;
   };
 
-  const reconcileUnsafe = async () => {
-    const results = rememberDurable(await coordinator.reconcile());
-    const stored = await store.get(FEATURE_LEASE_INTENT_KEY).catch(() => null);
-    const intended = new Set((stored?.intents ?? []).map((/** @type {any} */ item) => item?.scope));
-    const status = await readHost(false).catch(() => null);
-    for (const lease of status?.leases ?? []) {
-      if (lease?.orphaned !== true || intended.has(lease.scope)) continue;
-      await hostEffect(() => sendHostMessage({
-        type: 'feature-lease/host-stop', protocol: FEATURE_LEASE_HOST_PROTOCOL, lease,
-      }), 'stop').catch(() => null);
-    }
-    await closeIdleHost();
-    return results;
-  };
+  const retireUnknownStart = (/** @type {any[]} */ results, /** @type {string} */ reason) =>
+    results.some((r) => r?.outcomeKnown === false && OFFSCREEN_SCOPES.has(r?.scope))
+      ? retireActiveHost(reason) : undefined;
 
   const acquireUnsafe = async (/** @type {string} */ scope, /** @type {any} */ options = {}) => {
     let result = await coordinator.acquire(scope, { ...options, durable: true });
@@ -665,38 +660,50 @@ export const createProductionFeatureLeaseRuntime = ({
     void finished.then(clear, clear);
     return finished;
   };
+  let lockEpoch = 0;
   const lock = async () => {
-    for (const scope of FEATURE_LEASE_SCOPES) cancelRecovery(scope);
-    durableScopes.clear();
+    lockEpoch += 1;
+    for (const scope of FEATURE_LEASE_SCOPES) {
+      if (!LOCK_RETAINED.has(scope)) {
+        cancelRecovery(scope);
+        durableScopes.delete(scope);
+      }
+    }
     const results = coordinator.lock();
     const finished = await hostLane(() => finishLock(results));
     await recoverRetired(finished.retirements);
     return finished.results;
   };
-  const reconcile = () => hostLane(async () => {
-    await settleRetirement();
-    return reconcileUnsafe();
-  });
+  const reconcile = async () => {
+    // why: saved dweb recovery must release hostLane before starting scopes.
+    await hostLane(settleRetirement);
+    const results = rememberDurable(await coordinator.reconcile());
+    await retireUnknownStart(results, 'feature-reconcile-start-outcome-unknown');
+    await hostLane(async () => {
+      const stored = await store.get(FEATURE_LEASE_INTENT_KEY).catch(() => null);
+      const intended = new Set((stored?.intents ?? []).map((/** @type {any} */ i) => i?.scope));
+      const status = await readHost(false).catch(() => null);
+      for (const lease of status?.leases ?? []) {
+        if (lease?.orphaned !== true || intended.has(lease.scope)) continue;
+        await hostEffect(() => sendHostMessage({
+          type: 'feature-lease/host-stop', protocol: FEATURE_LEASE_HOST_PROTOCOL, lease,
+        }), 'stop').catch(() => null);
+      }
+      await closeIdleHost();
+    });
+    return results;
+  };
   const runTransition = async (/** @type {'initialize'|'unlock'|'resume'} */ transition,
     /** @type {{dwebEnabled?:boolean}} */ options = {}) => {
-    // Scope lanes serialize startup. Keep slow dweb identity/network work
-    // outside the host lane so it cannot block the controller's first turn.
-    if (options.dwebEnabled) {
-      await hostLane(() => settleRetirement());
-    }
+    if (options.dwebEnabled) await hostLane(settleRetirement);
     const results = rememberDurable(await coordinator.runTransition(transition, options));
-    if (results.some((result) => result?.outcomeKnown === false
-        && OFFSCREEN_SCOPES.has(result?.scope))) {
-      await retireActiveHost('feature-transition-start-outcome-unknown');
-    }
+    await retireUnknownStart(results, 'feature-transition-start-outcome-unknown');
     return results;
   };
   const handleHostLoss = (/** @type {string} */ hostEpoch) => {
     const affected = coordinator.hostLost(hostEpoch);
-    for (const item of affected) durableScopes.delete(item.scope);
-    // why: duplicate loss is inert; stale status must not close a successor.
+    dropDurable(affected);
     if (affected.length === 0) return recoverDurable(hostEpoch, affected);
-    // Retire serially, then release the lane before vault-backed dweb recovery.
     return trackLoss(hostLane(() => retireHost(hostEpoch))
       .then(() => recoverDurable(hostEpoch, affected)));
   };
@@ -706,43 +713,82 @@ export const createProductionFeatureLeaseRuntime = ({
     await coordinator.ready;
     await writeRetirement(hostEpoch, reason ?? 'operation-outcome-unknown');
     const affected = coordinator.hostLost(hostEpoch);
-    for (const item of affected) durableScopes.delete(item.scope);
-    // Retire the lease's epoch; a successor must survive stale cleanup.
+    dropDurable(affected);
     await retireMarked(hostEpoch);
     await clearRetirement(hostEpoch);
     return Object.freeze({ hostEpoch, affected });
   }).then(({ hostEpoch: retiredHostEpoch, affected }) =>
     recoverDurable(retiredHostEpoch, affected)));
 
+  const closedReceipt = (/** @type {any} */ hostEpoch, /** @type {readonly any[]} */ affected = [], closed = true) =>
+    Object.freeze({ hostEpoch, affected, results: [], closed });
   const retireActiveHost = (/** @type {string|undefined} */ reason) => {
     const snapshot = coordinator.snapshot();
-    const live = Object.entries(snapshot.leases)
-      .find(([scope, state]) => OFFSCREEN_SCOPES.has(scope)
-        && typeof state?.hostEpoch === 'string'
-        && ['starting', 'active', 'unknown'].includes(state.status))?.[1];
-    const poisoned = Object.entries(snapshot.leases)
-      .find(([scope, state]) => OFFSCREEN_SCOPES.has(scope)
-        && typeof state?.poisonedHostEpoch === 'string')?.[1];
+    const entries = Object.entries(snapshot.leases);
+    const live = entries.find(([scope, state]) => OFFSCREEN_SCOPES.has(scope)
+      && typeof state?.hostEpoch === 'string'
+      && ['starting', 'active', 'unknown'].includes(state.status))?.[1];
+    const poisoned = entries.find(([scope, state]) => OFFSCREEN_SCOPES.has(scope)
+      && typeof state?.poisonedHostEpoch === 'string')?.[1];
     const epoch = live?.hostEpoch ?? poisoned?.poisonedHostEpoch;
     if (typeof epoch !== 'string') {
-      return ensureHostRetirement().then((result) => Object.freeze({
-        hostEpoch: 'hostEpoch' in result ? result.hostEpoch : null,
-        affected: [], results: [],
+      return trackLoss(hostLane(async () => {
+        const result = await settleRetirement();
+        const present = await hostStatus(hasOffscreen).catch(() => null);
+        if (present === false) {
+          residentHostEpoch = null;
+          return closedReceipt('hostEpoch' in result ? result.hostEpoch : null);
+        }
+        const status = present === true ? await readHost(false).catch(() => null) : null;
+        const liveEpoch = typeof status?.hostEpoch === 'string'
+          ? status.hostEpoch : residentHostEpoch;
+        if (typeof liveEpoch === 'string') {
+          await writeRetirement(liveEpoch, reason ?? 'operation-outcome-unknown');
+          const affected = coordinator.hostLost(liveEpoch);
+          dropDurable(affected);
+          const closed = await retireMarked(liveEpoch);
+          await clearRetirement(liveEpoch);
+          return closedReceipt(liveEpoch, affected, closed);
+        }
+        await hostEffect(closeOffscreen, 'close');
+        await waitForHostClose();
+        residentHostEpoch = null;
+        return closedReceipt(null);
       }));
     }
     return retireHostEpoch(epoch, reason);
   };
 
-  const resume = async (/** @type {{dwebEnabled?:boolean}} */ {
+  const staleResume = (/** @type {any} */ reconciled = null) =>
+    Object.freeze({ reconciled, transitioned: null, stale: true });
+  const resume = async (/** @type {{dwebEnabled?:boolean,isCurrent?:()=>boolean}} */ {
     dwebEnabled = false,
+    isCurrent = () => true,
   } = {}) => {
-    if (dwebEnabled) await ensureHostRetirement();
-    if (dwebEnabled) coordinator.enable('dweb');
-    else await disable('dweb');
+    const myEpoch = lockEpoch;
+    const stillCurrent = () => myEpoch === lockEpoch && isCurrent();
+    if (!stillCurrent()) return staleResume();
+    if (dwebEnabled) {
+      await ensureHostRetirement();
+      if (!stillCurrent()) return staleResume();
+      coordinator.enable('dweb');
+    } else {
+      await disable('dweb');
+      if (!stillCurrent()) return staleResume();
+    }
     coordinator.unlock();
     const reconciled = await reconcile();
+    if (!stillCurrent()) return staleResume(reconciled);
     const transitioned = await runTransition('resume', { dwebEnabled });
     return Object.freeze({ reconciled, transitioned });
+  };
+
+  const bootLocked = async (/** @type {{dwebEnabled?:boolean}} */ { dwebEnabled = false } = {}) => {
+    if (dwebEnabled) { await ensureHostRetirement(); coordinator.enable('dweb'); }
+    else await disable('dweb');
+    const reconciled = await reconcile();
+    const started = dwebEnabled ? [await acquire('dweb', { reason: 'feature-demand', durable: true })] : [];
+    return Object.freeze({ reconciled, started });
   };
 
   return Object.freeze({
@@ -752,6 +798,7 @@ export const createProductionFeatureLeaseRuntime = ({
     disable,
     enable: coordinator.enable,
     lock,
+    bootLocked,
     reconcile,
     runTransition,
     runWithLease,

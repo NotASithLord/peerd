@@ -24,15 +24,15 @@ export const PACED_STATE_UNAVAILABLE_CODE = 'origin_pacing_unavailable';
  * @param {string} origin  a canonical origin from normalizeApiOrigin
  */
 export const pacedCeilingMessage = (origin) =>
-  `peerd stopped acting on ${origin} because that site asked for a longer pause `
-  + 'than peerd will wait during a turn. Nothing further was sent. Come back to '
-  + 'this later, or tell peerd what to do instead.';
+  `Peerd stopped acting on ${origin} because that site asked for a longer pause `
+  + 'than Peerd will wait during a turn. Nothing further was sent. Come back to '
+  + 'this later, or tell Peerd what to do instead.';
 
 /**
  * Pacing state could not be read, so peerd cannot prove an action is inside the
  * limits a site asked for. Browser writes fail closed on this; reads continue.
  */
 export const PACED_STATE_UNAVAILABLE_MESSAGE =
-  'peerd could not read its record of the pause a site asked for, so it stopped '
+  'Peerd could not read its record of the pause a site asked for, so it stopped '
   + 'rather than risk acting inside that pause. Nothing was sent. Try again, or '
-  + 'tell peerd what to do next.';
+  + 'tell Peerd what to do next.';

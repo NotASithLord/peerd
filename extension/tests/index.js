@@ -10,6 +10,9 @@
 // --- shared ---
 import './unit/shared/util.test.js';
 import './unit/shared/bundle-transport.test.js';
+import './unit/shared/ui-dialog.test.js';
+import './unit/shared/ui-toast.test.js';
+import './unit/shared/locked-vault-ux.test.js';
 
 // --- peerd-egress ---
 import './unit/peerd-egress/audit-retention.test.js';
@@ -93,6 +96,7 @@ import './unit/offscreen/job-runner.test.js';
 import './unit/offscreen/job-runner-workspace.test.js';
 import './unit/offscreen/controller-worker.test.js';
 import './unit/offscreen/actor-worker.test.js';
+import './unit/offscreen/app-art-sanitize.test.js';
 
 // --- background (SW chassis: tab trackers + RPC clients + live SW routes) ---
 import './unit/background/vm-tab-close.test.js';
@@ -149,11 +153,11 @@ import './unit/options/provider-races.test.js';
 import './unit/options/git-credentials.test.js';
 import './unit/options/transfer-identity.test.js';
 import './unit/options/contributor-metrics.test.js';
-import './unit/options/starter-review.test.js';
 import './unit/options/memory-safety.test.js';
 import './unit/options/activity-window.test.js';
 import './unit/options/settings-form-names.test.js';
 import './unit/options/settings-focus-contrast.test.js';
+import './unit/options/settings-polish-round20.test.js';
 
 // --- home (chassis): the full-tab Library page ---
 import './unit/home/library-section.test.js';
@@ -162,5 +166,4 @@ import './unit/home/actors-section.test.js';
 import './unit/home/contacts-section.test.js';
 import './unit/home/network-section.test.js';
 import './unit/home/first-tab-prompts.test.js';
-
-import './unit/engine-tabs/app-tab/starter-apps.test.js';
+import './unit/home/home-setup-routing.test.js';

@@ -40,7 +40,7 @@ describe('sidepanel.pacing-bar', () => {
       const text = root.textContent ?? '';
       expect(text.includes('Waiting')).toBe(true);
       expect(text.includes('acme.test')).toBe(true);
-      expect(text.includes('the site asked peerd to wait')).toBe(true);
+      expect(text.includes('the site asked Peerd to wait')).toBe(true);
       // The countdown lives in its own element: adjacent spans render with no
       // separator, so asserting on the whole string cannot tell "5s" from
       // "Waiting5s".

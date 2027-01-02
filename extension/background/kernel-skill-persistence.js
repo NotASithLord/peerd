@@ -19,6 +19,7 @@ export class KernelSkillExistsError extends Error {
  * @param {Object} [deps]
  * @param {IDBFactory} [deps.idbFactory]
  * @param {(() => void)|null} [deps.canWrite]
+ * @param {(() => boolean)|null} [deps.isVaultLocked]
  * @param {(entry:{type:string,details?:Record<string,any>})=>Promise<any>} [deps.audit]
  * @param {() => unknown} [deps.pushState]
  * @param {()=>number} [deps.now]
@@ -26,10 +27,16 @@ export class KernelSkillExistsError extends Error {
 export const createKernelSkillPersistence = ({
   idbFactory = globalThis.indexedDB,
   canWrite = null,
+  isVaultLocked = null,
   audit = async () => {},
   pushState = async () => {},
   now = Date.now,
 } = {}) => {
+  const assertUnlocked = () => {
+    if (isVaultLocked?.()) {
+      throw Object.assign(new Error('vault-locked'), { code: 'vault-locked' });
+    }
+  };
   /** @type {Promise<IDBDatabase>|null} */ let opened = null;
   const openDb = () => {
     if (opened) return opened;
@@ -93,6 +100,7 @@ export const createKernelSkillPersistence = ({
 
   const commit = async (/** @type {string} */ text, /** @type {{
    * origin?:string|null,replace?:boolean,source?:'local'|'git'|'manifest'}} */ options = {}) => {
+    assertUnlocked();
     const parsed = parseSkillDocument(text);
     if (!validSkillProjection(parsed)) throw new SkillParseError(!parsed.name
       ? 'Skill not installed: the name needs a letter a-z or a digit.'
@@ -115,6 +123,8 @@ export const createKernelSkillPersistence = ({
     await transact([META_STORE, BODY_STORE], 'readwrite', async (transaction) => {
       const prior = await settle(transaction.objectStore(META_STORE).get(meta.id));
       if (prior && options.replace !== true) throw new KernelSkillExistsError(meta.id);
+      assertUnlocked();
+      canWrite?.();
       transaction.objectStore(META_STORE).put(meta);
       transaction.objectStore(BODY_STORE).put({ id: meta.id, body: skill.body, text });
     });
@@ -126,12 +136,15 @@ export const createKernelSkillPersistence = ({
   };
 
   const setEnabled = async (/** @type {string} */ name, /** @type {boolean} */ enabled) => {
+    assertUnlocked();
     canWrite?.();
     const meta = await transact([META_STORE, BODY_STORE], 'readwrite', async (transaction) => {
       const prior = await settle(transaction.objectStore(META_STORE).get(name));
       if (!prior) return null;
       const next = { ...prior, enabled };
       const body = await settle(transaction.objectStore(BODY_STORE).get(name));
+      assertUnlocked();
+      canWrite?.();
       transaction.objectStore(META_STORE).put(next);
       transaction.objectStore(BODY_STORE).put({
         ...body, id: next.id, body: body?.body ?? '',
@@ -143,9 +156,11 @@ export const createKernelSkillPersistence = ({
   };
 
   const remove = async (/** @type {string} */ name) => {
+    assertUnlocked();
     const removed = await transact([META_STORE, BODY_STORE], 'readwrite', async (transaction) => {
       const meta = await settle(transaction.objectStore(META_STORE).get(name));
       if (!meta) return false;
+      assertUnlocked();
       canWrite?.();
       transaction.objectStore(META_STORE).delete(name);
       transaction.objectStore(BODY_STORE).delete(name);

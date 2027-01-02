@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { generateIdentity } from '../../extension/peerd-distributed/identity/keypair.js';
 import { createBufferedChannel, memoryPair } from '../../extension/peerd-distributed/transport/channel.js';
-import { createRoomMesh, CTRL } from '../../extension/peerd-distributed/transport/mesh.js';
+import {
+  createRoomMesh,
+  CTRL,
+  VERIFY_OVERFLOW_DROP_THRESHOLD,
+  VERIFY_OVERFLOW_WINDOW_MS,
+} from '../../extension/peerd-distributed/transport/mesh.js';
 import { buildEnvelope, signEnvelope } from '../../extension/peerd-distributed/transport/envelope.js';
 
 import { createChannelClient, CHUNK_PART_BYTES } from '../../extension/peerd-distributed/content/transfer.js';
@@ -172,63 +177,172 @@ describe('aggregate ingress bounds', () => {
     const mesh = createRoomMesh({ roomId: 'r', identity });
     const c = channel();
     mesh.addLink(c, remote.did);
-    const env = await signEnvelope(buildEnvelope({ ch: 3, typ: 1, from: remote.did,
-      body: {}, id: 'burst', ts: 0 }), remote);
+    const envs = await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        signEnvelope(buildEnvelope({ ch: 3, typ: 1, from: remote.did,
+          body: { i }, id: `burst-${i}`, ts: i }), remote),
+      ),
+    );
     let received = 0;
     const complete = new Promise<void>((resolve) => mesh.onEnvelope(() => {
       if (++received === 40) resolve();
     }));
-    for (let i = 0; i < 40; i++) c.receive(env);
+    for (const env of envs) c.receive(env);
     await complete;
     expect(received).toBe(40);
+    expect(mesh.stats().verification.verified).toBe(40);
+    expect(mesh.stats().verification.inFlightJoins).toBe(0);
     expect(mesh.hasLink(remote.did)).toBe(true);
     mesh.close();
   });
 
   test('aggregate saturation queues another peer and drains all accepted work', async () => {
-    const [identity, remote] = await Promise.all([generateIdentity(), generateIdentity()]);
+    const [identity, ...remotes] = await Promise.all(Array.from({ length: 6 }, () => generateIdentity()));
     const mesh = createRoomMesh({ roomId: 'r', identity });
-    const env = await signEnvelope(buildEnvelope({ ch: 4, typ: 0, from: remote.did,
-      body: {}, id: 'bounded', ts: 0 }), remote);
-    const carriers = Array.from({ length: 5 }, (_, i) => {
-      const c = channel(); mesh.addLink(c, `carrier-${i}`); return c;
+    const carriers = remotes.map((remote) => {
+      const c = channel(); mesh.addLink(c, remote.did); return { c, remote };
     });
+    const perCarrier = await Promise.all(
+      carriers.slice(0, 4).map(({ remote }, carrierIndex) =>
+        Promise.all(
+          Array.from({ length: 32 }, (_, i) =>
+            signEnvelope(buildEnvelope({ ch: 4, typ: 0, from: remote.did,
+              body: { carrierIndex, i }, id: `agg-${carrierIndex}-${i}`, ts: i }), remote),
+          ),
+        ),
+      ),
+    );
+    const extraEnv = await signEnvelope(buildEnvelope({ ch: 4, typ: 0, from: carriers[4].remote.did,
+      body: { carrierIndex: 4, i: 0 }, id: 'agg-4-0', ts: 0 }), carriers[4].remote);
+    const origVerify = crypto.subtle.verify.bind(crypto.subtle);
+    let releaseVerify: () => void = () => {};
+    let gate: Promise<void> | null = new Promise<void>((resolve) => { releaseVerify = resolve; });
+    let activeVerifies = 0;
+    let maxActiveVerifies = 0;
+    (crypto.subtle as any).verify = async (...args: Parameters<SubtleCrypto['verify']>) => {
+      activeVerifies += 1;
+      maxActiveVerifies = Math.max(maxActiveVerifies, activeVerifies);
+      try {
+        if (gate) await gate;
+        return await origVerify(...args);
+      } finally {
+        activeVerifies -= 1;
+      }
+    };
     let received = 0;
     const complete = new Promise<void>((resolve) => mesh.onEnvelope(() => {
       if (++received === 129) resolve();
     }));
-    for (const c of carriers.slice(0, 4)) for (let i = 0; i < 32; i++) c.receive(env);
-    carriers[4].receive(env);
-    await complete;
-    expect(received).toBe(129);
-    expect(mesh.hasLink('carrier-4')).toBe(true);
-    mesh.close();
+    try {
+      for (let k = 0; k < 4; k++) {
+        for (const env of perCarrier[k]) carriers[k].c.receive(env);
+      }
+      carriers[4].c.receive(extraEnv);
+      const deadline = Date.now() + 2_000;
+      while (activeVerifies < 128 && Date.now() < deadline) await settle();
+      expect(activeVerifies).toBe(128);
+      expect(maxActiveVerifies).toBe(128);
+      expect(received).toBe(0);
+      gate = null;
+      releaseVerify();
+      await complete;
+      expect(received).toBe(129);
+      expect(mesh.stats().verification.verified).toBe(129);
+      expect(mesh.stats().verification.inFlightJoins).toBe(0);
+      expect(mesh.stats().verification.dropped).toBe(0);
+      expect(mesh.hasLink(carriers[4].remote.did)).toBe(true);
+    } finally {
+      gate = null;
+      releaseVerify();
+      (crypto.subtle as any).verify = origVerify;
+      mesh.close();
+    }
   });
 
-  test('verification overflow closes the transport without banning a DID or dispatching canceled work', async () => {
+  test('sustained duplicate traffic on one link does not re-dispatch and disconnects the peer', async () => {
     const [identity, remote] = await Promise.all([generateIdentity(), generateIdentity()]);
     const diagnostics: any[] = [];
     const mesh = createRoomMesh({ roomId: 'r', identity,
       audit: (type, detail) => { if (type === 'peer_verification_overflow') diagnostics.push(detail); } });
     const c = channel(); mesh.addLink(c, remote.did);
-    const env = await signEnvelope(buildEnvelope({ ch: 5, typ: 1, from: remote.did,
-      body: {}, id: 'overflow', ts: 0 }), remote);
+    const env = await signEnvelope(buildEnvelope({ ch: 1, typ: 0, from: remote.did,
+      body: { reqId: 'dup-1', msg: { t: 'PING' } }, id: 'dup-frame', ts: 1 }), remote);
+    let received = 0;
+    mesh.onEnvelope(() => { received += 1; });
+    try {
+      // Deliver copy #1 and let verification finish so it enters the cache and per-link delivered set.
+      c.receive(env);
+      const firstDeadline = Date.now() + 2_000;
+      while (received < 1 && Date.now() < firstDeadline) await settle();
+      expect(received).toBe(1);
+      expect(mesh.hasLink(remote.did)).toBe(true);
+
+      // Replay the exact same frame VERIFY_OVERFLOW_DROP_THRESHOLD + 1 more times spaced across ticks
+      // so the pending-frame limit is never hit and only duplicate accounting fires.
+      for (let i = 0; i < VERIFY_OVERFLOW_DROP_THRESHOLD + 1; i++) {
+        c.receive({ ...env });
+        if ((i + 1) % 32 === 0) await new Promise((r) => setTimeout(r, 5));
+      }
+      const closeDeadline = Date.now() + 2_000;
+      while (!c.closed() && Date.now() < closeDeadline) await settle();
+      expect(received).toBe(1);
+      expect(c.closed()).toBe(true);
+      expect(mesh.hasLink(remote.did)).toBe(false);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0].dropped).toBe(VERIFY_OVERFLOW_DROP_THRESHOLD + 1);
+      expect(mesh.stats().verification.overflowCloses).toBe(1);
+    } finally {
+      mesh.close();
+    }
+  });
+
+  test('sustained verification overflow closes the transport without banning a DID or dispatching canceled work', async () => {
+    const [identity, remote] = await Promise.all([generateIdentity(), generateIdentity()]);
+    const diagnostics: any[] = [];
+    const mesh = createRoomMesh({ roomId: 'r', identity,
+      audit: (type, detail) => { if (type === 'peer_verification_overflow') diagnostics.push(detail); } });
+    const c = channel(); mesh.addLink(c, remote.did);
+    const total = 32 + 32 + VERIFY_OVERFLOW_DROP_THRESHOLD + 1;
+    const envs = await Promise.all(
+      Array.from({ length: total }, (_, i) =>
+        signEnvelope(buildEnvelope({ ch: 5, typ: 1, from: remote.did,
+          body: { i }, id: `overflow-${i}`, ts: i }), remote),
+      ),
+    );
     let received = 0;
     mesh.onEnvelope(() => { received++; });
-    for (let i = 0; i < 65; i++) c.receive(env);
-    expect(diagnostics).toEqual([{ did: remote.did, channel: 5, claimedForwarded: false,
-      activePeer: 32, activeMesh: 32, queuedPeer: 32, queuedMesh: 32 }]);
-    expect(c.closed()).toBe(true);
-    expect(mesh.hasLink(remote.did)).toBe(false);
-    const replacement = channel();
-    expect(mesh.addLink(replacement, remote.did)).toBe(true);
-    await settle();
-    expect(received).toBe(0);
-    const complete = new Promise<void>((resolve) => mesh.onEnvelope(() => resolve()));
-    replacement.receive(env);
-    await complete;
-    expect(received).toBe(1);
-    mesh.close();
+    const origVerify = crypto.subtle.verify.bind(crypto.subtle);
+    let releaseVerify: () => void = () => {};
+    let gate: Promise<void> | null = new Promise<void>((resolve) => { releaseVerify = resolve; });
+    (crypto.subtle as any).verify = async (...args: Parameters<SubtleCrypto['verify']>) => {
+      if (gate) await gate;
+      return origVerify(...args);
+    };
+    try {
+      for (const env of envs) c.receive(env);
+      const deadline = Date.now() + 2_000;
+      while (!c.closed() && Date.now() < deadline) await settle();
+      expect(diagnostics).toEqual([{ did: remote.did, channel: 5, claimedForwarded: false,
+        dropped: VERIFY_OVERFLOW_DROP_THRESHOLD + 1, windowMs: VERIFY_OVERFLOW_WINDOW_MS,
+        activePeer: 32, activeMesh: 32, queuedPeer: 32, queuedMesh: 32 }]);
+      expect(c.closed()).toBe(true);
+      expect(mesh.hasLink(remote.did)).toBe(false);
+      const replacement = channel();
+      expect(mesh.addLink(replacement, remote.did)).toBe(true);
+      gate = null;
+      releaseVerify();
+      await settle();
+      expect(received).toBe(0);
+      const complete = new Promise<void>((resolve) => mesh.onEnvelope(() => resolve()));
+      replacement.receive(envs[0]);
+      await complete;
+      expect(received).toBe(1);
+    } finally {
+      gate = null;
+      releaseVerify();
+      (crypto.subtle as any).verify = origVerify;
+      mesh.close();
+    }
   });
 
   test('a permitted self-device surface can stream more than 256 signed chunks without cooldown', async () => {

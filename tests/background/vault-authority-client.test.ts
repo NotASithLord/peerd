@@ -210,7 +210,8 @@ describe('sealed vault authority channel', () => {
       const duringMutation = capture();
       expect(duringMutation()).toBe(false);
       await waiting;
-      expect(client.isLocked()).toBe(false); // advisory state may still lag
+      expect(client.isLocked()).toBe(operation === 'lock');
+      if (operation === 'lock') expect(client.snapshot().locked).toBe(true);
       let sends = 0;
       if (prepared()) sends += 1;
       expect(sends).toBe(0);
@@ -294,7 +295,8 @@ describe('sealed vault authority channel', () => {
       const prepared = client.captureRequestAuthority();
       expect(prepared()).toBe(true);
       await waiting;
-      expect(client.isLocked()).toBe(false);
+      expect(client.isLocked()).toBe(true);
+      expect(client.snapshot().locked).toBe(true);
       expect(prepared()).toBe(false);
       expect(client.captureRequestAuthority()()).toBe(false);
       release();

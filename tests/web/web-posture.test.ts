@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { genChannelConfigSource, flattenDefaults } from '../../packaging/gen-channel-config.ts';
 import { EXTENSION_DIR, TEMPLATES_DIR, STORE_LOADER_TEMPLATE } from '../../packaging/lib.ts';
 import {
-  WEB_INCLUDE_DIRS, WEB_PRUNE_WITHIN, WEB_SWAPS, WEB_STUB_PATHS,
+  WEB_INCLUDE_DIRS, WEB_INCLUDE_FILES, WEB_PRUNE_WITHIN, WEB_SWAPS,
+  WEB_STUB_PATHS, KNOWN_BROWSER_TOUCHES,
 } from '../../packaging/web-target.ts';
 
 describe('web channel flavor', () => {
@@ -125,5 +126,25 @@ describe('web curation invariants', () => {
     // boundary), the loader is the store stub, so staging the module would
     // only ship dead — but reachable — mesh code to every consumer.
     expect(WEB_INCLUDE_DIRS).not.toContain('peerd-distributed');
+  });
+
+  test('extension-only shared/pull-in-peerd.js is pruned and never imported by staged source', () => {
+    expect(WEB_PRUNE_WITHIN).toContain('shared/pull-in-peerd.js');
+    expect([...KNOWN_BROWSER_TOUCHES].some((entry) => entry.startsWith('shared/pull-in-peerd.js|'))).toBe(false);
+    const walk = (dir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, entry.name);
+        if (entry.isDirectory()) { if (entry.name !== 'vendor' && entry.name !== 'node_modules') walk(p, out); }
+        else if (entry.name.endsWith('.js')) out.push(p);
+      }
+      return out;
+    };
+    const stagedFiles = [
+      ...WEB_INCLUDE_DIRS.filter((d) => d !== 'vendor').flatMap((d) => walk(join(EXTENSION_DIR, d))),
+      ...WEB_INCLUDE_FILES.map((f) => join(EXTENSION_DIR, f)),
+    ].filter((f) => !f.endsWith('/shared/pull-in-peerd.js'));
+    const importRe = /(?:from\s+|import\s*\(\s*)['"][^'"]*pull-in-peerd\.js['"]/;
+    const offender = stagedFiles.find((f) => importRe.test(readFileSync(f, 'utf8')));
+    expect(offender ?? null).toBeNull();
   });
 });

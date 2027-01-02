@@ -1,11 +1,6 @@
 // @ts-check
-// App-local durable data adapter.
-//
-// The sandbox sees semantic JSON operations. The trusted App parent resolves
-// those operations to its own pinned OPFS root and reuses the existing,
-// repository-coordinated editor mutation routes. Keeping this adapter beside
-// the App tab means adding an App-native API does not add controllers to the
-// MV3 service worker's cold graph.
+// The App parent reads its own files and sends changes through the editor routes.
+import { createKeyedQueue } from '/peerd-engine/index.js';
 
 export const MAX_APP_DATA_BYTES = 1_000_000;
 
@@ -24,15 +19,15 @@ const byteLength = (value) => new TextEncoder().encode(String(value)).byteLength
  *   send:(message:Record<string,unknown>)=>Promise<any>,
  * }} deps
  */
-export const createAppDataClient = ({ appId, opfs, send }) => ({
-  /** @param {'get'|'set'|'delete'|'list'} op @param {unknown} [key] @param {unknown} [json] */
-  async request(op, key, json) {
-    const path = op === 'list' ? null : dataPath(key);
-    if (op !== 'list' && !path) return { ok: false, error: 'invalid App data key' };
+export const createAppDataClient = ({ appId, opfs, send }) => {
+  // why: A direct read can see an empty file while the editor writes it.
+  const queue = createKeyedQueue();
+  /** @param {string} op @param {string} path @param {unknown} json */
+  const run = async (op, path, json) => {
     try {
       if (op === 'get') {
         let text;
-        try { text = await opfs.read(/** @type {string} */ (path)); }
+        try { text = await opfs.read(path); }
         catch (error) {
           if ((/** @type {{name?:string}} */ (error))?.name === 'NotFoundError') {
             return { ok: true, value: null };
@@ -60,9 +55,7 @@ export const createAppDataClient = ({ appId, opfs, send }) => ({
         return reply?.ok ? { ok: true, value: true } : { ok: false, error: reply?.error ?? 'App data write failed' };
       }
       if (op === 'delete') {
-        // Delete is idempotent at the semantic API. Avoid sending a mutation
-        // for a key which is already absent; a concurrent removal is accepted
-        // by the worker route below as well.
+        // A missing key already meets the delete request.
         const exists = (await opfs.list()).some((file) => file.path.replace(/^\/+/, '') === path);
         if (!exists) return { ok: true, value: true };
         const reply = await send({ type: 'app/editor-delete', appId, path, runtimeData: true });
@@ -72,5 +65,12 @@ export const createAppDataClient = ({ appId, opfs, send }) => ({
     } catch (error) {
       return { ok: false, error: /** @type {{message?:string}} */ (error)?.message ?? String(error) };
     }
-  },
-});
+  };
+  /** @param {'get'|'set'|'delete'|'list'} op @param {unknown} [key] @param {unknown} [json] */
+  const request = async (op, key, json) => {
+    const path = op === 'list' ? '' : dataPath(key);
+    if (path === null) return { ok: false, error: 'invalid App data key' };
+    return queue.enqueue(path, () => run(op, path, json));
+  };
+  return { request };
+};

@@ -201,7 +201,7 @@ export const classifyLoginAffordance = (descriptor, deps) => {
         provider,
         supported: true,
         verified: false,
-        reason: `looks like a "Sign in with ${provider}" button — peerd could not verify where it leads`,
+        reason: `looks like a "Sign in with ${provider}" button - Peerd could not verify where it leads`,
       };
     }
     // why refuse gracefully instead of clicking: idp-registry.js deliberately
@@ -213,14 +213,14 @@ export const classifyLoginAffordance = (descriptor, deps) => {
       provider,
       supported: false,
       verified: false,
-      reason: "SSO provider outside peerd's identity-provider registry (the origin lock would end the actor)",
+      reason: "SSO provider outside Peerd's identity-provider registry (the origin lock would end the actor)",
     };
   }
 
   // 3) PASSWORD — a password input, or a form that contains one and shows no
   //    passkey/SSO affordance. peerd holds no credentials at Tier 0.
   if (type === 'password' || (d.hasPasswordFieldInForm === true)) {
-    return { method: 'password', supported: false, verified: false, reason: 'password login: peerd holds no credentials (Tier 0)' };
+    return { method: 'password', supported: false, verified: false, reason: 'password login: Peerd holds no credentials (Tier 0)' };
   }
 
   // 4) Everything else is NOT a login affordance. A "Delete account" / "Submit"

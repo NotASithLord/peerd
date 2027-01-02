@@ -62,8 +62,8 @@ export const denylistModel = ({ patterns = [], added = [], disabled = [] }, quer
 export const removalCopy = (pattern, isUser) => ({
   verb: isUser ? 'Remove' : 'Disable',
   consequence: isUser
-    ? `peerd will be able to act on ${pattern} again.`
-    : `peerd will be able to act on ${pattern} again. Built-in patterns can't be deleted — this turns it off until you re-enable it.`,
+    ? `Peerd will be able to act on ${pattern} again.`
+    : `Peerd will be able to act on ${pattern} again. Built-in patterns can't be deleted - this turns it off until you re-enable it.`,
 });
 
 /**

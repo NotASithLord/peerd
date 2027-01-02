@@ -162,24 +162,35 @@ test('Settings reads and edits the real policy stores with audit and network syn
   const audit: any[] = [];
   const auditLog = { append: async (entry: unknown) => { audit.push(entry); } };
   let syncs = 0;
+  let locked = true;
+  const vault = { isLocked: () => locked };
   const denylist = createKernelDenylistPolicy({
     kv, readSeed: async () => ({ categories: { finance: ['bank.example'] } }),
   });
   const composer = makeKernelComposerRoutes({
     browser: {}, kv, idb: { get: async () => null }, sessionCache: { sessionGet: async () => null },
-    vault: { isLocked: () => true }, denylist,
+    vault, denylist,
     commands: { list: async () => [] }, appFiles: { list: async () => [] },
   });
   const invoke = bind({
     'denylist/list': composer['denylist/list'],
     ...makeKernelDenylistRoutes({
       policy: denylist, auditLog, networkCustody: { sync: async () => { syncs += 1; } },
+      isVaultLocked: () => locked,
     }),
-    ...makeKernelLearnedOriginRoutes({ learnedOrigins: makeLearnedOrigins({
-      load: () => kv.get('learnedOrigins.v1'), save: (all) => kv.set('learnedOrigins.v1', all),
-      onForget: (hosts) => { for (const host of hosts) void auditLog.append({ type: 'origin_unlearned_sensitive', details: { host } }); },
-    }) }),
+    ...makeKernelLearnedOriginRoutes({
+      isVaultLocked: () => locked,
+      learnedOrigins: makeLearnedOrigins({
+        load: () => kv.get('learnedOrigins.v1'), save: (all) => kv.set('learnedOrigins.v1', all),
+        onForget: (hosts) => { for (const host of hosts) void auditLog.append({ type: 'origin_unlearned_sensitive', details: { host } }); },
+      }),
+    }),
   });
+  expect(await invoke('denylist/list')).toEqual({ ok: false, error: 'vault-locked' });
+  expect(await invoke('denylist/add', undefined, { pattern: 'blocked.example' })).toEqual({ ok: false, error: 'vault-locked' });
+  expect(await invoke('learned/list')).toEqual({ ok: false, error: 'vault-locked' });
+  expect(await invoke('learned/clear')).toEqual({ ok: false, error: 'vault-locked' });
+  locked = false;
   expect(await invoke('denylist/list')).toMatchObject({ ok: true, patterns: ['bank.example'] });
   expect(await invoke('denylist/add', undefined, { pattern: 'blocked.example' }))
     .toMatchObject({ ok: true, added: ['blocked.example', '*.blocked.example'] });

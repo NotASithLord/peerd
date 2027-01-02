@@ -83,6 +83,51 @@ test('session/debugBundle is observational', async () => {
   expect(writes).toBe(0);
 });
 
+test('session/debugBundle refuses private bundle when vault locks or cycles during audit verification', async () => {
+  for (const mode of ['lock', 'cycle'] as const) {
+    let locked = false;
+    let unlockGen = 1;
+    let releaseVerify!: () => void;
+    const verifyGate = new Promise<void>((resolve) => { releaseVerify = resolve; });
+    let verifyEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { verifyEntered = resolve; });
+    const { deps } = baseDeps({
+      vault: { isLocked: () => locked },
+      captureUnlockAuthority: () => {
+        if (locked) return () => false;
+        const g = unlockGen;
+        return () => !locked && unlockGen === g;
+      },
+      auditLog: {
+        append: async () => {},
+        list: async () => [{ sessionId: 'a', type: 'secret_audit' }],
+        verify: async () => {
+          verifyEntered();
+          await verifyGate;
+          return { ok: true };
+        },
+      },
+      browser: { runtime: { getManifest: () => ({ version: '1.0.0' }) } },
+      settingsStore: { get: () => ({ auditLogMaxEntries: 100 }) },
+      contextSnapshots: { snapshotsForMany: () => [], limits: () => ({}) },
+      assembleDebugBundle: (input: any) => input,
+      childSessionIdsOf: () => [],
+      CHANNEL: 'store',
+    });
+
+    const route = makeSessionRoutes(deps)['session/debugBundle'];
+    const pending = route({ sessionId: 'a' });
+    await entered;
+    locked = true;
+    unlockGen += 1;
+    if (mode === 'cycle') locked = false;
+    releaseVerify();
+    const reply = await pending;
+    expect(reply).toEqual({ ok: false, error: 'locked' });
+    expect((reply as any).bundle).toBeUndefined();
+  }
+});
+
 describe('agent/send slash-command routing', () => {
   test('empty message rejected', async () => {
     const { deps } = baseDeps();

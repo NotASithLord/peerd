@@ -259,7 +259,7 @@ describe('post-vault feature lease coordinator', () => {
     expect(order).toEqual(['dweb']);
   });
 
-  for (const transition of ['disable', 'lock', 'revoke'] as const) {
+  for (const [transition, scope] of [['disable', 'dweb'], ['lock', 'media-host'], ['revoke', 'dweb']] as const) {
     test(`${transition} during host resolution prevents a late network dispatch`, async () => {
       const entered = deferred<void>();
       const host = deferred<string>();
@@ -267,44 +267,46 @@ describe('post-vault feature lease coordinator', () => {
         entered.resolve();
         return host.promise;
       } });
-      const pending = coordinator.acquire('dweb');
+      const pending = coordinator.acquire(scope);
       await entered.promise;
       if (transition === 'lock') await coordinator.lock();
-      else await coordinator[transition]('dweb');
-      host.resolve('dweb-host-late');
+      else await coordinator[transition](scope);
+      host.resolve(`${scope}-host-late`);
       const result = await pending;
       expect(result).toMatchObject({ ok: false, code: 'feature-lease-cancelled', outcomeKnown: true });
       expect(dispatched).toHaveLength(0);
-      expect(coordinator.snapshot().leases.dweb.status).not.toBe('active');
+      expect(coordinator.snapshot().leases[scope].status).not.toBe('active');
     });
   }
 
-  test('lock and feature disable revoke synchronously; late starts cannot reactivate', async () => {
-    const dwebGate = deferred<any>();
-    let dwebLease: any;
-    let dwebDispatched = false;
+  test('lock revokes vault-gated scopes synchronously while retaining dweb; late starts cannot reactivate', async () => {
+    const mediaGate = deferred<any>();
+    let mediaLease: any;
+    let mediaDispatched = false;
     const hosts = makeDispatchers();
-    hosts.dispatchers.dweb = {
+    hosts.dispatchers['media-host'] = {
       prepare(lease: any) {
-        dwebLease = lease;
-        return { dispatch: () => { dwebDispatched = true; return dwebGate.promise; } };
+        mediaLease = lease;
+        return { dispatch: () => { mediaDispatched = true; return mediaGate.promise; } };
       },
       stop: (lease: any) => receipt(lease),
     };
     const { coordinator, store } = setup({ dispatchers: hosts.dispatchers });
     await coordinator.acquire('controller', { hostEpoch: 'controller-host' });
-    const starting = coordinator.acquire('dweb', { hostEpoch: 'dweb-host' });
-    while (!dwebDispatched) await Promise.resolve();
+    await coordinator.acquire('dweb', { hostEpoch: 'dweb-host' });
+    const starting = coordinator.acquire('media-host', { hostEpoch: 'media-host' });
+    while (!mediaDispatched) await Promise.resolve();
     const writesBeforeLock = store.setCalls;
     const locking = coordinator.lock();
     expect(coordinator.snapshot().locked).toBe(true);
     expect(coordinator.snapshot().leases.controller.status).toBe('revoked');
-    expect(coordinator.snapshot().leases.dweb.status).toBe('revoked');
-    dwebGate.resolve(receipt(dwebLease));
+    expect(coordinator.snapshot().leases['media-host'].status).toBe('revoked');
+    expect(coordinator.snapshot().leases.dweb.status).toBe('active');
+    mediaGate.resolve(receipt(mediaLease));
     expect(await starting).toMatchObject({ outcomeKnown: false });
     await locking;
     expect(store.setCalls - writesBeforeLock).toBe(1);
-    expect(coordinator.snapshot().leases.dweb.status).toBe('revoked');
+    expect(coordinator.snapshot().leases['media-host'].status).toBe('revoked');
 
     coordinator.unlock();
     await coordinator.disable('media-host');
@@ -448,19 +450,26 @@ describe('post-vault feature lease coordinator', () => {
     ]);
   });
 
-  test('locked state permits only the sealed vault authority needed to unlock', async () => {
+  test('locked state refuses vault-gated hosts while permitting vault-free scopes', async () => {
     const hosts = makeDispatchers();
     const { coordinator } = setup({
       dispatchers: hosts.dispatchers,
       vaultUnlocked: false,
     });
-    expect(await coordinator.acquire('controller')).toMatchObject({
+    expect(await coordinator.acquire('media-host')).toMatchObject({
       ok: false, code: 'feature-lease-vault-locked', outcomeKnown: true,
     });
-    expect(await coordinator.acquire('vault-authority')).toMatchObject({
-      ok: true, scope: 'vault-authority', outcomeKnown: true,
+    expect(await coordinator.acquire('model-host')).toMatchObject({
+      ok: false, code: 'feature-lease-vault-locked', outcomeKnown: true,
     });
-    expect(hosts.prepared.map((lease) => lease.scope)).toEqual(['vault-authority']);
+    for (const scope of ['vault-authority', 'dweb', 'dom-host', 'controller'] as const) {
+      expect(await coordinator.acquire(scope)).toMatchObject({
+        ok: true, scope, outcomeKnown: true,
+      });
+    }
+    expect(hosts.prepared.map((lease) => lease.scope)).toEqual([
+      'vault-authority', 'dweb', 'dom-host', 'controller',
+    ]);
   });
 
   test('host epoch resolution failure is known-safe before prepare or dispatch', async () => {

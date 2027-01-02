@@ -19,6 +19,7 @@
 
 import m from '/vendor/mithril/mithril.js';
 import browser from '/shared/browser-api.js';
+import { CHANNEL_DEFAULTS } from '/shared/channel-config.js';
 import { confirmationDialogAttrs } from '/shared/ui-effects.js';
 import { createVoiceManager, detectVoiceCapability } from '/peerd-runtime/options.js';
 import { mutationFailureCopy } from '../mutation-custody.js';
@@ -55,8 +56,9 @@ export const VoiceSection = {
     vnode.state.voiceUnsub?.();
   },
 
-  /** @param {{ attrs: { state: any, send: Send }, state: any }} vnode */
-  view: ({ attrs: { state, send }, state: ui }) => {
+  /** @param {{ attrs: { state: any, send: Send, browserShell?: boolean }, state: any }} vnode */
+  view: ({ attrs: { state, send, browserShell }, state: ui }) => {
+    const isBrowserShell = typeof browserShell === 'boolean' ? browserShell : !!CHANNEL_DEFAULTS.browserShell;
     ui.runtimeState = state;
     const voiceManager = ui.mgr;
     const voiceEnabled = !!state.settings?.voiceEnabled;
@@ -121,18 +123,18 @@ export const VoiceSection = {
 
     return m('div', [
       m('.voice-section', [
-        // Lead paragraph — set expectations for the resolved engine.
+        // Lead paragraph - set expectations for the resolved engine.
         m('p', capability.engine === null
           ? 'Voice input is unavailable in this browser. Type in the composer instead.'
           : voiceEnabled
             ? activeEngine === 'moonshine'
-              ? 'Voice input is enabled. Moonshine transcription runs entirely on this device.'
+              ? 'Voice input is on. Speech recognition runs completely on this device.'
               : activeEngine === 'web-speech'
-                ? `Voice input is enabled via the browser's Web Speech API. Audio is sent to ${cloudVendor} for transcription.${capability.moonshine ? ' Upgrade to on-device transcription below.' : ''}`
-                : 'Voice input is enabled. Click the mic next to any text field in the peerd panel, then speak.'
+                ? `Voice input is on using built-in browser speech recognition. Your audio is sent to ${cloudVendor} to turn speech into text.${capability.moonshine ? ' You can switch to on-device recognition below.' : ''}`
+                : 'Voice input is on. Click the mic next to any text field in the Peerd panel, then speak.'
             : capability.webSpeech
-              ? `Talk to peerd instead of typing. Your browser's Web Speech API works instantly, but it typically sends your audio to ${cloudVendor} for transcription.`
-              : 'Talk to peerd instead of typing. This browser has no built-in speech API, so peerd uses the on-device Moonshine model. It downloads once (~250 MB) and then runs fully on this device.'),
+              ? `Talk to Peerd instead of typing. Built-in speech recognition works right away, and typically sends your audio to ${cloudVendor} to turn speech into text.`
+              : 'Talk to Peerd instead of typing. On-device speech recognition downloads once (~250 MB) and then runs completely on this device.'),
 
         // Moonshine download progress (after opt-in).
         voiceStatus === 'downloading' ? m('div', [
@@ -146,21 +148,21 @@ export const VoiceSection = {
 
         voiceStatus === 'available' || voiceStatus === 'listening'
           ? m('.voice-status.is-ok', activeEngine === 'moonshine'
-              ? '✓ Voice ready — Moonshine (on-device)'
-              : '✓ Voice ready — Web Speech API (browser)')
+              ? '✓ Voice ready (on-device)'
+              : '✓ Voice ready (browser speech service)')
           : null,
 
         voice?.error === 'mic-permission-denied'
-          ? m(MicPermissionHelp, { voiceManager })
+          ? m(MicPermissionHelp, { voiceManager, isBrowserShell })
           : voice?.error ? m('.voice-status.is-err',
               voice.error === 'mic-hardware-error'
                 ? 'No microphone detected, or the browser could not open one. Check that a mic is connected and try again.'
                 : voice.error === 'transcriber-network-error'
                   ? 'The browser\'s speech service could not be reached. Check your network connection.'
                   : voice.error === 'model-integrity-check-failed'
-                    ? 'Model integrity check failed. The download was discarded; try a different variant or update the extension.'
+                    ? 'The voice download could not be verified and was discarded. Try again or update Peerd.'
                     : voice.error === 'voice-not-supported-in-this-build'
-                      ? 'Voice is not supported in this build (moonshine-js not vendored).'
+                      ? 'On-device voice recognition is not included in this version of Peerd.'
                       : `Error: ${voice.error}`,
             ) : null,
         ui.voiceError ? m('.voice-status.is-err', ui.voiceError) : null,
@@ -189,7 +191,7 @@ export const VoiceSection = {
                   }
                 },
               }, 'Disable voice')
-            : m('button', {
+            : m('button.primary', {
                 type: 'button',
                 disabled: ui.voiceBusy || voiceStatus === 'downloading'
                   || (!capability.webSpeech && !capability.moonshine),
@@ -213,23 +215,30 @@ export const VoiceSection = {
         }, [
           m('p', { style: 'margin:0 0 4px; font-weight:600;' }, 'Upgrade to on-device transcription'),
           m('p.muted', { style: 'margin:0 0 8px;' }, [
-            'Web Speech needs no download, but it typically ',
+            'Built-in speech recognition needs no download, but it typically ',
             m('strong', 'sends your audio to the browser vendor\'s servers'),
-            ' for transcription. Moonshine downloads once (~250 MB, cached locally) so speech-to-text runs entirely on this device — peerd avoids the cloud round-trip.',
+            ' to turn speech into text. On-device recognition downloads once (~250 MB) so your audio stays on this device.',
           ]),
           m('button.secondary', {
             type: 'button',
             disabled: ui.voiceBusy || voiceStatus === 'downloading',
             onclick: () => { ui.voiceConfirmOpen = true; m.redraw(); },
-          }, 'Upgrade to on-device (Moonshine)'),
+          }, 'Upgrade to on-device'),
         ]) : null,
+
+        m('details.dweb-details', [
+          m('summary', 'Details'),
+          m('p.hint', capability.webSpeech
+            ? 'Built-in recognition uses the browser Web Speech API. On-device recognition uses the Moonshine base model (~250 MB, stored locally in browser storage).'
+            : 'On-device recognition uses the Moonshine base model (~250 MB, stored locally in browser storage).'),
+        ]),
 
         // Silence threshold (only when enabled). The Model line is Moonshine-
         // specific, so it only shows when Moonshine is the live engine.
         voiceEnabled ? m('div', { style: 'margin-top:14px; display:flex; flex-direction:column; gap:6px;' }, [
-          activeEngine === 'moonshine' ? m('label', { style: 'font-size:13px;' }, 'Model') : null,
+          activeEngine === 'moonshine' ? m('label', { style: 'font-size:13px;' }, 'On-device voice') : null,
           activeEngine === 'moonshine'
-            ? m('p.muted', { style: 'margin:0;' }, 'Moonshine base — ~250 MB, runs on-device (downloaded once, cached locally).')
+            ? m('p.muted', { style: 'margin:0;' }, 'Downloaded once (~250 MB) and stored on this device.')
             : null,
           m('label', { for: 'voice-silence', style: 'font-size:13px; margin-top:8px;' },
             `Stop on silence: ${(voiceSilenceMs / 1000).toFixed(1)}s`),
@@ -274,29 +283,31 @@ export const VoiceSection = {
           onclick: (/** @type {Event} */ e) => { if (e.target === e.currentTarget) closeConfirmation(); },
         }, m('.peerd-modal', confirmationDialogAttrs('voice-confirm-title', closeConfirmation, ui), [
           m('h3#voice-confirm-title', 'Download on-device voice model?'),
-          m('p', [
-            'peerd will use ',
-            m('a', {
-              href: 'https://github.com/moonshine-ai/moonshine',
-              target: '_blank',
-              rel: 'noopener noreferrer',
-            }, 'Moonshine'),
-            ', an open-source local speech recognition model.',
-          ]),
+          m('p', 'Peerd will download an open-source local speech recognition model so speech is turned into text on this device.'),
           m('ul', [
-            m('li', 'Download size: ~250 MB (one time, cached locally after)'),
-            m('li', 'Source: pinned Hugging Face commit'),
-            m('li', m('strong', 'After download: 100% on-device — your audio never leaves this device')),
-            m('li', 'Storage: IndexedDB on this browser only'),
-            m('li', 'License: MIT'),
+            m('li', 'Download size: ~250 MB (one time, saved on this device)'),
+            m('li', m('strong', 'After download: 100% on-device - your audio never leaves this device')),
+            m('li', 'Verified before use so damaged downloads are rejected'),
+          ]),
+          m('details.dweb-details', { style: 'margin:8px 0 0;' }, [
+            m('summary', 'Details'),
+            m('p.hint', [
+              'Uses ',
+              m('a', {
+                href: 'https://github.com/moonshine-ai/moonshine',
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              }, 'Moonshine'),
+              ', an open-source local speech recognition model.',
+            ]),
           ]),
           !capability.webSpeech
             ? m('p.muted', { style: 'margin:8px 0 0;' },
-                'This browser has no built-in speech API, so the on-device model is required for voice.')
+                'This browser has no built-in speech service, so the on-device download is required for voice.')
             : null,
           m('.peerd-modal-actions', [
             m('button.secondary', { type: 'button', 'data-confirm-reject': '', disabled: ui.voiceBusy, onclick: closeConfirmation }, 'Cancel'),
-            m('button', {
+            m('button.primary', {
               type: 'button',
               disabled: ui.voiceBusy || !capability.moonshine,
               onclick: () => enableVoice('moonshine'),
@@ -334,29 +345,29 @@ const platformLabel = () => {
 };
 
 const MicPermissionHelp = {
-  /** @param {{ attrs: { voiceManager: any } }} vnode */
-  view: ({ attrs: { voiceManager } }) => {
+  /** @param {{ attrs: { voiceManager: any, isBrowserShell?: boolean } }} vnode */
+  view: ({ attrs: { voiceManager, isBrowserShell = !!CHANNEL_DEFAULTS.browserShell } }) => {
     const platform = platformLabel();
+    const appName = isBrowserShell ? 'Peerd' : 'your browser';
     return m('div', { style: 'border:1px solid var(--warn); border-radius:var(--radius); padding:10px 12px; background:var(--bg-elev); margin-top:8px;' }, [
       m('p', { style: 'margin:0 0 8px; font-weight:600; color:var(--warn);' },
         'Microphone access is blocked.'),
       m('p.muted', { style: 'font-size:12px; margin:0 0 8px;' },
-        'Extension pages can\'t always surface the microphone prompt in Chrome. '
-        + 'Click the button below to open a dedicated grant page — your browser '
-        + 'will show the permission prompt there, and the grant carries back to '
-        + 'every peerd surface (this page and the panel).'),
+        'Settings cannot always show the microphone prompt directly. '
+        + 'Click the button below to open a dedicated permission page - your browser '
+        + 'will show the prompt there, and permission carries back to '
+        + 'every Peerd page and the panel.'),
       m('p.muted', { style: 'font-size:12px; margin:0 0 8px;' },
-        'If the grant page also fails to prompt, the most likely cause is your '
-        + 'operating system blocking microphone access for the browser itself:'),
+        'If that page also does not prompt, your operating system may be blocking microphone access:'),
       m('ol', { style: 'font-size:12px; padding-left:18px; margin:0 0 10px;' }, [
         platform === 'mac' ? m('li', { style: 'margin-bottom:6px;' }, [
           m('strong', 'macOS:'),
-          ' System Settings → Privacy & Security → Microphone → enable Google Chrome.',
+          ` System Settings -> Privacy & Security -> Microphone -> enable ${appName}.`,
         ]) : platform === 'windows' ? m('li', { style: 'margin-bottom:6px;' }, [
           m('strong', 'Windows:'),
-          ' Settings → Privacy & security → Microphone → Microphone access ON, and Chrome allowed.',
+          ` Settings -> Privacy & security -> Microphone -> allow ${appName}.`,
         ]) : m('li', { style: 'margin-bottom:6px;' },
-          'Allow your browser to access the microphone in your OS privacy settings.'),
+          `Allow ${appName} to access the microphone in your system privacy settings.`),
       ]),
       m('div', { style: 'display:flex; gap:8px; align-items:center; flex-wrap:wrap;' }, [
         m('button', {

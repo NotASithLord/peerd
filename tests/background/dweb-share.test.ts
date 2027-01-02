@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { makeDwebShare } from '../../extension/background/dweb-share.js';
 import { createAppQuiescence } from '../../extension/background/app-quiescence.js';
+import { buildAppManifest } from '../../extension/peerd-engine/app-manifest.js';
 
 const makeLane = () => {
   let tail = Promise.resolve();
@@ -54,6 +55,76 @@ describe('identity-bound dweb share', () => {
     expect(messages.map((message) => message.type)).toEqual([
       'dweb/base-host/share-app', 'dweb/base-host/commit-share',
     ]);
+  });
+
+  test('derives the local pictures after a stored share, and a failure there keeps the share', async () => {
+    for (const deriveAppArt of [
+      async (_appId: string) => null,
+      async (_appId: string) => { throw new Error('art decode failed'); },
+    ]) {
+      const derived: string[] = [];
+      const share = makeDwebShare({
+        enabled: true, active: () => true, withDwebPublication,
+        withIdentityMutation: makeLane(), withAppLifecycle,
+        appRegistry: {
+          get: async () => ({ name: 'App', entryFile: 'index.html', dweb: {} }),
+          update: async () => ({ id: 'app-1' }),
+        },
+        prepareRuntime: async () => ({ ok: true }),
+        deriveAppArt: (appId) => { derived.push(appId); return deriveAppArt(appId); },
+        sendMessage: async (message) => {
+          if (message.type === 'dweb/base-host/share-app') return shareSuccess(message, {
+            ok: true, uri: 'peerd://did/hash', publisher: 'did:key:zPeer', hash: 'hash',
+            slug: 'app', dwapp_id: 'dwapp', seq: 1, propagated: true,
+          });
+          return { ok: true, committed: true };
+        },
+      });
+      expect(await share('app-1', undefined)).toMatchObject({ ok: true, hash: 'hash' });
+      expect(derived).toEqual(['app-1']);
+    }
+  });
+
+  test('shares the manifest description and keeps runtime data out of the release', async () => {
+    const entry = 'index.html';
+    const manifest = { ...buildAppManifest({ entry }), description: '  Draw together.  ' };
+    const encode = new TextEncoder();
+    const files = { [entry]: encode.encode('<canvas></canvas>'), 'peerd.json': encode.encode(JSON.stringify(manifest)) };
+    const fileKinds = { [entry]: 'text', 'peerd.json': 'text' };
+    const data = 'data/Board.json';
+    let publication: any;
+    let saved: any;
+    const share = makeDwebShare({
+      enabled: true, active: () => true, withDwebPublication, withIdentityMutation: makeLane(), withAppLifecycle,
+      appRegistry: {
+        get: async () => ({ name: 'Whiteboard', entryFile: entry, fileKinds: { ...fileKinds, [data]: 'text' } }),
+        update: async (_id, patch) => (saved = patch),
+      },
+      repositories: {
+        workingSnapshot: async () => ({ ...files, [data]: encode.encode('[]') }),
+        statusApp: async () => ({ changed: [{ path: data }] }),
+        commitApp: async (_id, { message }) => {
+          expect(message).not.toContain(data);
+          return { oid: 'a'.repeat(40) };
+        },
+        historyApp: async () => [],
+        snapshot: async () => ({ ...files, [data]: encode.encode('[1]') }),
+      },
+      prepareRuntime: async () => ({ ok: true }),
+      sendMessage: async (message) => {
+        if (message.type === 'dweb/base-host/share-app') publication = message;
+        return shareSuccess(message, { ok: true, committed: true, hash: 'new' });
+      },
+    });
+    const prepared = await share.prepare('app-1');
+    expect(prepared).toMatchObject({ fileCount: 2, totalBytes: files[entry].length + files['peerd.json'].length });
+    expect(await share('app-1', undefined, prepared)).toMatchObject({ ok: true });
+    expect(publication.description).toBe('Draw together.');
+    expect(saved.dweb.description).toBe(publication.description);
+    expect(publication.fileKinds).toEqual(fileKinds);
+    expect(publication.releaseSnapshot.record.fileKinds).toEqual(fileKinds);
+    expect(Object.keys(publication.releaseSnapshot.files)).toEqual(Object.keys(files));
+    expect(saved.dweb.release_file_kinds).toEqual(fileKinds);
   });
 
   test('refuses a changed live tree before the mesh publication edge', async () => {
@@ -361,7 +432,8 @@ describe('identity-bound dweb share', () => {
       shared: true,
       dweb: {
         uri: 'peerd://bundle', publisher: 'did:key:zOld', hash: 'hash', version_id: 'hash',
-        slug: 'app', dwapp_id: 'dwapp', seq: 7, local: true,
+        slug: 'app', dwapp_id: 'dwapp', seq: 7, manifest_created: undefined, local: true,
+        release_name: 'App',
       },
     });
   });
@@ -899,5 +971,68 @@ describe('identity-bound dweb share', () => {
       shared: true,
       dweb: { hash: 'old', local: true, pending_unserve_hashes: ['older', 'new'] },
     }]);
+  });
+});
+
+describe('version details on share', () => {
+  const local = { publisher: 'did:key:local', dwapp_id: 'a'.repeat(64) };
+  const source = { publisher: 'did:key:original', dwapp_id: 'b'.repeat(64), version_id: 'v1' };
+  const fork = { publisher: 'did:key:fork', dwapp_id: 'c'.repeat(64) };
+  const setup = (dweb: object) => {
+    const messages: unknown[] = [];
+    const patches: unknown[] = [];
+    const share = makeDwebShare({
+      enabled: true, active: () => true, withDwebPublication, withAppLifecycle,
+      withIdentityMutation: makeLane(),
+      appRegistry: {
+        get: async () => ({ name: 'Notes', entryFile: 'index.html', dweb }),
+        update: async (_id, patch) => { patches.push(patch); return patch; },
+      },
+      prepareRuntime: async () => ({ ok: true, did: local.publisher }),
+      sendMessage: async (message) => {
+        messages.push(message);
+        if (message.type === 'dweb/base-host/commit-share') return { ok: true, committed: true };
+        return shareSuccess(message, { ok: true, ...local, hash: 'v2', slug: 'notes', seq: 2 });
+      },
+    });
+    return { share, messages, patches };
+  };
+
+  test('uses the saved origin, then a fork, then the installed app', async () => {
+    for (const [dweb, expected] of [
+      [{ ...local, local: true, based_on: source, forked_from: fork }, source],
+      [{ ...source, forked_from: { ...fork, version_id: null } }, fork],
+      [{ ...source, forked_from: { publisher: null }, slug: 'notes' }, source],
+    ] as const) {
+      const { share, messages, patches } = setup(dweb);
+      const note = 'x'.repeat(280);
+      expect(await share('a1', undefined, undefined, `  ${note}  `)).toMatchObject({ ok: true });
+      expect(messages[0]).toMatchObject({ basedOn: expected, changes: note });
+      expect(patches[0]).toMatchObject({ dweb: { ...local, based_on: expected, changes: note } });
+    }
+  });
+
+  test('does not mark an update as a version of itself', async () => {
+    for (const dweb of [local, { ...local, local: true, based_on: local }, { ...local, forked_from: local }]) {
+      const { share, messages, patches } = setup(dweb);
+      await share('a1', undefined);
+      expect(messages[0]).not.toHaveProperty('basedOn');
+      expect((patches[0] as { dweb: { based_on?: unknown } }).dweb.based_on).toBeUndefined();
+    }
+  });
+
+  test('keeps the saved note when an update brings none', async () => {
+    const { share, messages, patches } = setup({ ...local, local: true, based_on: source, changes: 'Bigger buttons' });
+    expect(await share('a1', undefined)).toMatchObject({ ok: true });
+    expect(messages[0]).toMatchObject({ changes: 'Bigger buttons' });
+    expect(patches[0]).toMatchObject({ dweb: { changes: 'Bigger buttons' } });
+  });
+
+  test('refuses a long note before publication', async () => {
+    const { share, messages, patches } = setup(source);
+    expect(await share('a1', undefined, undefined, 'x'.repeat(281)))
+      .toEqual({ ok: false, error: 'changes-too-long' });
+    expect(messages).toEqual([]);
+    expect(patches).toEqual([]);
   });
 });

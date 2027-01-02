@@ -15,9 +15,119 @@ describe('contacts routes', () => {
     mergeContacts: ({ saved }: any) => saved,
     ...over,
   });
-  test('list refused when locked', async () => {
-    const r = makeContactsRoutes(deps({ vault: { isLocked: () => true } }));
-    expect(await r['contacts/list']()).toEqual({ ok: false, error: 'vault-locked' });
+  test('locked list returns only public fields Home needs and omits notes, tags, and audit history', async () => {
+    let auditCalled = false;
+    const r = makeContactsRoutes(deps({
+      vault: { isLocked: () => true },
+      auditLog: { list: async () => { auditCalled = true; return [{ type: 'dweb_app_installed', details: { publisher: 'd1' }, when: 123 }]; } },
+      contacts: {
+        list: async () => [{
+          did: 'd1', name: 'Alice', notes: 'private note', tags: ['family'],
+          favorite: true, createdAt: 100, updatedAt: 200,
+        }],
+      },
+      appRegistry: { list: async () => [{ id: 'app1', name: 'Board', dweb: { publisher: 'd1' } }] },
+      mergeContacts: ({ saved, installedApps, auditEntries }: any) => {
+        expect(auditEntries).toEqual([]);
+        expect(saved).toEqual([{ did: 'd1', name: 'Alice' }]);
+        return [{
+          did: 'd1', name: 'Alice', notes: 'should-be-stripped', tags: ['secret'],
+          favorite: true, saved: true, createdAt: 100, updatedAt: 200,
+          activity: {
+            appsInstalled: installedApps.map((a: any) => ({ appId: a.id, name: a.name })),
+            appCount: installedApps.length,
+            installCount: 5, updateCount: 2, eventCount: 7, firstEventAt: 10, lastEventAt: 20,
+          },
+        }];
+      },
+    }));
+    const res = await r['contacts/list']();
+    expect(auditCalled).toBe(false);
+    expect(res).toEqual({
+      ok: true,
+      contacts: [{
+        did: 'd1',
+        name: 'Alice',
+        notes: '',
+        tags: [],
+        favorite: false,
+        saved: false,
+        createdAt: null,
+        updatedAt: null,
+        activity: {
+          appsInstalled: [{ appId: 'app1', name: 'Board' }],
+          appCount: 1,
+          installCount: 0,
+          updateCount: 0,
+          eventCount: 0,
+          firstEventAt: null,
+          lastEventAt: null,
+        },
+      }],
+    });
+  });
+
+  test('lock during an unlocked contacts/list read filters again before returning', async () => {
+    let locked = false;
+    let releaseAudit!: () => void;
+    const auditPaused = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    const r = makeContactsRoutes(deps({
+      vault: { isLocked: () => locked },
+      auditLog: {
+        list: async () => {
+          await auditPaused;
+          return [{ type: 'dweb_app_installed', details: { publisher: 'd1' }, when: 123 }];
+        },
+      },
+      contacts: {
+        list: async () => [{
+          did: 'd1', name: 'Alice', notes: 'top secret note', tags: ['private'],
+          favorite: true, createdAt: 100, updatedAt: 200,
+        }],
+      },
+      appRegistry: { list: async () => [{ id: 'app1', name: 'Board', dweb: { publisher: 'd1' } }] },
+      mergeContacts: ({ saved, installedApps, auditEntries }: any) => [{
+        did: 'd1', name: saved[0]?.name ?? null,
+        notes: auditEntries.length ? 'top secret note' : '',
+        tags: auditEntries.length ? ['private'] : [],
+        favorite: auditEntries.length > 0,
+        saved: auditEntries.length > 0,
+        createdAt: auditEntries.length ? 100 : null,
+        updatedAt: auditEntries.length ? 200 : null,
+        activity: {
+          appsInstalled: installedApps.map((a: any) => ({ appId: a.id, name: a.name })),
+          appCount: installedApps.length,
+          installCount: auditEntries.length, updateCount: 0, eventCount: auditEntries.length,
+          firstEventAt: auditEntries.length ? 123 : null, lastEventAt: auditEntries.length ? 123 : null,
+        },
+      }],
+    }));
+    const pending = r['contacts/list']();
+    locked = true;
+    releaseAudit();
+    const res = await pending;
+    expect(res).toEqual({
+      ok: true,
+      contacts: [{
+        did: 'd1',
+        name: 'Alice',
+        notes: '',
+        tags: [],
+        favorite: false,
+        saved: false,
+        createdAt: null,
+        updatedAt: null,
+        activity: {
+          appsInstalled: [{ appId: 'app1', name: 'Board' }],
+          appCount: 1,
+          installCount: 0,
+          updateCount: 0,
+          eventCount: 0,
+          firstEventAt: null,
+          lastEventAt: null,
+        },
+      }],
+    });
   });
   test('list feeds ALL THREE sources (saved + installed apps + audit) into mergeContacts', async () => {
     // Non-tautological: distinct inputs + a merge fake that reports what it received,

@@ -11,7 +11,7 @@ import {
 } from '/peerd-runtime/transfer/self-sync-surfaces.js';
 import { makeDwebRoutes } from './routes/dweb.js';
 import { makeDwebSelfRoutes } from './routes/dweb-self.js';
-import { createDwebRollbackGuard } from './dweb-rollback-guard.js';
+import { createDwebRollbackGuard, DWEB_HIGH_WATER_KEY } from './dweb-rollback-guard.js';
 import { makeDwebShare } from './dweb-share.js';
 import { createKernelDwebReseedOwner } from './kernel-dweb-reseed-owner.js';
 
@@ -36,12 +36,16 @@ export const createKernelDwebRouteOwner = (deps) => {
     throw new TypeError('kernel-dweb-route-runtime-config-invalid');
   }
   const { engine, relays, transfer } = deps;
-  const active = () => deps.settingsStore.get().dwebEnabled === true && !deps.vault.isLocked();
+  const active = () => deps.settingsStore.get().dwebEnabled === true;
   const dwebReady = async () => {
     try { await deps.ensureSettingsReady(); }
     catch { return false; }
     return active();
   };
+  // why separate gate for self-sync: same-user device sync reads and writes
+  // chats, memory, and vault-encrypted self-device secrets, so it stays behind
+  // vault unlock even while public Discover/Library/sharing run locked.
+  const dwebSelfReady = async () => (await dwebReady()) && !deps.vault.isLocked();
   const sendMessage = (/** @type {any} */ message) => deps.browser.runtime.sendMessage(message);
   const callBaseHost = (/** @type {string} */ type, /** @type {any} */ payload = {}) =>
     sendMessage({ type, ...payload });
@@ -128,11 +132,13 @@ export const createKernelDwebRouteOwner = (deps) => {
       ),
     appRegistry: engine.appRegistry,
     repositories: engine.repositories,
+    deriveAppArt: (/** @type {string} */ appId) => engine.appClient.deriveArt(appId),
     prepareRuntime: async () => {
       await deps.ensureDwebFeature();
       return sendMessage({ type: 'dweb/base-host/start' });
     },
     sendMessage,
+    isLocked: () => deps.vault.isLocked(),
   });
   const routes = Object.freeze({
     ...makeDwebRoutes({
@@ -140,6 +146,7 @@ export const createKernelDwebRouteOwner = (deps) => {
       auditLog: deps.auditLog,
       kv: deps.kv,
       idb: deps.idb,
+      sessionCache: deps.sessionCache,
       decodeAppSeedHandoff: (/** @type {any} */ seed, /** @type {any} */ dweb) =>
         engine.artifactEngine.decodeAppSeedHandoff(seed, dweb),
       ensureDwebFeature: deps.ensureDwebFeature,
@@ -172,7 +179,7 @@ export const createKernelDwebRouteOwner = (deps) => {
       revokePeer: relays.revokeDwebPeer,
     }),
     ...makeDwebSelfRoutes({
-      dwebReady,
+      dwebReady: dwebSelfReady,
       isOffscreenSender: deps.isOffscreenSender,
       callBaseHost,
       surfaceShapers,
@@ -182,7 +189,7 @@ export const createKernelDwebRouteOwner = (deps) => {
   });
   const reseed = createKernelDwebReseedOwner({
     active,
-    locked: deps.vault.isLocked,
+    locked: () => false,
     appRegistry: engine.appRegistry,
     readSeedBundle: async (/** @type {string} */ appId, /** @type {string} */ hash) =>
       (await deps.idb.get('apps', `dweb-seed:${appId}`))?.value?.[hash],
@@ -191,6 +198,8 @@ export const createKernelDwebRouteOwner = (deps) => {
     repositories: engine.repositories,
     sendMessage,
     currentHostEpoch: deps.currentDwebHostEpoch,
+    readHighWater: async (/** @type {string} */ dwappId) =>
+      (await deps.kv.get(DWEB_HIGH_WATER_KEY))?.entries?.[dwappId] ?? null,
   });
   return Object.freeze({ routes, reseed });
 };

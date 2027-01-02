@@ -769,7 +769,7 @@ export const settleToolCall = async (prepared, execution) => {
       ...(endTurn ? {
         content: typeof endingContent === 'string'
           ? endingContent
-          : 'peerd stopped this helper because its authority state could not be saved safely.',
+          : 'Peerd stopped this helper because its authority state could not be saved safely.',
         endTurn: true,
       } : {}),
       meta: /** @type {DispatchMeta} */ ({

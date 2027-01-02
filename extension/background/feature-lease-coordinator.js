@@ -17,6 +17,24 @@ export const FEATURE_LEASE_SCOPES = Object.freeze([
 ]);
 
 const SCOPES = new Set(FEATURE_LEASE_SCOPES);
+// Scopes that hold no vault secrets and serve Discover, Library, App tabs, and
+// peer networking while the vault is locked. Voice ('media-host') and local LLM
+// ('model-host') stay behind unlock.
+export const VAULT_FREE_LEASE_SCOPES = Object.freeze([
+  'vault-authority',
+  'dweb',
+  'dom-host',
+  'controller',
+]);
+// Scopes whose live host and durable intent survive a vault lock (controller is
+// still retired on lock to terminate any in-flight agent/actor state, then can
+// be freshly acquired on demand for non-secret app/repository work).
+export const LOCK_RETAINED_LEASE_SCOPES = Object.freeze([
+  'dweb',
+  'dom-host',
+]);
+const VAULT_FREE = new Set(VAULT_FREE_LEASE_SCOPES);
+const LOCK_RETAINED = new Set(LOCK_RETAINED_LEASE_SCOPES);
 const REASONS = new Set([
   'vault-initialize', 'vault-unlock', 'vault-resume', 'feature-demand',
   'boot-reconcile', 'vault-lock', 'feature-disabled', 'host-replaced',
@@ -132,8 +150,9 @@ export const createFeatureLeaseCoordinator = ({
       if (!ownsDocument(stored)) {
         throw new Error('feature-lease-kernel-retired');
       }
-      document = mutate(parseDocument(stored, owner));
-      await store.set(FEATURE_LEASE_INTENT_KEY, document);
+      const next = mutate(parseDocument(stored, owner));
+      await store.set(FEATURE_LEASE_INTENT_KEY, next);
+      document = next;
       return document;
     });
   };
@@ -177,7 +196,7 @@ export const createFeatureLeaseCoordinator = ({
     await ready;
     const state = states.get(scope);
     if (!state) return outcome(false, 'feature-lease-scope-invalid', true);
-    if (locked && scope !== 'vault-authority') {
+    if (locked && !VAULT_FREE.has(scope)) {
       return outcome(false, 'feature-lease-vault-locked', true, { scope });
     }
     if (disabled.has(scope)) return outcome(false, 'feature-lease-disabled', true, { scope });
@@ -368,12 +387,18 @@ export const createFeatureLeaseCoordinator = ({
 
   const lock = () => {
     locked = true;
-    const clearIntents = ready.then(() => document.intents.length === 0
-      ? document
-      : mutateDocument((current) => ({ ...current, intents: [] })));
-    return Promise.all(FEATURE_LEASE_SCOPES.map(
-      (scope) => revokeWithIntent(scope, 'vault-lock', clearIntents),
-    ));
+    const clearIntents = ready.then(() => {
+      const kept = document.intents.filter((intent) => LOCK_RETAINED.has(intent.scope));
+      return kept.length === document.intents.length
+        ? document
+        : mutateDocument((current) => ({
+          ...current,
+          intents: current.intents.filter((/** @type {any} */ intent) => LOCK_RETAINED.has(intent.scope)),
+        }));
+    });
+    return Promise.all(FEATURE_LEASE_SCOPES
+      .filter((scope) => !LOCK_RETAINED.has(scope))
+      .map((scope) => revokeWithIntent(scope, 'vault-lock', clearIntents)));
   };
   const unlock = () => { locked = false; };
   const disable = (/** @type {string} */ scope) => {
@@ -431,7 +456,6 @@ export const createFeatureLeaseCoordinator = ({
 
   const reconcile = async () => {
     await ready;
-    if (locked) return [];
     const stored = await store.get(FEATURE_LEASE_INTENT_KEY);
     if (!ownsDocument(stored)) {
       throw new Error('feature-lease-kernel-retired');
@@ -440,6 +464,7 @@ export const createFeatureLeaseCoordinator = ({
     const results = [];
     for (const intent of intents) {
       if (disabled.has(intent.scope)) continue;
+      if (locked && !LOCK_RETAINED.has(intent.scope)) continue;
       results.push(await acquire(intent.scope, {
         reason: 'boot-reconcile',
         hostEpoch: await resolveHostEpoch(intent.scope),

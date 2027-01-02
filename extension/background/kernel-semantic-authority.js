@@ -54,20 +54,20 @@ export const createKernelSemanticAuthority = ({
       })));
   };
   const resolveLaunchOwner = createAppLaunchOwner(appLaunchSessions, sessionCache);
-  const openApp = async (/** @type {any} */ payload) => {
-    if (!appCatalog) return false;
-    const app = await appCatalog.get(payload.appId);
+  const openApp = async (/** @type {{appId:string}} */ { appId }) => {
+    const app = await appCatalog?.get(appId);
     if (!app) return false;
     const sessionId = await sessionCache?.sessionGet('currentSessionId');
-    const claim = typeof sessionId === 'string' ? sessionId
-      : typeof app.ownerSessionId === 'string' ? app.ownerSessionId : null;
+    const claim = [sessionId, app.ownerSessionId].find(id => typeof id === 'string') ?? null;
     const owner = await resolveLaunchOwner(claim);
-    const url = `${appTabUrl}#${payload.appId}?owner=${encodeURIComponent(owner)}`;
+    const url = `${appTabUrl}#${appId}?owner=${encodeURIComponent(owner)}`;
     // why: tabs.query omits fragments. Match the full owner URL after App ID validation.
-    const existing = (await browser?.tabs?.query?.({ url: `${appTabUrl}*` }) ?? []).find((/** @type {any} */ tab) => tab.url === url);
-    if (typeof existing?.id === 'number') await browser.tabs.update(existing.id, { active: true });
-    else await browser?.tabs?.create?.({ url, active: true });
-    await appCatalog.setDefaultForSession(owner, payload.appId);
+    const match = (await browser.tabs.query({ url: `${appTabUrl}*` })).find((/** @type {chrome.tabs.Tab} */ tab) => tab.url === url);
+    if (typeof match?.id === 'number') await browser.tabs.update(match.id, { active: true });
+    else await browser.tabs.create({ url, active: true });
+    // why: A failed Recent update must not make the user repeat an open.
+    await appCatalog.markOpened(appId).catch(() => {});
+    await appCatalog.setDefaultForSession(owner, appId);
     return true;
   };
   const calls = Object.freeze({
@@ -100,7 +100,9 @@ export const createKernelSemanticAuthority = ({
       if (!route || !String(context?.authority?.target ?? '').startsWith(`semantic:${route}:`)) {
         return denied('semantic-kernel-operation-denied');
       }
-      if (vault.isLocked() && route !== 'app/get-meta') {
+      const unlockedAllowed = route === 'app/get-meta'
+        || route.startsWith('apps/');
+      if (vault.isLocked() && !unlockedAllowed) {
         return { ok: false, error: 'vault-locked', outcomeKnown: true };
       }
       if (operation.startsWith('semantic.apps.')) {

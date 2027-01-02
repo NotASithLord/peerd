@@ -195,7 +195,24 @@ export const makeDwebTransferHost = ({
           || (typeof expectedIncomingDid === 'string'
             && outcome?.incomingDid !== expectedIncomingDid)) {
         outcomeResult = { ...outcome, adopted: false, material: null, reason: 'identity-changed' };
-      } else if (!outcome?.adopted || typeof outcome.material !== 'string') {
+      } else if (!outcome?.adopted) {
+        outcomeResult = outcome;
+      } else if (typeof outcome.material !== 'string') {
+        if (outcome.reason === 'already-present' && typeof existingMaterial === 'string') {
+          const commitExpectedRevision = expectedExistingRevision
+            ?? (existingUnreadable ? existingRevision : undefined);
+          const commitExpectedDid = expectedExistingDid !== undefined
+            ? expectedExistingDid : outcome.existingDid ?? null;
+          requireEffect(await effect('identity/commit', {
+            value: existingMaterial,
+            incomingDid: outcome.did ?? outcome.incomingDid ?? null,
+            expectedExistingDid: commitExpectedDid,
+            ...(commitExpectedRevision ? { expectedExistingRevision: commitExpectedRevision } : {}),
+          }, context, () => {
+            commitDispatched = true;
+            context.setPhase?.('commit-dispatched');
+          }));
+        }
         outcomeResult = outcome;
       } else {
         context.setPhase?.('suspending');

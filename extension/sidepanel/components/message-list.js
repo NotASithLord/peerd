@@ -36,7 +36,7 @@ const ACTOR_NOT_RUN_USER_FAILURE =
 
 /** @param {string} _text @returns {string} */
 const actorOutcomeUnknownFailure = (_text) =>
-  'peerd cannot confirm whether the actor ran or completed. Check the target before trying again.';
+  'Peerd cannot confirm whether the actor ran or completed. Check the target before trying again.';
 
 /** @typedef {import('../chat-reducer.js').ChatMessage} ChatMessage */
 /** @typedef {import('../chat-reducer.js').SpawnedSession} SpawnedSession */
@@ -266,8 +266,8 @@ const freshTabAnnouncements = (state, tabEvents) => {
         && state.seenTabEventStates.get(event.key) === isProtected) continue;
     state.seenTabEventStates.set(event.key, isProtected);
     announcements.push(!isProtected
-      ? 'peerd left a blank tab because browser control was not confirmed. Close it before continuing. Use Go to focus it.'
-      : 'peerd opened a task tab with additional browser safeguards. Use Go to focus it.');
+      ? 'Peerd left a blank tab because browser control was not confirmed. Close it before continuing. Use Go to focus it.'
+      : 'Peerd opened a task tab with additional browser safeguards. Use Go to focus it.');
   }
   return announcements;
 };
@@ -319,7 +319,7 @@ const replyPreview = (markdown) => {
 const settledTurnAnnouncement = (messages, peerName) => {
   const last = [...(messages ?? [])].reverse().find((message) => message.role === 'assistant');
   if (!last || last.stopReason === 'aborted') return '';
-  const who = peerName || 'peerd';
+  const who = peerName || 'Peerd';
   if (last.error) return `${who} could not reply.`;
   const preview = typeof last.content === 'string' ? replyPreview(last.content) : '';
   return preview ? `${who} replied: ${preview}` : '';
@@ -473,7 +473,7 @@ const AgentTabNotice = {
       m('span.agent-tab-notice-icon', { 'aria-hidden': 'true' }, '▦'),
       m('span.agent-tab-notice-copy', [
         m('span.agent-tab-notice-text', [
-          protectedTab ? 'peerd opened a task tab · ' : 'peerd left a blank tab · ',
+          protectedTab ? 'Peerd opened a task tab · ' : 'Peerd left a blank tab · ',
           m('span.agent-tab-notice-label', label),
         ]),
         m('span.agent-tab-notice-detail', protectedTab
@@ -702,7 +702,7 @@ const AssistantMessage = {
       // single surface the profile's peer name shows on (owner
       // direction: "it will only really reflect in the chat logs").
       // Every other brand surface stays the literal wordmark.
-      m('.role', peerName || 'peerd'),
+      m('.role', peerName || 'Peerd'),
       // Chain-of-reasoning (extended thinking), when the provider emitted
       // it. Renders above the answer as a collapsible section — open
       // while the model is still only thinking, folds away once the
@@ -840,10 +840,9 @@ const TaskFeedback = {
 
 // ─── Thinking spinner ────────────────────────────────────────────────────
 //
-// The peerd orb: a rainbow RING where the five brand colors sweep through one
-// conic gradient, masked to a hollow ring (see .peerd-spinner in styles.css).
-// A single div — the gradient, mask, and spin are CSS-only and disabled under
-// prefers-reduced-motion.
+// One arc in the accent color on a border-color track (see .peerd-spinner in
+// styles.css). A single element: the ring and the spin are CSS-only, and the
+// spin stops under prefers-reduced-motion.
 //
 // attrs.sm → a smaller variant for inline use (the Reasoning header). A span
 // there, because the header is a button and allows only phrasing content.
@@ -1353,24 +1352,23 @@ const formatResultContent = (toolResult) => {
 };
 
 // Canonical primitive → owning peerd module. This is the SINGLE source
-// of truth: the badge color (CSS .pmod-<module>) and the "peerd-<module>"
-// label both derive from it, so color and text can never drift. Mapping
-// is by which module actually owns the subsystem the primitive exercises
-// (see CLAUDE.md's five-module table), NOT by aesthetic color choice:
+// of truth: the "peerd-<module>" label derives from it (the badge itself
+// is neutral). Mapping is by which module actually owns the subsystem the
+// primitive exercises (see CLAUDE.md's five-module table):
 //
-//   egress  (red)     inspect — reads vault/denylist/audit
-//                     web     — outbound HTTP through safeFetch/webFetch
-//   runtime (green)   tab     — DOM/page/tab driving
-//                     time    — clock / temporal grounding
-//                     actor— agent-loop orchestration (docs/ACTORS.md)
-//   engine  (amber)   webvm    — WebVM execution kind
-//                     notebook — Notebook execution kind
+//   egress            inspect: reads vault/denylist/audit
+//                     web    : outbound HTTP through safeFetch/webFetch
+//   runtime           tab    : DOM/page/tab driving
+//                     time   : clock / temporal grounding
+//                     actor: agent-loop orchestration (docs/ACTORS.md)
+//   engine            webvm   : WebVM execution kind
+//                     notebook: Notebook execution kind
 //                     pod     : Pod execution kind
-//                     app      — App execution kind
-//   distributed       dweb     — the dweb / dwapp network (share/discover/
-//   (magenta)                    install/peers/block/discovery)
+//                     app     : App execution kind
+//   distributed       dweb    : the dweb / dwapp network (share/discover/
+//                                install/peers/block/discovery)
 //
-// provider (cyan) owns no tool primitive — the model call isn't a tool. The
+// provider owns no tool primitive: the model call isn't a tool. The
 // dweb tools are preview-only (exposure-gated), so the distributed badge only
 // appears on preview builds; that's honest, not a gap.
 /** @type {Readonly<Record<string, string>>} */

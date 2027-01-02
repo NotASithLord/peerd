@@ -307,3 +307,111 @@ test('discovery preference is a preview-only strict boolean and cannot grant tra
     expect(norm({ dwebDiscoveryEnabled: enabled })).toEqual({});
   }
 });
+
+test('locked settings routes admit only browsing network keys and refuse agent configuration changes', async () => {
+  let locked = true;
+  let current: Record<string, any> = {
+    dwebEnabled: false, dwebDiscoveryEnabled: false,
+    confirmWebWrites: true, dwebAgentEnabled: false,
+    advancedAutomationEnabled: false, autoMemoryEnabled: false,
+    providerName: 'anthropic',
+  };
+  const routes = makeKernelSettingsRoutes({
+    ready: Promise.resolve(),
+    settingsStore: {
+      get: () => current,
+      update: async (patch) => { current = { ...current, ...patch }; },
+      reset: async (keys) => { for (const k of keys) current[k] = false; },
+    },
+    defaults: { ...current },
+    knownProviderNames: ['anthropic', 'openai'],
+    dwebEnabled: true,
+    normalizeVariant: () => 'base',
+    normalizeEngine: () => 'auto',
+    isVaultLocked: () => locked,
+  });
+
+  // Browsing network toggles stay writable while locked and return ONLY browsing settings.
+  const lockedUpdate = await routes['settings/update']({ patch: { dwebEnabled: true } });
+  expect(lockedUpdate).toEqual({ ok: true, settings: { dwebEnabled: true, dwebDiscoveryEnabled: false } });
+  const updatedSettings = lockedUpdate.settings ?? {};
+  expect(Object.hasOwn(updatedSettings, 'confirmWebWrites')).toBe(false);
+  expect(Object.hasOwn(updatedSettings, 'providerName')).toBe(false);
+  expect(Object.hasOwn(updatedSettings, 'dwebAgentEnabled')).toBe(false);
+
+  const lockedReset = await routes['settings/reset']({ keys: ['dwebEnabled'] });
+  expect(lockedReset).toEqual({ ok: true, settings: { dwebEnabled: false, dwebDiscoveryEnabled: false } });
+  const resetSettings = lockedReset.settings ?? {};
+  expect(Object.hasOwn(resetSettings, 'confirmWebWrites')).toBe(false);
+  expect(Object.hasOwn(resetSettings, 'providerName')).toBe(false);
+
+  // Agent protections and configuration refuse while locked.
+  for (const patch of [
+    { confirmWebWrites: false },
+    { dwebAgentEnabled: true },
+    { advancedAutomationEnabled: true },
+    { autoMemoryEnabled: true },
+    { providerName: 'openai' },
+    { dwebEnabled: true, confirmWebWrites: false },
+  ]) {
+    await expect(routes['settings/update']({ patch })).resolves.toEqual({ ok: false, error: 'vault-locked' });
+  }
+  await expect(routes['settings/reset']({ keys: ['dwebEnabled', 'dwebAgentEnabled'] }))
+    .resolves.toEqual({ ok: false, error: 'vault-locked' });
+  expect(current.confirmWebWrites).toBe(true);
+  expect(current.dwebAgentEnabled).toBe(false);
+
+  // Unlock permits agent settings again.
+  locked = false;
+  await expect(routes['settings/update']({ patch: { dwebAgentEnabled: true } }))
+    .resolves.toMatchObject({ ok: true, settings: { dwebAgentEnabled: true } });
+});
+
+test('delayed settingsStore hydrate read aborts private settings/update and settings/reset on lock with zero writes while public browsing keys remain writable', async () => {
+  const { makeSettingsStore } = await import('../../extension/background/settings-store.js');
+  let locked = false;
+  let unlockGen = 1;
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>((r) => { releaseRead = r; });
+  const kvWrites: any[] = [];
+  const store = makeSettingsStore({
+    kv: {
+      get: async () => { await readGate; return { confirmWebWrites: true, dwebEnabled: false }; },
+      set: async (k: string, v: any) => { kvWrites.push({ k, v }); },
+    },
+    key: 'settings.v1',
+    defaults: { confirmWebWrites: true, dwebEnabled: false, dwebDiscoveryEnabled: false },
+  });
+  const routes = makeKernelSettingsRoutes({
+    ready: Promise.resolve(),
+    settingsStore: store,
+    defaults: { confirmWebWrites: true, dwebEnabled: false, dwebDiscoveryEnabled: false },
+    knownProviderNames: ['anthropic'],
+    dwebEnabled: true,
+    normalizeVariant: () => 'base',
+    normalizeEngine: () => 'auto',
+    isVaultLocked: () => locked,
+    captureUnlockAuthority: () => {
+      if (locked) return () => false;
+      const g = unlockGen;
+      return () => !locked && unlockGen === g;
+    },
+  });
+
+  const updateTask = routes['settings/update']({ patch: { confirmWebWrites: false } });
+  const resetTask = routes['settings/reset']({ keys: ['confirmWebWrites'] });
+  await new Promise((r) => setTimeout(r, 15));
+  locked = true;
+  unlockGen += 1;
+  releaseRead();
+
+  expect(await updateTask).toMatchObject({ ok: false, error: 'vault-locked' });
+  expect(await resetTask).toMatchObject({ ok: false, error: 'vault-locked' });
+  expect(kvWrites).toHaveLength(0);
+  expect(store.get().confirmWebWrites).toBe(true);
+
+  // Public browsing toggle still succeeds while locked!
+  const publicRes = await routes['settings/update']({ patch: { dwebEnabled: true } });
+  expect(publicRes).toEqual({ ok: true, settings: { dwebEnabled: true, dwebDiscoveryEnabled: false } });
+  expect(kvWrites).toHaveLength(1);
+});

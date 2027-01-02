@@ -32,7 +32,9 @@ const makeState = (fresh = false, failCreate = false, openTabs: any[] = []) => {
   const queries: string[] = [];
   const activations: any[] = [];
   const reloads: string[] = [];
+  const opened: string[] = [];
   const catalog = {
+    markOpened: async (id: string) => { opened.push(id); return true; },
     get: async (id: string) => apps[id] ?? null,
     setFavorite: async (id: string, favorite: boolean) => apps[id]
       ? (apps[id] = { ...apps[id], favorite }) : null,
@@ -76,7 +78,7 @@ const makeState = (fresh = false, failCreate = false, openTabs: any[] = []) => {
     },
   });
   const run = semanticCaller(authority);
-  return { apps, tabs, queries, activations, reloads, authority, run, sessions, cache, creates: () => creates,
+  return { apps, tabs, opened, queries, activations, reloads, authority, run, sessions, cache, creates: () => creates,
     current: (): string|null => cache.get('currentSessionId') ?? null };
 };
 
@@ -93,6 +95,7 @@ describe('sealed App semantic routes', () => {
     await expect(state.run('apps/open', { appId: 'a' })).resolves.toEqual({ ok: true });
     await expect(state.run('apps/open', { appId: 'a' })).resolves.toEqual({ ok: true });
     expect(state.tabs).toEqual([]);
+    expect(state.opened).toEqual(['a', 'a']);
     expect(state.activations).toEqual([{ id: 14, active: true }, { id: 14, active: true }]);
     expect(state.queries).toEqual([`${appPage}*`, `${appPage}*`]);
     expect(state.apps.a.defaultSessionId).toBe('chat');
@@ -120,6 +123,7 @@ describe('sealed App semantic routes', () => {
     expect(Object.fromEntries(state.cache)).toEqual({
       currentSessionId: 'first-local-owner', currentPermissionMode: 'act', currentConfirmActions: false,
     });
+    expect(state.opened).toEqual(['a', 'a']);
     expect(state.tabs).toHaveLength(2);
     for (const tab of state.tabs) expect(tab.url).toEndWith('?owner=first-local-owner');
   });
@@ -129,6 +133,7 @@ describe('sealed App semantic routes', () => {
     const reply = await state.run('apps/open', { appId: 'a' });
     expect(reply.ok).toBe(false);
     expect(state.tabs).toEqual([]);
+    expect(state.opened).toEqual([]);
     expect(state.current()).toBeNull();
   });
 

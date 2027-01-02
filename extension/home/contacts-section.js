@@ -56,12 +56,12 @@ const boundedRequest = (promise, timeoutMs, outcomeKnown) => new Promise((resolv
 
 // What a change that did not finish says, in each action's own words: what
 // failed and what to do, or a neutral line when the outcome is not known.
-const SAVE_NAME = Object.freeze({ failed: 'peerd could not save the name. Try again.',
-  unsure: 'peerd is not sure the name was saved. Check the list before you try again.' });
-const FAVORITE = Object.freeze({ failed: 'peerd could not change the favorite. Try again.',
-  unsure: 'peerd is not sure the favorite changed. Check the list before you try again.' });
-const FORGET = Object.freeze({ failed: 'peerd could not forget this contact. Try again.',
-  unsure: 'peerd is not sure the contact was forgotten. Check the list before you try again.' });
+const SAVE_NAME = Object.freeze({ failed: 'Peerd could not save the name. Try again.',
+  unsure: 'Peerd is not sure the name was saved. Check the list before you try again.' });
+const FAVORITE = Object.freeze({ failed: 'Peerd could not change the favorite. Try again.',
+  unsure: 'Peerd is not sure the favorite changed. Check the list before you try again.' });
+const FORGET = Object.freeze({ failed: 'Peerd could not forget this contact. Try again.',
+  unsure: 'Peerd is not sure the contact was forgotten. Check the list before you try again.' });
 /** @param {{outcomeKnown?:unknown}|null|undefined} result @param {{failed:string, unsure:string}} words */
 const mutationFailureCopy = (result, words) => result?.outcomeKnown !== true ? words.unsure : words.failed;
 
@@ -80,22 +80,6 @@ const mutationFailureCopy = (result, words) => result?.outcomeKnown !== true ? w
  * @property {any} [activity]
  * @property {LivePeer | null} [live]
  */
-
-// p·cyan e·red e·amber r·green d·magenta — a peer's avatar color, random per
-// did, cached for the session (the sanctioned "peers ARE the content" accent,
-// mirroring network-section.js / the commons participant rail).
-const BRAND = ['#00B7EB', '#EF4444', '#F59E0B', '#22C55E', '#D946EF'];
-/** @type {Map<string, string>} */
-const colorByDid = new Map();
-/** @param {string} did */
-const colorOf = (did) => {
-  if (!colorByDid.has(did)) {
-    if (colorByDid.size >= 512) colorByDid.clear();
-    colorByDid.set(did, BRAND[Math.floor(Math.random() * BRAND.length)]);
-  }
-  // why the cast: the key was just ensured present, so it's always a string.
-  return /** @type {string} */ (colorByDid.get(did));
-};
 
 /** @param {string} did */
 const short = (did) => (typeof did === 'string' ? did.slice(-8) : '????????');
@@ -167,9 +151,11 @@ export const ContactsSection = () => {
   /** @type {Map<string, 'failed' | 'unknown'>} */
   const unblockIssues = new Map();
   let unblockedNote = false;
+  let lastVaultLocked = false;
   // why: the pressed button goes off or away, so focus moves once it settles.
   /** @type {string | null} */
   let focusTarget = null;
+  let listEpoch = 0;
 
   /**
    * @param {Send} send
@@ -178,30 +164,31 @@ export const ContactsSection = () => {
    * @returns {Promise<void>}
    */
   const refresh = (send, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS, afterCurrent = false) => {
-    if (listRequest) {
-      // A read that began before an unknown mutation is not reconciliation.
-      // Wait for it, then issue one fresh read; ordinary callers share it.
-      return afterCurrent
-        ? listRequest.then(() => refresh(send, timeoutMs))
-        : listRequest;
-    }
+    if (listRequest && !afterCurrent) return listRequest;
+    if (afterCurrent) listEpoch += 1;
+    const myEpoch = listEpoch;
     listPending = true;
-    listRequest = (async () => {
+    const req = (async () => {
       try {
         const r = await boundedRequest(
           Promise.resolve().then(() => send({ type: 'contacts/list' })), timeoutMs, true,
         );
+        if (myEpoch !== listEpoch) return;
         if (r?.ok && r?.outcomeKnown !== false) { contacts = r.contacts ?? []; listFailure = null; }
         else listFailure = 'Contacts took too long to load. Nothing was changed.';
       } catch {
+        if (myEpoch !== listEpoch) return;
         listFailure = 'Contacts took too long to load. Nothing was changed.';
       }
     })().finally(() => {
-      listPending = false;
-      listRequest = null;
+      if (listRequest === req) {
+        listPending = false;
+        listRequest = null;
+      }
       if (!dead) m.redraw();
     });
-    return listRequest;
+    listRequest = req;
+    return req;
   };
 
   /**
@@ -310,13 +297,18 @@ export const ContactsSection = () => {
       || a.did.localeCompare(b.did));
   };
 
-  /** @param {Contact} row */
-  const startEdit = (row) => { editingDid = row.did; editValue = displayName(row) || ''; };
+  /** @param {Contact} row @param {boolean} [vaultLocked] @param {(scope?:'agent'|'share')=>void} [onRequireUnlock] */
+  const startEdit = (row, vaultLocked = false, onRequireUnlock = undefined) => {
+    if (vaultLocked) { onRequireUnlock?.('agent'); return; }
+    editingDid = row.did; editValue = displayName(row) || '';
+  };
   /**
    * @param {Send} send
    * @param {Contact} row
+   * @param {number} [timeoutMs]
+   * @param {(scope?:'agent'|'share')=>void} [onRequireUnlock]
    */
-  const commitEdit = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS) => {
+  const commitEdit = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS, onRequireUnlock = undefined) => {
     if (editingDid !== row.did) return;
     const name = editValue.trim();
     editingDid = null;
@@ -329,6 +321,11 @@ export const ContactsSection = () => {
         timeoutMs,
         false,
       );
+      if (r?.error === 'vault-locked') {
+        mutationNotice = null;
+        onRequireUnlock?.('agent');
+        return;
+      }
       mutationNotice = r?.ok && r?.outcomeKnown !== false
         ? null : mutationFailureCopy(r, SAVE_NAME);
       if (!r?.ok && r?.outcomeKnown !== true) unconfirmedDids.add(row.did);
@@ -344,13 +341,22 @@ export const ContactsSection = () => {
   /**
    * @param {Send} send
    * @param {Contact} row
+   * @param {number} [timeoutMs]
+   * @param {boolean} [vaultLocked]
+   * @param {(scope?:'agent'|'share')=>void} [onRequireUnlock]
    */
-  const toggleFavorite = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS) => {
+  const toggleFavorite = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS, vaultLocked = false, onRequireUnlock = undefined) => {
+    if (vaultLocked) { onRequireUnlock?.('agent'); return; }
     busyDid = row.did;
     try {
       const r = await boundedRequest(Promise.resolve().then(() => send({
         type: 'contacts/set', did: row.did, favorite: !row.favorite,
       })), timeoutMs, false);
+      if (r?.error === 'vault-locked') {
+        mutationNotice = null;
+        onRequireUnlock?.('agent');
+        return;
+      }
       mutationNotice = r?.ok && r?.outcomeKnown !== false
         ? null : mutationFailureCopy(r, FAVORITE);
       if (!r?.ok && r?.outcomeKnown !== true) unconfirmedDids.add(row.did);
@@ -366,8 +372,12 @@ export const ContactsSection = () => {
   /**
    * @param {Send} send
    * @param {Contact} row
+   * @param {number} [timeoutMs]
+   * @param {boolean} [vaultLocked]
+   * @param {(scope?:'agent'|'share')=>void} [onRequireUnlock]
    */
-  const forget = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS) => {
+  const forget = async (send, row, timeoutMs = CONTACTS_REQUEST_TIMEOUT_MS, vaultLocked = false, onRequireUnlock = undefined) => {
+    if (vaultLocked) { onRequireUnlock?.('agent'); return; }
     busyDid = row.did;
     try {
       const r = await boundedRequest(
@@ -375,6 +385,11 @@ export const ContactsSection = () => {
         timeoutMs,
         false,
       );
+      if (r?.error === 'vault-locked') {
+        mutationNotice = null;
+        onRequireUnlock?.('agent');
+        return;
+      }
       mutationNotice = (r?.ok && r?.outcomeKnown !== false) || r?.error === 'contact-not-found'
         ? null : mutationFailureCopy(r, FORGET);
       if (!r?.ok && r?.error !== 'contact-not-found' && r?.outcomeKnown !== true) {
@@ -394,8 +409,10 @@ export const ContactsSection = () => {
    * @param {Send} send
    * @param {Contact} row
    * @param {number} timeoutMs
+   * @param {boolean} vaultLocked
+   * @param {(scope?:'agent'|'share')=>void} [onRequireUnlock]
    */
-  const detail = (send, row, timeoutMs) => {
+  const detail = (send, row, timeoutMs, vaultLocked, onRequireUnlock) => {
     /** @type {any} */
     const a = row.activity || {};
     return m('.contact-detail', [
@@ -406,15 +423,15 @@ export const ContactsSection = () => {
               a.appsInstalled.map((/** @type {any} */ app, /** @type {number} */ i) => m('span.contact-app', { key: app.appId || i }, (app.name || 'untitled') + (i < a.appsInstalled.length - 1 ? ', ' : ''))),
             ])
           : m('.muted', 'No apps installed from them yet.'),
-        (a.installCount || a.updateCount)
+        !vaultLocked && (a.installCount || a.updateCount)
           ? m('.muted.contact-counts', `${a.installCount} install${a.installCount === 1 ? '' : 's'} · ${a.updateCount} update${a.updateCount === 1 ? '' : 's'}`)
           : null,
-        a.firstEventAt ? m('.muted.contact-counts', `First met ${fmtWhen(a.firstEventAt)} · last activity ${fmtWhen(a.lastEventAt)}`) : null,
+        !vaultLocked && a.firstEventAt ? m('.muted.contact-counts', `First met ${fmtWhen(a.firstEventAt)} · last activity ${fmtWhen(a.lastEventAt)}`) : null,
       ]),
       m('.contact-detail-actions', [
-        m('button.peerd-net-btn', { disabled: busyDid === row.did || unconfirmedDids.has(row.did), onclick: () => toggleFavorite(send, row, timeoutMs) }, row.favorite ? '★ Favorited' : '☆ Favorite'),
-        row.saved
-          ? m('button.peerd-net-btn', { disabled: busyDid === row.did || unconfirmedDids.has(row.did), onclick: () => forget(send, row, timeoutMs) }, 'Forget')
+        m('button.peerd-net-btn', { disabled: busyDid === row.did || unconfirmedDids.has(row.did), onclick: () => toggleFavorite(send, row, timeoutMs, vaultLocked, onRequireUnlock) }, !vaultLocked && row.favorite ? '★ Favorited' : '☆ Favorite'),
+        !vaultLocked && row.saved
+          ? m('button.peerd-net-btn', { disabled: busyDid === row.did || unconfirmedDids.has(row.did), onclick: () => forget(send, row, timeoutMs, vaultLocked, onRequireUnlock) }, 'Forget')
           : null,
         unconfirmedDids.has(row.did) ? m('button.peerd-net-btn', {
           onclick: () => {
@@ -433,19 +450,21 @@ export const ContactsSection = () => {
    * @param {Send} send
    * @param {Contact} r
    * @param {number} timeoutMs
+   * @param {boolean} vaultLocked
+   * @param {(scope?:'agent'|'share')=>void} [onRequireUnlock]
    */
-  const row = (send, r, timeoutMs) => {
+  const row = (send, r, timeoutMs, vaultLocked, onRequireUnlock) => {
     const name = displayName(r);
     const status = liveStatus(r.live);
     const expanded = expandedDid === r.did;
-    const editing = editingDid === r.did;
+    const editing = !vaultLocked && editingDid === r.did;
     const initial = (name || short(r.did)).trim().charAt(0).toUpperCase() || '?';
     // why the short key alone without a name: Discover and Blocked makers show
     // a person that way. The line under it then names the apps, not the key again.
     // why the same key under a name: one person has one key wherever it shows.
     const apps = r.activity?.appCount ? `${r.activity.appCount} app${r.activity.appCount === 1 ? '' : 's'}` : '';
     return m('li.peerd-disc-row.contact-row', { key: r.did }, [
-      m('.contact-avatar', { style: `background:${colorOf(r.did)}`, 'aria-hidden': 'true' }, initial),
+      m('.contact-avatar', { 'aria-hidden': 'true' }, initial),
       m('.peerd-disc-meta', [
         editing
           ? m('input.contact-name-input', {
@@ -454,21 +473,21 @@ export const ContactsSection = () => {
               oncreate: (/** @type {{ dom: HTMLInputElement }} */ v) => v.dom.focus(),
               oninput: (/** @type {{ target: HTMLInputElement }} */ e) => { editValue = e.target.value; },
               onkeydown: (/** @type {KeyboardEvent} */ e) => {
-                if (e.key === 'Enter') commitEdit(send, r, timeoutMs);
+                if (e.key === 'Enter') commitEdit(send, r, timeoutMs, onRequireUnlock);
                 if (e.key === 'Escape') { editingDid = null; m.redraw(); }
               },
-              onblur: () => commitEdit(send, r, timeoutMs),
+              onblur: () => commitEdit(send, r, timeoutMs, onRequireUnlock),
             })
           : m('.contact-name-line', [
               m('span.peerd-disc-name', name || m('bdi.contact-key', short(r.did))),
-              r.favorite ? m('span.contact-fav', { 'aria-label': 'favorite' }, '★') : null,
+              !vaultLocked && r.favorite ? m('span.contact-fav', { 'aria-label': 'favorite' }, '★') : null,
               status ? m('span.contact-status', { class: status.cls }, status.label) : null,
             ]),
         name ? m('span.peerd-disc-pub', [m('bdi.contact-key', short(r.did)), apps ? ` · ${apps}` : null])
           : apps ? m('span.peerd-disc-pub', apps) : null,
       ]),
       m('.contact-row-actions', [
-        m('button.peerd-net-btn', { title: 'Edit name', disabled: busyDid === r.did || unconfirmedDids.has(r.did), onclick: () => startEdit(r) },
+        m('button.peerd-net-btn', { title: 'Edit name', disabled: busyDid === r.did || unconfirmedDids.has(r.did), onclick: () => startEdit(r, vaultLocked, onRequireUnlock) },
           name ? 'Rename' : 'Add a name'),
         m('button.peerd-net-btn', {
           'aria-expanded': String(expanded),
@@ -476,7 +495,7 @@ export const ContactsSection = () => {
           onclick: () => { expandedDid = expanded ? null : r.did; },
         }, expanded ? 'Hide' : 'Activity'),
       ]),
-      expanded ? detail(send, r, timeoutMs) : null,
+      expanded ? detail(send, r, timeoutMs, vaultLocked, onRequireUnlock) : null,
     ]);
   };
 
@@ -504,9 +523,9 @@ export const ContactsSection = () => {
             'aria-label': busy ? undefined : `Unblock ${maker.name ?? maker.key}`,
             onclick: () => { void unblock(send, maker.did, timeoutMs); },
           }, busy ? 'Unblocking…' : 'Unblock'),
-      issue === 'failed' ? m('p.error', { role: 'alert' }, ['peerd could not unblock ', who(), '. Try again.']) : null,
+      issue === 'failed' ? m('p.error', { role: 'alert' }, ['Peerd could not unblock ', who(), '. Try again.']) : null,
       issue === 'unknown'
-        ? m('p.contacts-blocked-note', { role: 'status' }, ['peerd is not sure ', who(), ' is unblocked. Check again before you try again.'])
+        ? m('p.contacts-blocked-note', { role: 'status' }, ['Peerd is not sure ', who(), ' is unblocked. Check again before you try again.'])
         : null,
     ]);
   };
@@ -519,7 +538,7 @@ export const ContactsSection = () => {
     if (!blockedDids) {
       return blockedFailed ? m('section.contacts-blocked', { 'aria-labelledby': BLOCKED_TITLE }, [
         m('h2', { id: BLOCKED_TITLE }, 'Blocked makers'),
-        m('p.error', { role: 'alert' }, 'peerd could not load your blocked makers. Try again.'),
+        m('p.error', { role: 'alert' }, 'Peerd could not load your blocked makers. Try again.'),
         m('button.secondary.contacts-blocked-retry', {
           type: 'button', disabled: !!blockedRequest, onclick: () => { void refreshBlocked(send, timeoutMs); },
         }, 'Try again'),
@@ -535,20 +554,21 @@ export const ContactsSection = () => {
     const makers = blockedRows(blockedDids, names);
     return m('section.contacts-blocked', { 'aria-labelledby': BLOCKED_TITLE }, [
       m('h2', { id: BLOCKED_TITLE }, 'Blocked makers'),
-      makers.length ? m('p.contacts-blocked-note', 'Their apps are hidden in Discover, and peerd does not connect to them.') : null,
+      makers.length ? m('p.contacts-blocked-note', 'Their apps are hidden in Discover, and Peerd does not connect to them.') : null,
       makers.length
         ? m('ul.contacts-blocked-list', makers.map((maker) => blockedRow(send, maker, timeoutMs)))
         : m('p.contacts-blocked-note', 'Nobody is blocked now.'),
       // why a stable status node: a live region must exist before its text changes.
       m('p.contacts-blocked-note.contacts-unblocked', {
         role: 'status', tabindex: -1, style: unblockedNote ? null : 'position:absolute',
-      }, unblockedNote ? 'After you unblock someone, their apps show up again the next time peerd hears from them.' : null),
+      }, unblockedNote ? 'After you unblock someone, their apps show up again the next time Peerd hears from them.' : null),
     ]);
   };
 
   return {
-    /** @param {{ attrs: { send: Send, requestTimeoutMs?: number, pollMs?: number } }} vnode */
+    /** @param {{ attrs: { send: Send, requestTimeoutMs?: number, pollMs?: number, vaultLocked?: boolean, onRequireUnlock?: (scope?:'agent'|'share')=>void } }} vnode */
     oninit(vnode) {
+      lastVaultLocked = Boolean(vnode.attrs.vaultLocked);
       refresh(vnode.attrs.send, vnode.attrs.requestTimeoutMs);
       refreshLive(vnode.attrs.send);
       void refreshBlocked(vnode.attrs.send, vnode.attrs.requestTimeoutMs ?? CONTACTS_REQUEST_TIMEOUT_MS);
@@ -577,10 +597,23 @@ export const ContactsSection = () => {
       if (target instanceof HTMLElement) target.focus();
     },
     onremove() { dead = true; if (timer) clearInterval(timer); },
-    /** @param {{ attrs: { send: Send, requestTimeoutMs?: number, pollMs?: number } }} vnode */
+    /** @param {{ attrs: { send: Send, requestTimeoutMs?: number, pollMs?: number, vaultLocked?: boolean, onRequireUnlock?: (scope?:'agent'|'share')=>void } }} vnode */
     view(vnode) {
       const send = vnode.attrs.send;
       const timeoutMs = vnode.attrs.requestTimeoutMs ?? CONTACTS_REQUEST_TIMEOUT_MS;
+      const vaultLocked = Boolean(vnode.attrs.vaultLocked);
+      const onRequireUnlock = vnode.attrs.onRequireUnlock;
+      if (vaultLocked !== lastVaultLocked) {
+        lastVaultLocked = vaultLocked;
+        listEpoch += 1;
+        if (vaultLocked) {
+          contacts = null;
+          editingDid = null;
+          expandedDid = null;
+          listFailure = null;
+        }
+        void refresh(send, timeoutMs, true);
+      }
       const list = contacts === null ? [] : rows();
       return m('.peerd-disc.contacts', [
         mutationNotice ? m('p.peerd-disc-err', {
@@ -601,7 +634,7 @@ export const ContactsSection = () => {
             ? m('.peerd-net-empty',
                 'Nobody here yet. People you install an app from, and people you meet on the peer network, show up here. '
                 + 'You can add a name for each one.')
-            : m('ul.peerd-disc-list', list.map((r) => row(send, r, timeoutMs))),
+            : m('ul.peerd-disc-list', list.map((r) => row(send, r, timeoutMs, vaultLocked, onRequireUnlock))),
         blockedSection(send, timeoutMs),
       ]);
     },

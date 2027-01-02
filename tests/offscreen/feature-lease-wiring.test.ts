@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { sameDocumentUrlIgnoringHash } from '../../extension/shared/sender-trust.js';
 import { EXTENSION_DIR } from '../../packaging/lib.ts';
 import { createServiceWorkerChannels } from '../../extension/offscreen/supervisor-channels.js';
 import { backgroundScriptUrl } from '../../extension/offscreen/sender-checks.js';
@@ -397,11 +399,26 @@ describe('offscreen production feature-lease wiring', () => {
     expect(dweb).toContain("error: 'dweb-host-generation-changed'");
   });
 
-  test('App host-generation events accept only the exact offscreen sender', () => {
+  test('App room and generation events accept only the offscreen document with or without its hash', () => {
     const appTab = source('engine-tabs/app-tab/app-tab.js');
     expect(appTab).toContain("browser.runtime.getURL('offscreen/offscreen.html')");
-    expect(appTab).toContain('sender?.url !== offscreenUrl');
-    expect(appTab).toContain("msg?.type === 'dweb/base-host/generation'");
+    const listener = appTab.slice(appTab.indexOf('const fn =', appTab.indexOf('onHostEvent:')),
+      appTab.indexOf('browser.runtime.onMessage.addListener(fn)'));
+    const offscreenUrl = chrome.runtime.getURL('offscreen/offscreen.html');
+    const received: unknown[] = [];
+    const dispatch = runInNewContext(`${listener} fn`, {
+      sameDocumentUrlIgnoringHash, offscreenUrl, handler: (event: unknown) => received.push(event),
+    });
+    const hash = `#${crypto.randomUUID()}`;
+    for (const type of ['dweb/base-room/event', 'dweb/base-host/generation']) {
+      const event = { type };
+      dispatch(event, { url: offscreenUrl });
+      dispatch(event, { url: offscreenUrl + hash });
+      expect(received.splice(0)).toEqual([event, event]);
+      dispatch(event, { url: `${offscreenUrl}?copy=1${hash}` });
+      dispatch(event, { url: `${offscreenUrl}.other${hash}` });
+      expect(received).toHaveLength(0);
+    }
   });
 
   test('scope teardown has explicit controller, job, repository, model, media, and dweb fences', () => {
