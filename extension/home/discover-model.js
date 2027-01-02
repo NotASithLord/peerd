@@ -6,7 +6,7 @@
 // the words and states the 2a design draws. Bun tests pin each rule.
 
 /** @typedef {{ dwapp_id?: string, uri?: string, name?: string, slug?: string, seq?: number, publisher?: string, from?: string, version_id?: string, description?: string, size?: number, includes_wasm?: boolean|null, runtimeCompatibility?: {status:string,message:string}, retrieval?: {outcome:string,observedAt:number,expiresAt:number}|null, peopleSharing?: number|null, basedOn?: {publisher:string, dwappId:string, versionId:string|null}|null, originUnknown?: boolean, changes?: string, sharedAt?: number|null }} DwebApp */
-/** @typedef {{action:'install'|'update', versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
+/** @typedef {{action:'install'|'update', app:DwebApp, appId?:string, versionId:string|null, seq:number|null, uri:string|null}} PendingTarget */
 /** What an app's own peerd.json asks of peerd (see verifiedDeclared). @typedef {{dweb:boolean, instructions:boolean, observeAct:boolean}} Declared */
 /** @typedef {{appId?:string, notice?:string, failure?:string}} LinkOutcome */
 /**
@@ -21,12 +21,13 @@
  * verifiedDeclared).
  * @typedef {{
  *   busy: Record<string, string>,
- *   running: Map<string, {action:'install'|'update', uri:string|undefined}>,
+ *   running: Map<string, {action:'install'|'update', app:DwebApp, appId?:string}>,
  *   unconfirmed: Map<string, PendingTarget>,
  *   installedId: Record<string, string|null>,
  *   notices: Record<string, string>,
  *   conflicts: Map<string, {token:number, versionId:string|null}>,
  *   link: {address:string, outcome:Promise<LinkOutcome>}|null,
+ *   pendingLink?: ReturnType<typeof import('/shared/address/immutable-app-root.js').immutableAppRoot>|null,
  *   committed: Map<string, {appId:string, version_id:string|null, seq:number, read:number, uri?:string, declared?:unknown}>,
  *   reads: number,
  * }} DiscoverEffects
@@ -80,7 +81,7 @@ export const BLOCKED_ERROR = 'publisher-user-blocked';
  * @returns {{hint:string, runtime:string|null, cancelled?:boolean}}
  */
 export const failureHint = (busy, action = 'install') => {
-  if (busy === 'install-cancelled') return { hint: 'Nothing was installed. Try again when you are ready.', runtime: null, cancelled: true };
+  if (busy === 'install-cancelled' || busy === 'update-cancelled') return { hint: 'Nothing was installed. Try again when you are ready.', runtime: null, cancelled: true };
   if (busy === BLOCKED) return { hint: `You blocked the maker of this app. To ${action} it, unblock them in Contacts.`, runtime: null };
   return busy === FAILED || busy === UNKNOWN
     ? { hint: 'The person who shares it may have gone offline. Try again in a moment.', runtime: null }

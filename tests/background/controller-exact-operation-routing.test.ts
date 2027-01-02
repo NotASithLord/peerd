@@ -216,6 +216,9 @@ const specs = Object.fromEntries([
   op('app', 'app.read-file', 'readFile', { appId: 'app-1', path: 'index.html' }),
   op('app', 'app.list-files', 'listFiles', { appId: 'app-1' }),
   op('app', 'app.delete-file', 'deleteFile', { appId: 'app-1', path: 'old.html' }),
+  op('app', 'app.copy-pod-files', 'copyPodFiles', {
+    direction: 'pod_to_app', podId, appId: 'app-1', files: [{ from: 'build/game.wasm', to: 'game.wasm' }],
+  }),
   op('app', 'app.observe', 'observeRuntime'),
   op('app', 'app.act', 'actRuntime', { action: 'click', params: { selector: '#save' } }),
   op('app', 'app.run-code', 'runCode', {
@@ -353,6 +356,7 @@ const METHOD_ARGUMENT_FIELDS = Object.freeze({
   'turn.app.read-file': ['appId', 'path'],
   'turn.app.list-files': ['appId'],
   'turn.app.delete-file': ['appId', 'path'],
+  'turn.app.copy-pod-files': ['direction', 'podId', 'appId', 'files'],
   'turn.app.observe': [],
   'turn.app.act': ['action', 'params'],
   'turn.app.run-code': ['code', 'timeoutMs'],
@@ -701,16 +705,31 @@ describe('controller exact-operation executable routing', () => {
       .toEqual(['resource.readResult']);
   });
 
-  test('a refused Pod binding releases its reserved claim before call settlement', async () => {
-    const invalid = {
-      ...specs['turn.pod.status'],
-      value: { podId: 'another-pod', jobId: 'job-1', stream: 'stdout', offset: 0, limit: 10 },
-    };
-    const result = await executeActor('turn.pod.status', invalid);
-    expect(result.operationResult).toEqual({
-      ok: false, error: 'pod/status: authority mismatch', outcomeKnown: true,
-    });
-    expect(result.calls).toEqual([]);
+  test('a Pod actor can only use its assigned Pod', async () => {
+    for (const operation of ['turn.pod.status', 'turn.pod.cancel', 'turn.pod.read-file', 'turn.pod.write-file']) {
+      const spec = specs[operation];
+      const { podId: _id, ...value } = spec.value;
+      const assigned = await executeActor(operation, { ...spec, value: { ...value, podId: undefined } });
+      assertExactExecution(operation, spec, assigned, `actor-${operation}`, `actor-call-${operation}`);
+      for (const invalid of [value, { ...value, podId: 'another-pod' }]) {
+        const refused = await executeActor(operation, { ...spec, value: invalid });
+        expect(refused.operationResult).toEqual({
+          ok: false, error: `${actorRoute(operation)}: authority mismatch`, outcomeKnown: true,
+        });
+        expect(refused.calls).toEqual([]);
+      }
+    }
+  });
+
+  test('a Pod job requires the original command and consent for remote Git', async () => {
+    const operation = 'turn.pod.exec';
+    const spec = specs[operation];
+    const prelude = specs['turn.pod.read-remote'].prelude!;
+    for (const command of [spec.value.command, prelude[0].value.command]) {
+      const result = await executeActor(operation, { ...spec, prelude, value: { ...spec.value, command } });
+      expect(result.operationResult).toMatchObject({ ok: false, outcomeKnown: true });
+      expect(result.calls.map(call => call.method)).toEqual(['resolveId']);
+    }
   });
 });
 }

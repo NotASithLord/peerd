@@ -205,9 +205,8 @@ window.cluster = {
   },
   async seed({ uri }) {
     const hash = await base.seedApp(received.get(uri));
-    // seedApp intentionally announces in the background for product latency;
-    // acceptance needs the replacement-provider record durably observed before
-    // removing the publisher, rather than racing that background effect.
+    // why: seedApp announces in the background. Keep the explicit reply.
+    // A zero count means no peer confirmed storage.
     const announcement = await base.announceProvider(uri);
     return { hash, announcement };
   },

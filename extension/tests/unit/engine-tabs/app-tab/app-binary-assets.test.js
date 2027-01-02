@@ -25,7 +25,7 @@ const memoryRegistry = () => {
     deleted,
     create: async (/** @type {any} */ opts) => {
       const record = {
-        id: `binary-client-${++sequence}`,
+        id: opts.id ?? `binary-client-${++sequence}`,
         name: opts.name,
         entryFile: opts.entryFile,
         tags: opts.tags ?? [],
@@ -69,12 +69,10 @@ const testRepositories = (overrides = {}) => {
 describe('App storage binary contract', () => {
   it('classifies a Git-imported working tree and keeps unknown binary assets byte-exact', async () => {
     const registry = memoryRegistry();
-    /** @type {{ client: ReturnType<typeof createAppClient> | null }} */
-    const holder = { client: null };
     const repositories = testRepositories({
       clone: async (/** @type {any} */ ref, /** @type {any} */ options) => {
-        const files = holder.client?.opfsForApp(ref.id);
-        if (!files) throw new Error('App client is unavailable');
+        expect(await registry.get(ref.id)).toBe(null);
+        const files = opfsHelpers(['peerd-apps', ref.id]);
         await files.write('peerd.json', JSON.stringify({
           schema: 1, kind: 'app', entry: 'index.html',
           agent: { kind: 'bound-app', profile: 'developer', surface: 'code' },
@@ -94,7 +92,6 @@ describe('App storage binary contract', () => {
       tracker: /** @type {any} */ ({ reloadTab: async () => {} }),
       repositories: /** @type {any} */ (repositories),
     });
-    holder.client = client;
     const result = await client.createFromGit({
       url: 'https://github.com/example/app.git', allowDweb: false,
     });
@@ -157,7 +154,7 @@ describe('App storage binary contract', () => {
     /** @type {any[]} */ const replacements = [];
     const repositories = testRepositories({
       initApp: async () => 'base',
-      statusApp: async () => ({ oid: 'base' }),
+      statusApp: async (/** @type {string} */ id) => ({ oid: registry.records.has(id) ? 'base' : null }),
       replaceWorkingTree: async (/** @type {any} */ _ref, /** @type {any} */ options) => {
         replacements.push(options);
         return { oid: 'next', created: true };
@@ -243,26 +240,31 @@ describe('App storage binary contract', () => {
     await realRepositories.destroy(ref, { worktree: true });
   });
 
-  it('removes the catalog record and partial OPFS tree when create fails', async () => {
+  it('removes partial files but keeps files for an App still in the catalog', async () => {
     const registry = memoryRegistry();
     const client = createAppClient({
       registry: /** @type {any} */ (registry),
       tracker: /** @type {any} */ ({ reloadTab: async () => {} }),
       repositories: /** @type {any} */ (testRepositories()),
     });
-    let failed = false;
-    try {
-      await client.create({
-        name: 'Rollback',
-        // The first path creates a file where the second needs a directory.
-        files: { 'index.html': '<h1>x</h1>', dir: 'file', 'dir/child.js': 'x' },
-        entryFile: 'index.html',
-      });
-    } catch { failed = true; }
-    expect(failed).toBe(true);
+    const name = 'Rollback';
+    const html = '<h1>x</h1>';
+    await expect(() => client.create({
+      name, files: { 'index.html': html, dir: 'file', 'dir/child.js': 'x' },
+    })).toThrow();
     expect(registry.records.size).toBe(0);
     expect(registry.deleted.length).toBe(1);
-    await opfsHelpers(['peerd-apps', 'binary-client-1']).nuke();
+    expect(await opfsHelpers(['peerd-apps', registry.deleted[0]]).list()).toEqual([]);
+
+    const unavailable = async () => { throw new Error('catalog unavailable'); };
+    registry.delete = unavailable;
+    registry.setDefaultForSession = unavailable;
+    await expect(() => client.create({ name, html, sessionId: crypto.randomUUID() }))
+      .toThrow((error) => error.outcomeKnown === false && error.retryable === false);
+    const [record] = await registry.list();
+    const files = client.opfsForApp(record.id);
+    try { expect(await files.read('index.html')).toBe(html); }
+    finally { await files.nuke(); }
   });
 
   it('validates entry changes before writes and rolls bytes back on metadata failure', async () => {
@@ -560,10 +562,9 @@ describe('App storage binary contract', () => {
   });
 });
 
-/** @returns {Promise<any>} */
-const runDirectRunner = () => new Promise((resolve, reject) => {
+/** @param {HTMLIFrameElement} iframe @returns {Promise<Record<string, unknown>>} */
+const runDirectRunner = (iframe) => new Promise((resolve, reject) => {
   /** @type {string[]} */ let runtimeFeatures = [];
-  const iframe = document.createElement('iframe');
   iframe.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px';
   /** @type {MessagePort | null} */
   let runnerPort = null;
@@ -584,6 +585,7 @@ const runDirectRunner = () => new Promise((resolve, reject) => {
       const instantiated = await WebAssembly.instantiate(wasm);
       parent.postMessage({
         type: 'runner-binary-result',
+        gamepad: Array.isArray(navigator.getGamepads()), fullscreen: document.fullscreenEnabled,
         bytes: Array.from(bytes),
         has: window.peerd.assets.has('empty.wasm'),
         missing: window.peerd.assets.bytes('missing.bin'),
@@ -687,9 +689,96 @@ const runDirectData = () => new Promise((resolve, reject) => {
   document.body.appendChild(iframe);
 });
 
+/** @param {string} html @returns {Promise<string[]>} */
+const runDirectProblems = (html) => new Promise((resolve, reject) => {
+  const iframe = document.createElement('iframe');
+  iframe.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px';
+  /** @type {string[]} */
+  const problems = [];
+  /** @type {MessagePort | null} */
+  let runnerPort = null;
+  const cleanup = () => {
+    clearTimeout(timer);
+    runnerPort?.close();
+    window.removeEventListener('message', onMessage);
+    iframe.remove();
+  };
+  const timer = setTimeout(() => {
+    cleanup();
+    reject(new Error(`runner problem handshake timed out after ${JSON.stringify(problems)}`));
+  }, 8000);
+  /** @param {MessageEvent} event */
+  const onMessage = (event) => {
+    if (event.source !== iframe.contentWindow) return;
+    if (event.data?.type === 'app-problem') problems.push(event.data.problem);
+    else if (event.data?.type === 'runner-problems-done') {
+      cleanup();
+      resolve(problems);
+    }
+  };
+  window.addEventListener('message', onMessage);
+  iframe.addEventListener('load', () => {
+    const channel = new MessageChannel();
+    runnerPort = channel.port1;
+    runnerPort.addEventListener('message', (event) => {
+      if (event.data?.type !== 'runner-ready') return;
+      runnerPort?.postMessage({ type: 'app-body', html, entry: 'index.html', assets: {} });
+    });
+    runnerPort.start();
+    iframe.contentWindow?.postMessage({ type: 'runner-init' }, '*', [channel.port2]);
+  }, { once: true });
+  iframe.src = '/engine-tabs/app-tab/runner.html';
+  document.body.appendChild(iframe);
+});
+
+describe('App runner failed code', () => {
+  it('names a script that did not load and a module import that failed, and not an image', async () => {
+    expect(await runDirectProblems(`<img src="no-such-image.png"><script src="no-such-script.js?v=1"><\/script>
+      <script type="module">import './no-such-module.js';<\/script>
+      <script>addEventListener('load', () => parent.postMessage({ type: 'runner-problems-done' }, '*'));<\/script>`))
+      .toEqual(['missing-file', 'modules']);
+  });
+
+  it('names a dynamic import that failed, and not an ordinary App error', async () => {
+    expect(await runDirectProblems(`<script>
+      addEventListener('unhandledrejection', (event) => {
+        if (event.reason instanceof TypeError) setTimeout(() => parent.postMessage({ type: 'runner-problems-done' }, '*'));
+      });
+      Promise.reject(new Error('an ordinary rejection'));
+      import('./no-such-chunk.js');
+      throw new Error('an ordinary error');
+    <\/script>`)).toEqual(['modules']);
+  });
+});
+
+describe('App runner storage', () => {
+  it('holds values in page memory, with the methods on the Storage prototype of the frame', async () => {
+    const { composeApp } = await import('/peerd-engine/app-compose.js');
+    const [report] = await runDirectProblems(composeApp({ 'index.html': `<script>
+      const read = (run) => { try { return run(); } catch (error) { return error.name; } };
+      localStorage.setItem('a', 1);
+      localStorage.b = 2;
+      Storage.prototype.setItem.call(sessionStorage, 'c', 3);
+      parent.postMessage({ type: 'app-problem', problem: JSON.stringify([
+        String(localStorage), localStorage instanceof Storage, localStorage.a, localStorage.getItem('b'),
+        localStorage.length, Object.keys(localStorage), sessionStorage.c, sessionStorage.length, localStorage.key(NaN),
+        read(() => localStorage.setItem('big', 'x'.repeat(6 * 1024 * 1024))), localStorage.length, 'caches' in self,
+      ]) }, '*');
+      parent.postMessage({ type: 'runner-problems-done' }, '*');
+    <\/script>` }));
+    expect(JSON.parse(report)).toEqual(['[object Storage]', true, '1', '2', 2, ['a', 'b'], '3', 1, 'a',
+      'QuotaExceededError', 2, false]);
+  });
+});
+
 describe('App runner binary assets', () => {
-  it('exposes transferred bytes and instantiates valid WASM', async () => {
-    const result = await runDirectRunner();
+  it('permits gamepads and WASM in the opaque App frame without full screen', async () => {
+    // eslint-disable-next-line no-restricted-globals
+    const html = await (await fetch('/engine-tabs/app-tab/index.html')).text();
+    const frame = /** @type {HTMLIFrameElement} */ (new DOMParser().parseFromString(html, 'text/html').getElementById('app-frame'));
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-modals allow-pointer-lock');
+    const result = await runDirectRunner(frame);
+    expect([result.gamepad, result.fullscreen]).toEqual([true, false]);
     expect(result.bytes).toEqual(BINARY_TRIPWIRE);
     expect(result.has).toBe(true);
     expect(result.missing).toBe(null);

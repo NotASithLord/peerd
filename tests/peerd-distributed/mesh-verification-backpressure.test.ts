@@ -501,7 +501,7 @@ describe('mesh verification cache and backpressure', () => {
     try {
       linkA.receive(validEnv);
       linkB.receive({ ...validEnv }); // exact same bytes via another link while in flight
-      await tick(20);
+      await waitFor(() => verifyCalls === 1 && mesh.stats().verification.inFlightJoins === 1, 2_000);
       // Unverified frames must NEVER be delivered before verification finishes.
       expect(delivered).toHaveLength(0);
       expect(verifyCalls).toBe(1);
@@ -527,25 +527,25 @@ describe('mesh verification cache and backpressure', () => {
       // A repeated copy on linkA (which already delivered it recently) MUST NOT re-dispatch and counts as a drop.
       const dropsBefore = mesh.stats().verification.dropped;
       linkA.receive({ ...validEnv });
-      await tick(30);
+      await waitFor(() => mesh.stats().verification.dropped > dropsBefore, 2_000);
       expect(delivered).toHaveLength(3);
       expect(mesh.stats().verification.dropped).toBe(dropsBefore + 1);
 
       // Forged frame with reused id + same sig + tampered body MUST be rejected.
       linkB.receive({ ...validEnv, body: { topic: 't', data: 'forged' } });
-      await tick(30);
+      await waitFor(() => audits.filter((a) => a.type === 'peer_envelope_invalid').length === 1, 2_000);
       expect(delivered).toHaveLength(3);
       expect(audits.filter((a) => a.type === 'peer_envelope_invalid')).toHaveLength(1);
 
       // Forged frame with reused id + same body + bad sig MUST be rejected.
       linkB.receive({ ...validEnv, sig: 'AAAA' });
-      await tick(30);
+      await waitFor(() => audits.filter((a) => a.type === 'peer_envelope_invalid').length === 2, 2_000);
       expect(delivered).toHaveLength(3);
       expect(audits.filter((a) => a.type === 'peer_envelope_invalid')).toHaveLength(2);
 
       // Forged frame with reused id + claimed wrong signer MUST be rejected and trip abuse strikes.
       linkB.receive({ ...validEnv, from: remoteB.did });
-      await tick(30);
+      await waitFor(() => !mesh.hasLink(remoteB.did), 2_000);
       expect(delivered).toHaveLength(3);
       expect(audits.filter((a) => a.type === 'peer_envelope_invalid')).toHaveLength(3);
       expect(mesh.hasLink(remoteB.did)).toBe(false);

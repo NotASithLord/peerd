@@ -27,5 +27,6 @@ export const createPeerPolicyView = () => {
     /** @param {string} did */
     isExplicitlyBlocked: (did) => blocked.has(did),
     revision: () => revision,
+    available: () => available,
   };
 };

@@ -21,7 +21,7 @@ import {
   createPageVaultTracker, makeReconciledUiSender, putUiEffectFailureNotice, settleUiEffect, redrawForRuntimeMessage,
 } from '/shared/ui-effects.js';
 import { makeConfirmationAnswer } from '/sidepanel/confirmation-answer.js';
-import { DWEB_ENABLED } from '/shared/channel-config.js';
+import { APP_FILE_UPLOAD_ENABLED, DWEB_ENABLED } from '/shared/channel-config.js';
 import { BROWSER } from '/shared/build-config.js';
 import { openOptions } from '/shared/open-options.js';
 import { icon } from '/shared/icons.js';
@@ -238,7 +238,7 @@ const settleContentFocus = () => {
   // view change must land in the view, not on a prompt's heading.
   // why skip a dialog: its title is not the page heading.
   const target = [...document.querySelectorAll('.home-content textarea, .home-content h1, .home-content h2')]
-    .find((element) => !element.closest('.first-tab-hint, .first-tab-offer, dialog'));
+    .find((element) => element.checkVisibility() && !element.closest('.first-tab-hint, .first-tab-offer, dialog'));
   const step = contentFocusStep({
     placedByPage: !!active && active !== contentFocus.before && active !== document.body && !!active.closest('.home-content'),
     hasTarget: target instanceof HTMLElement,
@@ -275,6 +275,7 @@ const onRoute = (tail, { replace = false } = {}) => {
 // OWNS Chat + Chats, and home shows only the tool sections. The SW broadcasts
 // this on every surface connect/disconnect.
 let sidePanelOpen = false;
+let chatMounted = false;
 /** @type {string | null} */
 let stashedChatView = null;  // the chat/chats view we auto-left when the panel opened — restored on close
 // Only a panel opened by an "Open ↗" tab card auto-closes when you come back to
@@ -611,15 +612,15 @@ const popToSide = () => {
     if (p?.catch) p.catch((/** @type {unknown} */ e) => console.warn('[home] sidePanel.open failed', e));
   } catch (e) { console.warn('[home] sidePanel.open threw', e); }
 };
-// Bring the chat back from the panel into home (the inverse of pop-to-side / the
-// "go to tab" card). The panel's own close button does the same.
-// why stash 'chat' here: the user asked for the chat, so the close must land on
-// Chat even after they navigated meanwhile (setView cleared the stash) or when
-// the panel opened while home was already on a tool view (nothing was stashed).
 const closeLocalPanelMessage = () => (typeof homeTab?.windowId === 'number' && Number.isInteger(homeTab.windowId) && homeTab.windowId >= 0
   ? { type: 'sidepanel/close', windowId: homeTab.windowId }
   : { type: 'sidepanel/close' });
-const bringChatHome = () => { stashedChatView = 'chat'; settleUiEffect(send(closeLocalPanelMessage())); };
+// why: Firefox requires the click to close its sidebar. Chrome needs the window ID.
+const bringChatHome = () => {
+  stashedChatView = 'chat';
+  if (!browser.sidebarAction?.close) return settleUiEffect(send(closeLocalPanelMessage()));
+  void browser.sidebarAction.close().catch((cause) => showEffectFailure(null, cause));
+};
 
 // Actor Space spans every session, but its room action still lands on one
 // concrete chat. When home owns chat, navigate there; when the side panel owns
@@ -1026,19 +1027,11 @@ const openSetup = async () => {
   m.redraw();
 };
 
-/** @param {boolean} showDweb @param {boolean} holdNudges a first tab prompt shows */
-const content = (showDweb, holdNudges) => {
-  // Defensive: if a panel opened while the chat view was somehow still active, say
-  // where the chat went rather than render a second live chat (single-homed).
-  if (activeView === 'chat' && sidePanelOpen) {
-    return m('.home-chat', m('.peerd-net-empty', { style: 'margin:48px 16px;' },
-      'Chat is open in the side panel. Close the panel to bring it back here.'));
-  }
-  if (activeView === 'chat') {
+/** @param {boolean} showDweb @param {boolean} holdNudges @param {boolean} [renderChat] */
+const content = (showDweb, holdNudges, renderChat = false) => {
+  if (renderChat) {
     const vaultLocked = !currentState.vault?.initialized || currentState.vault.locked === true;
-    // ChatGPT-style: a recent-chats column on the left, the live chat on the
-    // right. Collapsible — when hidden it's a thin strip with new-chat + expand.
-    return m('.home-chat-layout', [
+    return m('.home-chat-layout', { style: activeView === 'chat' ? '' : 'display:none' }, [
       chatListCollapsed
         ? m('.chat-list.is-collapsed', [
             m('button.chat-list-toggle', { title: 'Show chats', 'aria-label': 'Show chats', onclick: toggleChatList }, '»'),
@@ -1084,7 +1077,7 @@ const content = (showDweb, holdNudges) => {
       }, wordmark({ clipId: 'peerd-wm-home-start', class: 'home-wordmark home-wordmark--start' }));
     }
     if (activeView === 'library' && LibrarySection) return m(LibrarySection, {
-      send, dweb: showDweb, onDiscover, refreshState: reconcileState,
+      send, dweb: showDweb, upload: APP_FILE_UPLOAD_ENABLED, onDiscover, refreshState: reconcileState,
       vaultLocked: !currentState.vault?.initialized || currentState.vault.locked === true,
       onRequireUnlock: (/** @type {'agent' | 'share' | 'remove' | 'contact' | 'import'} */ scope = 'share', /** @type {{ refreshed?: boolean }} */ opts) => openHomeUnlockPrompt(scope, opts),
       // why a history entry: Back returns from the app page to the Library.
@@ -1196,6 +1189,7 @@ const HomeApp = {
       syncHash();
       showTitle();
     }
+    chatMounted = !sidePanelOpen && (activeView === 'chat' || (chatMounted && !inBrowser && !vaultLocked));
     const rail = inBrowser ? null : m('nav.home-rail', [
       m('.home-rail-mark', wordmark({ clipId: 'peerd-wm-home-rail', class: 'home-wordmark' })),
       m('.home-nav', groupedNavItems(items).map((group) =>
@@ -1271,8 +1265,9 @@ const HomeApp = {
                 m('button.home-popout', { onclick: bringChatHome }, 'Bring it here ⇤'),
               ])
             : null,
-          // why hold the nudges: one first-run card at a time.
-          content(showDweb, hintShown || offerShown),
+          // why: keep drafts and files in this document until the panel owns chat.
+          chatMounted ? content(showDweb, hintShown || offerShown, true) : null,
+          activeView !== 'chat' ? content(showDweb, hintShown || offerShown) : null,
         ]),
       ]),
       // The agent's permission prompt — broadcast to every open surface

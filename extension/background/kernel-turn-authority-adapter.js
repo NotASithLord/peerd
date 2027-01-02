@@ -1422,6 +1422,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
   };
   /** @type {Map<string,Promise<string|null>>} */
   const appActorTails = new Map();
+  /** @type {Map<string,string>} */
+  const retiringAppWriters = new Map();
   const retireStale = async (/** @type {string|null|undefined} */ actorSessionId) => {
     if (!actorSessionId) return;
     live.shared.turnSlots.stop(actorSessionId);
@@ -1481,9 +1483,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
     const operation = previous.catch(() => null).then(async () => {
       const record = await engine.appRegistry.get(appId);
       if (!record) return null;
-      const contract = parseAppManifest(
-        await engine.appClient.readFile({ appId, path: 'peerd.json' }),
-      );
+      const contract = parseAppManifest(await engine.appClient.readFile({ appId, path: 'peerd.json' }));
       const manifestDigest = await sha256Hex(canonicalAppActorManifest(contract));
       const role = makeAppRole({ contract, record, manifestDigest });
       const owner = await live.shared.sessions.get(ownerSessionId);
@@ -1507,7 +1507,7 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         const durable = await live.shared.sessions.findActorSession({
           parentSessionId: ownerSessionId, instanceId: appId, actorType: 'app',
         });
-        if (!durable) break;
+        if (!durable || retiringAppWriters.has(durable)) break;
         actor = await live.shared.sessions.get(durable).catch(() => null);
         if (appActorSessionMatches(actor, expected)) {
           actorSessionId = durable;
@@ -1534,14 +1534,25 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       if (appActorTails.get(key) === operation) appActorTails.delete(key);
     });
   };
-  const retireAppActors = async (/** @type {string} */ appId) => {
+  const retireAppActors = async (/** @type {string} */ appId,
+    /** @type {string|undefined} */ writerSessionId = undefined) => {
     await bindingReady;
     const retirements = [];
     for (const [key, actorSessionId] of appActorBindings.entries()) {
       const gap = key.indexOf('\0');
       if (gap < 0 || key.slice(gap + 1) !== appId) continue;
       appActorBindings.drop(key.slice(0, gap), appId);
-      retirements.push(retireStale(actorSessionId));
+      // why: let the writer finish its turn while the tab attaches to a new actor.
+      if (actorSessionId === writerSessionId) {
+        retiringAppWriters.set(actorSessionId, appId);
+        live.shared.turnSlots.runWhenIdle(actorSessionId, () => {
+          void retireStale(actorSessionId).finally(() => retiringAppWriters.delete(actorSessionId));
+          live.shared.turnSlots.advanceQueue(actorSessionId);
+        });
+      } else retirements.push(retireStale(actorSessionId));
+    }
+    for (const [id, app] of retiringAppWriters) {
+      if (app === appId && id !== writerSessionId) retirements.push(retireStale(id));
     }
     await persistAppActors();
     await Promise.all(retirements);
@@ -2967,6 +2978,21 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
       await syncNetworkCustody();
       return false;
     };
+    const podTabState = async (/** @type {any} */ message, /** @type {any} */ sender, ready = false) => {
+      const podId = message?.podId;
+      const tracker = engine.podTabTracker;
+      if (!trustedEngineMessage(sender) || typeof podId !== 'string' || tracker.parseIdFromUrl(sender.tab.url) !== podId) return false;
+      if (!await engine.podRegistry.get(podId)) return ready ? false : { ok: false, error: 'pod-not-found' };
+      const tabId = tracker.getTabId(podId);
+      if (ready) {
+        if (tabId === sender.tab.id) tracker.onTabReady(podId, tabId);
+        return false;
+      }
+      if (tabId != null && tabId !== sender.tab.id) return { ok: false, error: 'pod-already-open' };
+      tracker.onTabPending(podId, sender.tab.id);
+      await syncNetworkCustody();
+      return { ok: true };
+    };
     const engineRoutes = {
       'vm/tab-ready': vmTabState,
       'vm/tab-failed': (/** @type {any} */ message, /** @type {any} */ sender) => vmTabState(message, sender, true),
@@ -2980,20 +3006,8 @@ export const createKernelTurnAuthorityAdapter = (deps) => {
         await syncNetworkCustody();
         return false;
       },
-      'pod/tab-adopt': async (/** @type {any} */ message, /** @type {any} */ sender) => {
-        if (!trustedEngineMessage(sender) || typeof message?.podId !== 'string'
-            || engine.podTabTracker.parseIdFromUrl(sender.tab.url) !== message.podId) return false;
-        if (!await engine.podRegistry.get(message.podId)) {
-          return { ok: false, error: 'pod-not-found' };
-        }
-        const liveTabId = engine.podTabTracker.getTabId(message.podId);
-        if (liveTabId != null && liveTabId !== sender.tab.id) {
-          return { ok: false, error: 'pod-already-open' };
-        }
-        engine.podTabTracker.onTabPending(message.podId, sender.tab.id);
-        await syncNetworkCustody();
-        return { ok: true };
-      },
+      'pod/tab-adopt': podTabState,
+      'pod/tab-ready': (/** @type {any} */ message, /** @type {any} */ sender) => podTabState(message, sender, true),
       'app/tab-ready': (/** @type {any} */ message, /** @type {any} */ sender) =>
         trustedEngineMessage(sender) ? attachAppTabActor(message, sender) : false,
       'app/actor-retry': (/** @type {any} */ message, /** @type {any} */ sender) =>

@@ -78,7 +78,7 @@ export const makeKernelExecutableAdmission = (gates) => (
   if (route === 'import/inspect' || route === 'import/apply') {
     return gates.options?.(sender, message) === true;
   }
-  if (route === 'apps/delete' || route === 'apps/make-version') return gates.home?.(sender, message) === true;
+  if (route === 'apps/import-files' || route === 'apps/delete' || route === 'apps/make-version') return gates.home?.(sender, message) === true;
   // why: Home reads art for the apps it lists. An app tab reads only its own.
   if (route === 'apps/art') {
     const ids = message?.appIds;
@@ -280,7 +280,7 @@ export const createKernelExecutableControl = (deps) => {
         return typeof message?.notebookId === 'string'
           && ownsTab(sender, paths.notebook, message.notebookId);
       }
-      if (route === 'pod/tab-adopt') {
+      if (route === 'pod/tab-adopt' || route === 'pod/tab-ready') {
         return typeof message?.podId === 'string'
           && ownsTab(sender, paths.pod, message.podId);
       }

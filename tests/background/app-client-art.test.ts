@@ -34,7 +34,7 @@ const world = ({ sanitize = true }: { sanitize?: boolean } = {}) => {
     repositories: {
       coordinate: async (_ref: unknown, operation: () => Promise<unknown>) => operation(),
       initApp: async () => {}, destroyApp: async () => {}, fork: async () => {},
-      statusApp: async () => ({ oid: 'a'.repeat(40) }),
+      statusApp: async (id: string) => ({ oid: await registry.get(id) ? 'a'.repeat(40) : null }),
       rollbackWorkingTree: async () => ({ oid: 'a'.repeat(40) }),
       replaceWorkingTree: async (ref: { id: string }, { files }: { files: Record<string, string | Uint8Array> }) => {
         disks.set(ref.id, new Map(Object.entries(files).map(([path, value]) => [
@@ -158,6 +158,8 @@ describe('app art derivation', () => {
       expect(w.sanitized.length).toBe(before);
       await w.client.writeFile({ appId: record.id, path: 'art/icon.png', content: png(32, 32) });
       expect(w.sanitized.length).toBe(before + 1);
+      await w.client.writeFiles({ appId: record.id, files: [{ path: 'art/icon.png', bytes: ICON }] });
+      expect(w.sanitized.length).toBe(before + 2);
       await w.client.deleteFile({ appId: record.id, path: 'art/icon.png' });
       expect((await w.registry.get(record.id))?.art).toBeUndefined();
       expect(await w.art(record.id)).toBeUndefined();

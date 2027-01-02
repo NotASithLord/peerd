@@ -1,4 +1,6 @@
 import { describe, test, expect } from 'bun:test';
+import { useFakeIndexedDB } from '../setup.ts';
+import { idb } from '../../extension/peerd-egress/background.js';
 import { makeDwebRoutes } from '../../extension/background/routes/dweb.js';
 import { createDwebRollbackGuard } from '../../extension/background/dweb-rollback-guard.js';
 import { createDwebPublicationFence } from '../../extension/background/dweb-publication-fence.js';
@@ -335,10 +337,10 @@ describe('dweb app store', () => {
   });
   test('seed-only install derives executable files before storage and persists the original bytes', async () => {
     const f = await signedSeed();
-    const saved: any[] = [];
+    await useFakeIndexedDB();
     let created: any;
     const { deps } = baseDeps({
-      idb: { get: async () => null, put: async (_store: string, value: any) => { saved.push(value); } },
+      idb,
       appClient: { create: async (args: any) => { created = args; return { id: args.appId, ...args }; } },
     });
     const result = await makeDwebRoutes(deps)['dweb/app-install']({
@@ -348,7 +350,17 @@ describe('dweb app store', () => {
     expect(result.ok).toBe(true);
     expect(created.files).toEqual(f.files);
     expect(created.entryFile).toBe('index.html');
-    expect(saved[0].value[f.hash]).toEqual(f.handoff.seedBundle);
+    const key = `dweb-seed:${created.appId}`;
+    try {
+      // why: The callback in the request cannot be stored. Neither row may survive that failure.
+      await expect(created.persistInstall(f.hash, created)).rejects.toBeTruthy();
+      expect(await idb.get('apps', key)).toBeUndefined();
+      expect(await idb.get('apps', f.hash)).toBeUndefined();
+      await created.persistInstall(f.hash, created.dweb);
+      await expect(created.persistInstall(f.hash, f.handoff)).rejects.toBeTruthy();
+      expect((await idb.get('apps', key)).value[f.hash]).toEqual(f.handoff.seedBundle);
+      expect((await idb.get('apps', f.hash)).value).toEqual(created.dweb);
+    } finally { await Promise.all([idb.del('apps', key), idb.del('apps', f.hash)]); }
     expect(result.app.dweb.seed_hash).toBe(f.hash);
   });
   test('install and update store what the decoded files ask of Peerd, bound to their hash, never what the host sent', async () => {
@@ -1294,12 +1306,10 @@ describe('dweb app store', () => {
     expect(replacement.files).toEqual({ 'i.html': 'upstream' });
     expect(order).toEqual(['lock-enter', 'fork-copy', 'replace-unlocked', 'lock-exit']);
   });
-  test('a failed forked update removes the local fork before returning', async () => {
+  test('a failed update removes the copy only if rollback succeeds', async () => {
     const deleted: string[] = [];
-    const { deps } = baseDeps({
-      appRegistry: {
-        get: async () => ({ id: 'a1', name: 'A', entryFile: 'i.html', tags: [], dweb: { git_oid: 'base' } }),
-      },
+    const failure = new Error('replacement failed');
+    const { deps, audits } = baseDeps({
       appClient: {
         opfsForApp: () => ({
           list: async () => [{ path: '/i.html' }],
@@ -1307,19 +1317,25 @@ describe('dweb app store', () => {
         }),
         create: async () => ({ id: 'fork-1', name: 'A: local fork' }),
         delete: async (id: string) => { deleted.push(id); return true; },
-        replaceVersionedFilesUnlocked: async () => { throw new Error('replacement failed'); },
+        replaceVersionedFilesUnlocked: async () => { throw failure; },
       },
-      repositories: {
-        statusApp: async () => ({ oid: 'local', branch: 'main', dirty: true }),
-        matches: async () => false,
-        fork: async () => ({ oid: 'local' }),
-      },
+      repositories: { matches: async () => false },
     });
-    expect(await makeDwebRoutes(deps)['dweb/app-update']({
-      appId: 'a1', strategy: 'fork', conflictToken: 0, files: { 'i.html': 'upstream' },
+    const update = makeDwebRoutes(deps)['dweb/app-update'];
+    const request = {
+      appId: 'a1', strategy: 'fork', files: { 'i.html': 'upstream' },
       entryFile: 'i.html', dweb: { version_id: 'v2' }, publicationGeneration: 1,
-    }, offscreenSender)).toEqual({ ok: false, error: 'replacement failed' });
+    };
+    expect(await update({ ...request, conflictToken: 0 }, offscreenSender))
+      .toEqual({ ok: false, error: 'replacement failed' });
     expect(deleted).toEqual(['fork-1']);
+
+    const receipt = { performed: true, outcomeKnown: false, outcomeKind: 'host-lost', retryable: false };
+    Object.assign(failure, receipt);
+    expect(await update({ ...request, conflictToken: 1 }, offscreenSender))
+      .toEqual({ ok: false, error: failure.message, ...receipt });
+    expect(deleted).toEqual(['fork-1']);
+    expect(audits.some((entry) => entry.type === 'dweb_app_updated')).toBe(false);
   });
   test('a failed fork cleanup retains explicit unknown custody', async () => {
     const { deps } = baseDeps({

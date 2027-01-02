@@ -102,10 +102,7 @@ describe('createVmRegistry', () => {
     expect(await reg2.getDefaultForSession('chat-1')).toBe(rec.id);
   });
 
-  // Cold-registry re-entrancy: load() yields at storage.get before setting the
-  // `loaded` flag, so two concurrent first-ops must share ONE load — otherwise
-  // each reassigns `state` from a pre-write snapshot and the later one clobbers
-  // the earlier op's record (it vanishes, its OPFS subtree orphaned).
+  // A second read can overwrite the first record.
   test('concurrent first ops on a cold registry share one load (no clobber)', async () => {
     const store = new Map<string, unknown>();
     let getCount = 0;

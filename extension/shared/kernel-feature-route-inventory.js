@@ -19,7 +19,7 @@ export const KERNEL_CREDENTIAL_ROUTE_NAMES = Object.freeze(
 );
 
 export const KERNEL_REPOSITORY_ROUTE_NAMES = Object.freeze(
-  'apps/repository/status apps/repository/history apps/repository/diff apps/repository/commit apps/repository/restore apps/repository/branch apps/repository/checkout apps/repository/link apps/repository/fetch apps/repository/push apps/import-git'.split(' '),
+  'status history diff commit restore branch checkout link fetch push'.split(' ').map(name => `apps/repository/${name}`).concat('apps/import-git'),
 );
 
 export const KERNEL_SEMANTIC_OWNER_ROUTE_NAMES = Object.freeze([
@@ -29,7 +29,7 @@ export const KERNEL_SEMANTIC_OWNER_ROUTE_NAMES = Object.freeze([
 ]);
 
 export const KERNEL_POD_ROUTE_NAMES = Object.freeze(
-  'pod/cancel-io pod/get-meta pod/git pod/web-fetch'.split(' '),
+  'pod/cancel-io pod/clear-outside-files pod/get-meta pod/git pod/web-fetch'.split(' '),
 );
 
 export const KERNEL_WEB_FETCH_ROUTE_NAMES = Object.freeze(
@@ -48,12 +48,12 @@ export const KERNEL_EXECUTABLE_SEMANTIC_ROUTE_NAMES = Object.freeze([
   ...KERNEL_POD_ROUTE_NAMES,
   ...KERNEL_WEB_FETCH_ROUTE_NAMES,
   ...KERNEL_ARTIFACT_READ_ROUTE_NAMES,
-  ...'import/apply apps/delete apps/make-version apps/art app/actor-chat'.split(' '),
+  ...'import/apply apps/import-files apps/delete apps/make-version apps/art app/actor-chat'.split(' '),
   ...KERNEL_RELAY_ROUTE_NAMES,
 ]);
 
 export const KERNEL_ENGINE_ATTACH_ROUTE_NAMES = Object.freeze(
-  'vm/tab-ready vm/tab-failed js/tab-ready pod/tab-adopt app/tab-ready app/actor-retry'.split(' '),
+  'vm/tab-ready vm/tab-failed js/tab-ready pod/tab-adopt pod/tab-ready app/tab-ready app/actor-retry'.split(' '),
 );
 
 export const KERNEL_EXECUTABLE_ROUTE_NAMES = Object.freeze([

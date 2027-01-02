@@ -559,8 +559,10 @@ describe('B07-B11: Discover offline origin, removal sync, missing alert, locked 
         findVnodes(tree, (vn) => vn.tag === 'button' && vn.attrs?.className?.includes('disc-back'))[0].attrs.onclick();
         tree = mounted.render();
         findVnodes(tree, (vn) => vn.tag === 'button' && vnodeText(vn) === 'Beta')[0].attrs.onclick();
-        tree = mounted.render();
-        expect(findVnodes(tree, (vn) => vn.tag === 'button' && vnodeText(vn) === 'Check again').length).toBe(1);
+        const [transfer] = findVnodes(mounted.render(), (vn) => vn.attrs?.target?.kind === 'update');
+        const panel = transfer.tag(transfer).view(transfer);
+        expect(findVnodes(panel, (vn) => vn.tag === 'button' && vnodeText(vn) === 'Check again').length).toBe(1);
+        expect(findVnodes(panel, (vn) => vn.tag === 'button' && vnodeText(vn) === 'Try again')).toHaveLength(0);
       } finally {
         mounted.close();
       }

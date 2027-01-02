@@ -2,31 +2,31 @@ import { describe, expect, test } from 'bun:test';
 import { createActorModelEgress } from '../../extension/offscreen/actor-model-egress.js';
 
 describe('isolated actor model egress', () => {
-  test('pulls inference chunks without buffering provider events', async () => {
+  test('drains the first stream before the next model call', async () => {
     const reads: string[] = [];
+    const readsAtOpen: number[] = [];
     const egress = createActorModelEgress({
-      openInference: async () => ({
-        ok: true,
-        value: {
-          streamId: 'stream-1', status: 200, statusText: 'OK',
-          headers: { 'content-type': 'text/event-stream' }, hasBody: true,
-        },
-      }),
+      openInference: async () => {
+        readsAtOpen.push(reads.length);
+        return { ok: true, value: { streamId: 'stream-1', status: 200, hasBody: true } };
+      },
       readInferenceChunk: async ({ streamId }) => {
         reads.push(streamId);
-        return reads.length === 1
+        return reads.length % 2
           ? { ok: true, value: { done: false, chunk: new TextEncoder().encode('data: one\n\n') } }
           : { ok: true, value: { done: true } };
       },
       cancelInference: async () => ({ ok: true, value: null }),
     });
-
-    const response = await egress.openInference({
-      providerId: 'anthropic', modelId: 'model',
-      nativeBody: { model: 'model', stream: true },
-    });
+    const request = { providerId: 'anthropic', modelId: 'model', nativeBody: { model: 'model', stream: true } };
+    const first = await egress.openInference(request);
+    expect(first.bodyUsed).toBe(false);
+    const response = await egress.openInference(request);
+    expect(readsAtOpen).toEqual([0, 2]);
+    expect(first.bodyUsed).toBe(true);
+    expect(await first.body?.getReader().read()).toMatchObject({ done: true });
     expect(await response.text()).toBe('data: one\n\n');
-    expect(reads).toEqual(['stream-1', 'stream-1']);
+    expect(reads).toEqual(Array(4).fill('stream-1'));
   });
 
   test('cancels the exact stream when provider consumption stops', async () => {

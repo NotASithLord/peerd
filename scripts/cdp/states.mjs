@@ -21,7 +21,8 @@
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createSocket } from 'node:dgram';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ import {
   GIT_FIXTURE_HOST, GIT_FIXTURE_TLS_CERT, GIT_FIXTURE_TLS_KEY,
 } from '../acceptance/git-smart-http-fixture.mjs';
 import {
-  rpc, evalIn, waitFor, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
+  rpc, evalIn, waitFor, capturePage, sseText, sseToolCall, sseToolCalls, openExtPage, openWidePage, attach,
   reloadReadyPanel, resetSession, launchPeerd, unlockAndReady, freezeAnimations,
   sleep, setEmulatedTheme, PASSPHRASE, PANEL_METRICS, NARROW_PANEL_METRICS,
   NETWORK_GUARD_CONTROLLER_PORT, NETWORK_GUARD_OWNED_HOST,
@@ -43,6 +44,7 @@ import { WEBVM_TERMINAL_STATE } from './webvm-terminal-state.mjs';
 import { WASMER_STATE } from './wasmer-state.mjs';
 import { DISCOVER_VISUAL_STATES, discoverSurface } from './discover-visuals.mjs';
 import { APP_RUNTIME_STATES } from './app-runtime-state.mjs';
+import { APP_FILE_SERVER_STATE, GAME_WASM } from './app-file-server-state.mjs';
 import { PERF_CHAT_NOTEBOOK_STATES } from './perf-chat-notebook-state.mjs';
 import { CHAT_ONBOARDING_STATES } from './chat-onboarding-state.mjs';
 import { HOME_SETTINGS_STATES } from './home-settings-state.mjs';
@@ -425,6 +427,21 @@ let homeSurfaceGate = Promise.resolve();
 let actorAppState = { spawned: 0, childCalls: 0, appCalls: 0, appId: null };
 let actorAppProbeUrl = '';
 let actorAppStunPort = 0;
+let podFirstCommand = { mainCalls: 0, actorCalls: 0, podId: null, result: '' };
+let podAppCopy = { phase: 'setup', mainCalls: 0, appId: null, podId: null, copyResult: '', backResult: '' };
+// add(i32, i32) -> i32 plus a custom section that is not valid UTF-8, so any
+// text round trip on the way from the Pod to the App would change the bytes.
+const POD_APP_COPY_WASM_B64 = 'AGFzbQEAAAABBwFgAn9/AX8DAgEABwcBA2FkZAAACgkBBwAgACABagsABQF4/4D+';
+const POD_APP_COPY_HTML = `<!doctype html><title>Copy adder</title><p id="out">waiting</p><script>
+(async () => {
+  const bytes = peerd.assets.bytes('add.wasm');
+  if (!bytes) return;
+  const { instance } = await WebAssembly.instantiate(bytes);
+  const sum = instance.exports.add(2, 40);
+  document.getElementById('out').textContent = 'sum ' + sum;
+  await peerd.data.set('result', { sum, size: bytes.byteLength });
+})().catch((error) => { document.getElementById('out').textContent = 'error ' + error.message; });
+<\/script>`;
 
 const toolResultsIn = (postData) => {
   try {
@@ -573,6 +590,16 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       rec.check('Start loads the imported app without the rail', !!ready);
       if (!ready) return;
       await rec.visualPage('home-browser-start', page);
+      if (baseHas('home/library-check.js')) {
+        await invoke(page, `async function(id) {
+          (await import('/home/library-check.js')).setCheck(id, true);
+          [...document.querySelectorAll('.start-tile')].find(tile => tile.textContent.includes('Versioned App')).click();
+        }`, [appId]);
+        const warning = `${cardSelector} .library-repository-warning button`;
+        rec.check('Start returns to the Library warning', !!await waitFor(() => evalIn(page,
+          `location.hash === '#library' && !!document.querySelector(${JSON.stringify(warning)})`)));
+        await clickAndSyncRedraw(page, warning);
+      }
       await page.close();
       page = await openWidePage(ctx, 'home/home.html?shell=browser#library', { metrics });
       const library = await waitFor(() => evalIn(page, `
@@ -586,10 +613,21 @@ const captureHomeLibraryGit = async (ctx, rec, { visualName, metrics, revealPane
       await evalIn(page, `document.querySelector(${JSON.stringify(`${cardSelector} .library-kebab`)})?.focus()`);
       await clickAndSyncRedraw(page, `${cardSelector} .library-kebab`);
       await rec.visualPage('home-browser-menu', page);
-      // why not inside the card: the Manage dialog holds the share row.
-      await clickAndSyncRedraw(page, 'dialog.library-manage[open] [data-library-action="share"]');
-      rec.check('Share opens with the app name', await evalIn(page,
-        `document.querySelector('dialog.library-share[open] input')?.value === 'Versioned App'`));
+      const share = 'dialog.library-manage[open] [data-library-action="share"]';
+      if (baseHas('home/library-check.js', 'checkPrefix')) {
+        const warn = required => invoke(ctx.page,
+          `async function(id, value) { (await import('/home/library-check.js')).setCheck(id, value); }`, [appId, required]);
+        await warn(true);
+        await evalIn(page, `document.querySelector('${share}').click()`);
+        rec.check('Manage blocks Share after another page reports a failed restore', !!await waitFor(() =>
+          evalIn(page, `!!document.querySelector('${share}:disabled')`)));
+        await warn(false);
+        rec.check('Confirmation enables Share again', !!await waitFor(() => evalIn(page, `!!document.querySelector('${share}:enabled')`)));
+      }
+      await clickAndSyncRedraw(page, share);
+      if (baseHas('home/library-section.js', 'library-publish')) await pressKey(page, 'Enter');
+      rec.check('Share keeps the app name focused after Enter', await evalIn(page,
+        `document.querySelector('dialog.library-share[open] input:focus')?.value === 'Versioned App'`));
       await rec.visualPage('home-browser-share', page);
       await pressKey(page, 'Escape');
       rec.check('Escape returns to the menu button', !!await waitFor(() => evalIn(page,
@@ -775,6 +813,7 @@ export const STATES = [
   ...DISCOVER_VISUAL_STATES,
   ...PEER_NETWORK_STATUS_STATES,
   ...APP_RUNTIME_STATES,
+  APP_FILE_SERVER_STATE,
   ...PERF_CHAT_NOTEBOOK_STATES,
   ...CHAT_ONBOARDING_STATES,
   ...HOME_SETTINGS_STATES,
@@ -6137,7 +6176,6 @@ export const STATES = [
       await rec.visual('vault-passphrase-error');
       // why: Qualify the next single attempt without replaying any unlock.
       await requireLocked('corrected passphrase');
-      // Provide a fast responder for the queued message that auto-sends on unlock.
       ctx.setModelResponder(() => ({ sse: sseText('Unlocked.') }));
       await submit(PASSPHRASE);
       const ready = await waitFor(() => evalIn(ctx.page, `(() => {
@@ -6146,19 +6184,20 @@ export const STATES = [
         const field = document.querySelector('form.input-bar textarea');
         if (!(field instanceof HTMLTextAreaElement)) return null;
         return { focused: document.activeElement === field,
-          editable: !field.disabled && !field.readOnly,
-          activeTag: document.activeElement?.tagName,
+          editable: !field.disabled && !field.readOnly, activeTag: document.activeElement?.tagName,
           visible: document.visibilityState, documentFocused: document.hasFocus() };
       })()`), { budgetMs: 30_000 });
       rec.observe('successful unlock immediate composer focus', ready);
       const accepted = await rpc(ctx.page, { type: 'state/get' }, { timeoutMs: 5000 });
-      rec.check('one corrected keyboard attempt unlocks the real vault', !!ready
-        && accepted?.ok === true && accepted.state?.vault?.locked === false
-        && (baseRender || ready.editable), JSON.stringify({ ready, accepted }));
-      if (!ready || accepted?.ok !== true || accepted.state?.vault?.locked !== false) {
-        throw new Error('The single corrected-passphrase attempt did not prove an unlocked vault.');
-      }
+      const unlocked = !!ready && accepted?.ok === true && accepted.state?.vault?.locked === false;
+      rec.check('one corrected keyboard attempt unlocks the real vault',
+        unlocked && (baseRender || ready.editable), JSON.stringify({ ready, accepted }));
+      if (!unlocked) throw new Error('The single corrected-passphrase attempt did not prove an unlocked vault.');
       await rec.shot('retry-ready');
+      // why: the locked draft persists across chats and hides the command list.
+      await evalIn(ctx.page, `localStorage.getItem('peerd.locked-draft.v1') === 'Unlock check'
+        && localStorage.removeItem('peerd.locked-draft.v1')`);
+      await reloadReadyPanel(ctx);
     },
   },
 
@@ -7699,6 +7738,7 @@ export const STATES = [
       return { sse: sseText(callIndex === 0 ? 'HOME-COMPOSER-REPLY' : 'HOME-STOPPED-REPLY-MUST-NOT-RENDER') };
     },
     async run(ctx, rec) {
+      await chooseFixtureNetwork(ctx, false);
       const panelUrl = await evalIn(ctx.page, 'location.href');
       let page = null;
       let releaseLive = () => {};
@@ -7897,7 +7937,12 @@ export const STATES = [
         await releasePanelDocument(ctx);
         page = await openWidePage(ctx, 'home/home.html#chat', { ready: '.home-shell' });
         rec.check('Home owns Chat while no panel is connected', (await view(page)) === 'chat' && !(await panelBar(page)));
-        // The panel comes back (its port connects): Home hands Chat over.
+        await evalIn(page, `globalThis.__homeInput = document.querySelector('form.input-bar textarea'); true`);
+        await clickAndSyncRedraw(page, '[data-home-view="library"]');
+        const hiddenInput = await evalIn(page, '!globalThis.__homeInput.checkVisibility()');
+        await clickAndSyncRedraw(page, '[data-home-view="chat"]');
+        rec.check('Home keeps the same composer after Library', hiddenInput && await evalIn(page,
+          `globalThis.__homeInput === document.querySelector('form.input-bar textarea') && globalThis.__homeInput.checkVisibility()`));
         await restorePanelDocument(ctx, panelUrl);
         const handed = await waitFor(async () => (await panelBar(page)) && (await view(page)) !== 'chat', { budgetMs: 8_000, pollMs: 80 });
         rec.check('an open panel takes Chat and Home drops to a tool view', !!handed, JSON.stringify({ view: await view(page) }));
@@ -8272,6 +8317,104 @@ export const STATES = [
     },
   },
 
+  // --- visual (WIDE): Library "Add a game" review, then the real add ----
+  // A folder on disk goes through the real file input (CDP sets the folder),
+  // the page rules, the OPFS staging folder and the Home-gated add route. The
+  // pictures show the plain review; the checks prove the stored bytes.
+  {
+    name: 'home-library-upload', kind: 'visual', phase: 'post-unlock',
+    responder: () => ({ sse: sseText('noted') }),
+    async run(ctx, rec) {
+      if (absentOnBase('home/library-upload.js', null, rec)) return;
+      await chooseFixtureNetwork(ctx, false);
+      const folder = await mkdtemp(join(tmpdir(), 'peerd-upload-'));
+      const game = join(folder, 'turtle-run');
+      const wasm = Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x2a]);
+      await mkdir(join(game, '.git'), { recursive: true });
+      await writeFile(join(game, 'index.html'), '<!doctype html><title>Turtle Run</title><canvas></canvas>'
+        + '<script src="https://cdn.example.com/save.js"></script><script src="game.js"></script>');
+      await writeFile(join(game, 'game.js'), 'globalThis.started = true;');
+      await writeFile(join(game, 'game.wasm'), wasm);
+      await writeFile(join(game, '.git', 'config'), '[core]');
+      const page = await openWidePage(ctx, 'home/home.html#library', { ready: '.home-shell' });
+      let appId = null;
+      try {
+        const listed = await waitFor(() => evalIn(page, `!!document.querySelector('.library-more')`), { budgetMs: 15_000, pollMs: 80 });
+        rec.check('the Library route renders', !!listed);
+        await evalIn(page, `document.querySelector('.library-more').click()`);
+        await waitFor(() => evalIn(page, `!!document.querySelector('.library-menu')`), { budgetMs: 5000 });
+        const offered = await evalIn(page, `!![...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a game')`);
+        rec.check('the preview Library offers Add a game', offered === true);
+        await evalIn(page, `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a game').click()`);
+        await waitFor(() => evalIn(page, `!!document.querySelector('input[aria-label="Game folder"]')`), { budgetMs: 5_000, pollMs: 50 });
+        const { root } = await page.send('DOM.getDocument', { depth: -1 });
+        const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[aria-label="Game folder"]' });
+        await page.send('DOM.setFileInputFiles', { nodeId, files: [game] });
+        const review = await waitFor(() => evalIn(page, `document.querySelector('.library-upload-review')?.innerText ?? null`),
+          { budgetMs: 15_000, pollMs: 80 });
+        rec.check('the review names the game, says it runs offline, and says where the files came from',
+          !!review && review.includes('Turtle Run') && review.includes('Runs offline in its own tab.')
+            && review.includes('These files came from your computer.'), review);
+        rec.check('the review warns about code from the internet in one plain sentence',
+          !!review?.includes('This game loads code from the internet (cdn.example.com).'), review);
+        rec.check('technical facts stay behind Technical details',
+          await evalIn(page, `document.querySelector('.library-upload-details')?.open === false`));
+        const pinGrid = () => evalIn(page, `(() => {
+          for (const meta of document.querySelectorAll('.library-meta')) {
+            if (meta.firstChild?.nodeType === 3) meta.firstChild.nodeValue = 'just now';
+          }
+        })()`);
+        await rec.visualPage('home-library-upload-review', page, { beforeShot: pinGrid });
+        await evalIn(page, `document.querySelector('.library-upload-details').open = true`);
+        const details = await evalIn(page, `document.querySelector('.library-upload-details').innerText`);
+        rec.check('Technical details list the start page, WebAssembly and the left-out .git file',
+          details.includes('index.html') && details.includes('WebAssembly') && details.includes('.git/config left out'), details);
+        await rec.visualPage('home-library-upload-details', page, { beforeShot: pinGrid });
+        const before = new Set(((await rpc(page, { type: 'apps/list' }))?.apps ?? []).map((app) => app.id));
+        await evalIn(page, `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add to Library').click()`);
+        // why the catalog: the add opens the App tab, and a background headless
+        // tab gets no animation frames until it is in front again.
+        const created = await waitFor(async () => ((await rpc(page, { type: 'apps/list' }))?.apps ?? [])
+          .find((app) => !before.has(app.id)) ?? null, { budgetMs: 30_000, pollMs: 100 });
+        appId = created?.id ?? null;
+        rec.check('one click adds the game as an imported App named from its title',
+          created?.name === 'Turtle Run' && created?.source === 'imported', JSON.stringify(created));
+        // The import removes its temporary files before it opens the App tab.
+        const appTab = await waitFor(async () => (await (await fetch(`http://127.0.0.1:${ctx.port}/json`)).json())
+          .find((target) => target.url.includes('engine-tabs/app-tab') && appId && target.url.includes(appId)) ?? null,
+        { budgetMs: 15_000, pollMs: 100 });
+        rec.check('the add opens the new App in its own tab', !!appTab);
+        const stored = appId && appTab ? await evalIn(page, `(async () => {
+          const { opfsHelpers } = await import('/peerd-engine/opfs.js');
+          const files = opfsHelpers(['peerd-apps', ${JSON.stringify(appId)}]);
+          return {
+            wasm: [...await files.readBytes('game.wasm')],
+            manifest: JSON.parse(new TextDecoder().decode(await files.readBytes('peerd.json'))),
+            staged: (await opfsHelpers(['peerd-app-uploads']).list()).length,
+            git: await files.readBytes('.git/config').then(() => true, () => false),
+          };
+        })()`, true) : null;
+        rec.check('the App keeps the exact WebAssembly bytes and declares wasm-core',
+          JSON.stringify(stored?.wasm) === JSON.stringify([...wasm])
+            && JSON.stringify(stored?.manifest?.runtime) === JSON.stringify({ schema: 1, target: 'browser-app', requires: ['wasm-core'] }),
+          JSON.stringify(stored));
+        rec.check('the picked .git folder stays out and the staging folder is gone',
+          stored?.git === false && stored?.staged === 0, JSON.stringify(stored));
+        await page.send('Page.bringToFront');
+        const notice = await waitFor(() => evalIn(page, `document.querySelector('.library-notice')?.textContent ?? null`),
+          { budgetMs: 10_000, pollMs: 80 });
+        rec.check('Home says the game was added and opened', notice === 'Added Turtle Run to your Library and opened it.', notice);
+      } finally {
+        for (const target of await (await fetch(`http://127.0.0.1:${ctx.port}/json`)).json().catch(() => [])) {
+          if (target.url.includes('engine-tabs/app-tab')) await fetch(`http://127.0.0.1:${ctx.port}/json/close/${target.id}`).catch(() => {});
+        }
+        if (appId) await rpc(page, { type: 'apps/delete', appId }).catch(() => {});
+        try { page.close(); } catch { /* */ }
+        await rm(folder, { recursive: true, force: true });
+      }
+    },
+  },
+
   // Real Explore component with a controlled catalog. Both themes and widths
   // show the tile grid; an older tree shows its signed-hint filters instead.
   ...[false, true].map(narrow => ({
@@ -8317,8 +8460,8 @@ export const STATES = [
             : await evalIn(page, `document.querySelectorAll(${JSON.stringify(shared)}).length === 3`));
           if (!base) rec.check('Discover shows only shared apps and sends only reads', await evalIn(page,
             `!document.querySelector('[data-section="included"], [data-key^="starter:"], [data-key="commons"]')
-              && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.every(type =>
-                ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
+              && !document.body.textContent.includes('Made by Peerd') && window.__exploreFixtureCalls.includes('dweb/base/check-sharing')
+              && window.__exploreFixtureCalls.every(type => ['apps/list', 'dweb/base/heard', 'bootstrap/ready', 'dweb/distributed/info', 'contacts/list', 'dweb/blocked-peers', 'dweb/base/check-sharing'].includes(type))`));
           rec.check('Explore controls and cards fit the viewport',
             await evalIn(page, `document.documentElement.scrollWidth <= innerWidth`));
           return;
@@ -10060,7 +10203,6 @@ export const STATES = [
         modelResponder: (index) => ({ sse: index === 0 ? sseToolCall('sandbox_create', { kind: 'notebook', name: 'Moved Notebook' }) : sseText('Notebook ready.') }) });
       let browser;
       let notebook;
-      let panel;
       let panelSession;
       try {
         await unlockAndReady(child.page);
@@ -10098,12 +10240,13 @@ export const STATES = [
           targets: lastNativeTargets.map(({ targetId, type, url }) => ({ targetId, type, url })), before, after,
         })}`);
         ({ sessionId: panelSession } = await browser.send('Target.attachToTarget', { targetId: nativeTarget.targetId, flatten: true }));
-        panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
+        const panel = { send: (method, parameters = {}) => browser.send(method, parameters, panelSession) };
         const ownerWindow = await evalIn(panel, `chrome.windows.getCurrent().then((window) => window.id)`, true);
         if (process.env.PEERD_VISUAL_BASE_RENDER === '1') rec.observe('base native panel window', { ownerWindow, after });
         else rec.check('native pull-in opens in the moved tab window', ownerWindow === after.windowId, JSON.stringify({ ownerWindow, after }));
         if (!await waitFor(() => evalIn(panel, `!!document.querySelector('.input-bar textarea')`))) throw new Error('native panel did not become ready');
         await panel.send('Emulation.setDeviceMetricsOverride', PANEL_METRICS);
+        await capturePage(panel); // why: Chrome can repeat the old panel in the first frame after a resize.
         await rec.visualPage('pull-in-moved-tab', panel);
       } finally {
         if (panelSession) await browser.send('Target.detachFromTarget', { sessionId: panelSession });
@@ -10974,8 +11117,8 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           return document.hasFocus() && document.activeElement === button;
         })()`);
         if (!focusedForReentry) throw new Error('The Full screen button could not receive keyboard focus');
-        // Enter activates native buttons through a carriage-return keypress;
-        // use the shared keyboard path, which includes that character stage.
+        // The panel can still own the window after the button gets focus.
+        await app.send('Page.bringToFront');
         await pressKey(app, 'Enter');
         if (!await waitFor(() => evalIn(app, `window.__fullScreenReentry.some(event => event.type === 'click' && event.trusted && event.target === 'fullscreen-btn')`), { budgetMs: 5_000, pollMs: 50 })) {
           const evidence = await evalIn(app, `({ events: window.__fullScreenReentry,
@@ -11212,6 +11355,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       ? sseToolCall('sandbox_create', {
         kind: 'app', name: 'Editor recovery', files: {
           'index.html': '<!doctype html><title>Editor recovery</title><h1>Draft recovery</h1><script>peerd.data.set("first", {saved:true})</script>',
+          'game.wasm': { base64: GAME_WASM },
         },
       }) : sseText('EDITOR-RECOVERY-READY') }),
     async run(ctx, rec) {
@@ -11362,7 +11506,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
               chat.replies.push({ checkOnly: !!message.checkOnly, ackPending: !!message.ackPending, reply });
               if (id && id === chat.id) chat.reply = reply;
             }
-            if (message?.type === 'app/editor-write') globalThis.__writeReply = reply;
+            if (message?.type === 'app/editor-write') globalThis.__writeReply = { ...reply, path: message.path };
             return reply;
           };
         })()`, true);
@@ -11448,11 +11592,12 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
         await rec.visualPage('app-editor-invalid-json', page);
         const repairedJson = '{"saved":true,"repaired":true}';
         await replaceDraft(repairedJson);
-        // why: the successful save clears this banner after replacing the OPFS
-        // file. Reading a File snapshot during that replacement can fail.
+        // The editor clears the error after it replaces the file.
         const repaired = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
           && await savedText('data/first.json') === repairedJson, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('valid JSON saves through the same editor after repair', !!repaired);
+        rec.check('valid JSON saves through the same editor after repair', !!repaired
+          && (baseRender || await evalIn(page, `document.getElementById('app-edit-status')?.textContent === 'Edits saved.'`)));
+        await rec.shotPage('saved', page);
         if (!repaired) throw new Error('The JSON repair did not reach the durable file');
         await selectFile('index.html');
         const originalHtml = await savedText('index.html');
@@ -11518,9 +11663,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           JSON.stringify(lockedChatState));
         await evalIn(page, `document.getElementById('actor-chat-close').click()`);
         await replaceDraft(lockedDraft);
-        const savedWhileLocked = await waitFor(async () => await evalIn(page, `document.getElementById('app-save-status').hidden`)
-          && await savedText('index.html') === lockedDraft, { budgetMs: 10_000, pollMs: 100 });
-        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked);
+        // The error can stay hidden while the editor replaces the file.
+        const savedWhileLocked = await waitFor(() => evalIn(page, `globalThis.__writeReply?.ok && globalThis.__writeReply.path === 'index.html'
+          && document.getElementById('app-save-status').hidden`), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('the App tab stays open and saves edits while the vault is locked', !!savedWhileLocked && await savedText('index.html') === lockedDraft);
         const beforeLockedChat = ctx.modelCallCount();
         await evalIn(page, `(() => {
           if (document.getElementById('actor-chat-drawer').hidden) document.getElementById('actor-chat-toggle').click();
@@ -11652,6 +11798,14 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           await evalIn(page, `document.getElementById('app-save-retry').textContent === 'Download edits'
             && document.getElementById('boot').classList.contains('is-hidden')
             && globalThis.__editorDeleteAttempts === 0 && globalThis.__editorWriteAttempts === 1`));
+        const retryFocus = await evalIn(page, `(() => {
+          document.getElementById('app-save-retry').focus();
+          document.querySelector('.pe-node[data-path="game.wasm"]').click();
+          document.querySelector('#app-security-notice button').focus();
+          document.querySelector('#app-security-notice button').click();
+          return document.activeElement?.id;
+        })()`);
+        rec.check('Dismiss returns focus to Download edits after a save failure', retryFocus === 'app-save-retry', retryFocus);
         await rec.shotPage('unknown-save', page);
         await evalIn(page, `document.getElementById('app-save-retry').click()`);
         const downloaded = await waitFor(() => readFile(join(directory, 'notes.txt'), 'utf8').catch(() => null),
@@ -11678,10 +11832,10 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
           };
         })()`, true);
         rec.check('download and subsequent suspension preserve the dirty buffer without retry or reload',
-          after?.draft === draft && after.saved === '' && after.attempts === 1
-            && after.guard === true && after.url === target.url && after.noticeVisible === true,
-          JSON.stringify(after));
+          after?.draft === draft && after.saved === '' && after.attempts === 1 && after.guard === true
+            && after.url === target.url && after.noticeVisible === true, JSON.stringify(after));
         await page.send('Page.bringToFront');
+        await capturePage(page, { bringToFront: false });
         await rec.visualPage('app-editor-recovery', page);
         await rec.shotPage('draft-preserved', page);
       } finally {
@@ -11886,20 +12040,20 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
     },
     async run(ctx, rec) {
       scriptFanState = { scripts: 0, seen: [] };
-      // Capture transient live-feed DOM before the turn starts. A loaded full
-      // run can finish between CDP polls even when the actor response is held;
-      // the page-side observer makes "was rendered" durable for this state.
+      // Check the pending card on each poll. The observer can miss a redraw
+      // after a Notebook reload. Keep it for changes between polls.
       await evalIn(ctx.page, `(() => {
         globalThis.__peerdScriptFanObserver?.disconnect();
-        const state = globalThis.__peerdScriptFanE2e = {
+        const state = {
           opsSeen: false, finalSeen: false, cardOk: false,
         };
-        const sample = () => {
-          state.opsSeen ||= !!document.querySelector('.tool-call .script-ops .script-op');
+        const sample = globalThis.__peerdScriptFanE2e = () => {
+          state.opsSeen ||= !!document.querySelector('.tool-call.tool-pending .script-ops .script-op');
           state.finalSeen ||= [...document.querySelectorAll('.message-assistant .bubble')]
             .some((bubble) => bubble.textContent.trim() === 'SCRIPT-FAN-DONE');
           state.cardOk ||= [...document.querySelectorAll('.tool-call.tool-ok')]
             .some((card) => card.querySelector('.tool-name')?.textContent === 'script');
+          return state;
         };
         globalThis.__peerdScriptFanObserver = new MutationObserver(sample);
         globalThis.__peerdScriptFanObserver.observe(document.body, { childList: true, subtree: true });
@@ -11910,8 +12064,8 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       // The live delegation feed appears on the pending script card.
       const liveState = await waitFor(
         () => evalIn(ctx.page, `(() => {
-          const state = globalThis.__peerdScriptFanE2e;
-          return state?.opsSeen || state?.finalSeen ? state : null;
+          const state = globalThis.__peerdScriptFanE2e();
+          return state.opsSeen || state.finalSeen ? state : null;
         })()`),
         { budgetMs: 90_000, pollMs: 100 });
       const opsSeen = liveState?.opsSeen === true;
@@ -11919,7 +12073,7 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
       let out = {};
       await waitFor(async () => {
         out = await evalIn(ctx.page, `(() => {
-          const tracked = globalThis.__peerdScriptFanE2e ?? {};
+          const tracked = globalThis.__peerdScriptFanE2e();
           const bubbles = [...document.querySelectorAll('.message-assistant .bubble')].map((b) => b.textContent.trim());
           const busy = !!document.querySelector('form.input-bar button.stop');
           const results = [...document.querySelectorAll('.tool-call .tool-result')].map((r) => r.textContent || '');
@@ -13171,6 +13325,252 @@ addEventListener('keydown', event => parent.postMessage({type:'full-screen-key',
     },
   },
 
+  {
+    name: 'pod-first-command', kind: 'functional', phase: 'post-unlock',
+    responder: (_callIndex, request) => {
+      const body = request?.postData ?? '';
+      if (body.includes('kind: bound; type: pod')) {
+        if (podFirstCommand.actorCalls++ === 0) {
+          return { sse: sseToolCall('pod_exec', { command: "printf 'pod-ready-proof\\n'" }) };
+        }
+        podFirstCommand.result = toolResultsIn(body).at(-1) ?? '';
+        return { sse: sseText('POD-FIRST-COMMAND-DONE') };
+      }
+      if (podFirstCommand.mainCalls++ === 0) {
+        return { sse: sseToolCall('sandbox_create', { kind: 'pod', name: 'First command', persistent: false }) };
+      }
+      if (!podFirstCommand.podId) {
+        podFirstCommand.podId = body.match(/pod-[a-z0-9]+-[a-z0-9]+/)?.[0] ?? null;
+        if (podFirstCommand.podId) {
+          return { sse: sseToolCall('message_actor', {
+            to: podFirstCommand.podId, message: 'Run the first local shell command and report its result.',
+          }) };
+        }
+      }
+      return { sse: sseText('POD-FIRST-COMMAND-FINAL') };
+    },
+    async run(ctx, rec) {
+      podFirstCommand = { mainCalls: 0, actorCalls: 0, podId: null, result: '' };
+      const priorAuditIds = new Set((await auditEntries(ctx)).map((entry) => entry.id));
+      try {
+        const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Create a new Pod and run its first shell command.' });
+        rec.check('the first Pod request is accepted', sent?.ok === true, JSON.stringify(sent));
+        const finished = await waitFor(async () => podFirstCommand.result && !(await probe(ctx)).busy,
+          { budgetMs: 45_000, pollMs: 100 });
+        rec.check('the new Pod returns its first command result', !!finished, podFirstCommand.result);
+        let job = null;
+        try {
+          const fenced = podFirstCommand.result.match(/<untrusted_web_content\b[^>]*>\n([\s\S]*?)\n<\/untrusted_web_content>/);
+          if (fenced) job = JSON.parse(fenced[1]);
+        } catch { /* A missing or invalid job must fail the output check. */ }
+        rec.check('the first command completes with its real output',
+          job?.exitCode === 0 && job?.state === 'completed'
+            && job?.stdout === 'pod-ready-proof\n', podFirstCommand.result);
+        const audited = await waitFor(async () => (await auditEntries(ctx)).some((entry) =>
+          !priorAuditIds.has(entry.id) && entry.type === 'tool_executed' && entry.details?.tool === 'pod_exec'), { budgetMs: 10_000, pollMs: 100 });
+        rec.check('the first command crosses the production tool relay', !!audited);
+        await rec.shot('first-command');
+      } finally {
+        await rpc(ctx.page, { type: 'agent/stop' }).catch(() => {});
+        if (podFirstCommand.podId) await evalIn(ctx.page, `(async () => {
+          const tabs = await chrome.tabs.query({});
+          const url = chrome.runtime.getURL('engine-tabs/pod-tab/index.html') + '#' + ${JSON.stringify(podFirstCommand.podId)};
+          await chrome.tabs.remove(tabs.filter((tab) => tab.url === url).map((tab) => tab.id));
+        })()`, true).catch(() => {});
+      }
+    },
+  },
+
+  // A Pod output reaches an existing App byte for byte through the host copy:
+  // the user approves exact sizes and hashes, and the App then runs the module.
+  {
+    name: 'pod-app-copy-binary', kind: 'functional', phase: 'post-unlock',
+    responder: (_callIndex, request) => {
+      const body = request?.postData ?? '';
+      const last = toolResultsIn(body).at(-1) ?? '';
+      podAppCopy.mainCalls += 1;
+      if (podAppCopy.phase === 'setup') {
+        if (!podAppCopy.appId && podAppCopy.mainCalls === 1) {
+          return { sse: sseToolCall('sandbox_create', { kind: 'app', name: 'Copy adder', files: { 'index.html': POD_APP_COPY_HTML } }) };
+        }
+        podAppCopy.appId ??= last.match(/app-[a-z0-9-]+/)?.[0] ?? null;
+        if (podAppCopy.appId && !podAppCopy.podId && !/\bpod-[a-z0-9]+-[a-z0-9]+\b/.test(last)) {
+          return { sse: sseToolCall('sandbox_create', { kind: 'pod', name: 'Copy builder', persistent: false }) };
+        }
+        podAppCopy.podId ??= last.match(/\bpod-[a-z0-9]+-[a-z0-9]+\b/)?.[0] ?? null;
+        return { sse: sseText('POD-APP-COPY-SETUP-DONE') };
+      }
+      if (podAppCopy.phase === 'back') {
+        if (!podAppCopy.backResult && !last.includes('app_to_pod') && !last.includes('declined')) {
+          return { sse: sseToolCall('pod_app_copy', {
+            direction: 'app_to_pod', podId: podAppCopy.podId, appId: podAppCopy.appId,
+            files: [{ from: 'add.wasm', to: 'from-app/add.wasm' }],
+          }) };
+        }
+        podAppCopy.backResult = last;
+        return { sse: sseText('POD-APP-COPY-BACK-DONE') };
+      }
+      if (!podAppCopy.copyResult && !last.includes('"direction"') && !last.includes('declined')) {
+        return { sse: sseToolCall('pod_app_copy', {
+          direction: 'pod_to_app', podId: podAppCopy.podId, appId: podAppCopy.appId,
+          files: [{ from: 'build/add.wasm', to: 'add.wasm' }],
+        }) };
+      }
+      podAppCopy.copyResult = last;
+      return { sse: sseText('POD-APP-COPY-DONE') };
+    },
+    async run(ctx, rec) {
+      podAppCopy = { phase: 'setup', mainCalls: 0, appId: null, podId: null, copyResult: '', backResult: '' };
+      const wasm = Buffer.from(POD_APP_COPY_WASM_B64, 'base64');
+      const sha256 = createHash('sha256').update(wasm).digest('hex');
+      const priorAuditIds = new Set((await auditEntries(ctx)).map((entry) => entry.id));
+      let podPage;
+      try {
+        const sent = await rpc(ctx.page, { type: 'agent/send', text: 'Create the Copy adder App and the Copy builder Pod.' });
+        rec.check('the setup request is accepted', sent?.ok === true, JSON.stringify(sent));
+        const ready = await waitFor(async () => podAppCopy.appId && podAppCopy.podId && !(await probe(ctx)).busy,
+          { budgetMs: 60_000, pollMs: 100 });
+        rec.check('the App and the Pod exist', !!ready, JSON.stringify(podAppCopy));
+        const podCall = (message) => evalIn(ctx.swConn, `(async () => {
+          const tabs = await chrome.tabs.query({});
+          const tab = tabs.find((item) => item.url?.endsWith(${JSON.stringify(`#${podAppCopy.podId}`)}));
+          if (!tab?.id) return { ok: false, error: 'Pod tab missing' };
+          return chrome.tabs.sendMessage(tab.id, ${JSON.stringify({ ...message, podId: podAppCopy.podId })});
+        })()`, true);
+        const podReady = await waitFor(async () => (await podCall({ type: 'pod/list-files' }))?.ok === true,
+          { budgetMs: 30_000, pollMs: 200 });
+        rec.check('the Pod tab answers', !!podReady);
+        const written = await podCall({ type: 'pod/write-file', path: 'build/add.wasm', contentBase64: POD_APP_COPY_WASM_B64 });
+        rec.check('a binary file is written into the Pod as base64', written?.ok === true, JSON.stringify(written));
+        const readBack = await podCall({ type: 'pod/read-bytes', path: 'build/add.wasm' });
+        rec.check('the Pod reads the same bytes back', readBack?.ok === true
+          && readBack.base64 === POD_APP_COPY_WASM_B64 && readBack.size === wasm.length, JSON.stringify(readBack));
+
+        podAppCopy.phase = 'copy';
+        const copySent = await rpc(ctx.page, { type: 'agent/send', text: 'Copy the built adder into the App.' });
+        rec.check('the copy request is accepted', copySent?.ok === true, JSON.stringify(copySent));
+        const prompt = await waitFor(() => evalIn(ctx.page, `(() => {
+          const modal = document.querySelector('.confirm-modal');
+          const summary = modal?.querySelector('.confirm-summary')?.textContent ?? '';
+          if (!summary.includes('build/add.wasm')) return null;
+          return { summary, buttons: [...modal.querySelectorAll('button')].map((button) => button.textContent.trim()) };
+        })()`), { budgetMs: 30_000, pollMs: 80 });
+        rec.check('one confirmation shows the path, size, hash and target App', !!prompt
+          && prompt.summary.includes('into App "Copy adder"')
+          && prompt.summary.includes('This App is not shared.')
+          && prompt.summary.includes(`build/add.wasm to add.wasm: ${wasm.length} B, SHA-256 ${sha256.slice(0, 12)}`),
+        JSON.stringify(prompt));
+        rec.check('the copy confirmation offers no standing grant', !!prompt
+          && !prompt.buttons.some((label) => label.startsWith('Allow all')), JSON.stringify(prompt?.buttons));
+        await rec.shot('confirm');
+        const approved = await evalIn(ctx.page, `(() => {
+          const button = [...document.querySelectorAll('.confirm-modal button')]
+            .find((candidate) => candidate.textContent.trim() === 'Allow once');
+          button?.click();
+          return !!button;
+        })()`);
+        rec.check('the user approves the copy', approved === true);
+        const settled = await waitFor(async () => podAppCopy.copyResult && !(await probe(ctx)).busy,
+          { budgetMs: 30_000, pollMs: 100 });
+        rec.check('the copy returns hashes and no bytes', !!settled
+          && podAppCopy.copyResult.includes(sha256) && !podAppCopy.copyResult.includes(POD_APP_COPY_WASM_B64),
+        podAppCopy.copyResult.slice(0, 800));
+        const appBytes = await evalIn(ctx.page, `(async () => {
+          const { opfsHelpers } = await import('/peerd-engine/opfs.js');
+          const bytes = await opfsHelpers(['peerd-apps', ${JSON.stringify(podAppCopy.appId)}]).readBytes('add.wasm');
+          let text = '';
+          for (const byte of bytes) text += String.fromCharCode(byte);
+          return btoa(text);
+        })()`, true);
+        rec.check('the App file has the exact Pod bytes', appBytes === POD_APP_COPY_WASM_B64, String(appBytes));
+        const result = await waitFor(() => evalIn(ctx.page, `(async () => {
+          const { opfsHelpers } = await import('/peerd-engine/opfs.js');
+          return opfsHelpers(['peerd-apps', ${JSON.stringify(podAppCopy.appId)}]).read('data/result.json').catch(() => null);
+        })()`, true), { budgetMs: 20_000, pollMs: 200 });
+        let parsed = null;
+        try { parsed = JSON.parse(result); } catch { /* checked below */ }
+        rec.check('the App runs the copied module', parsed?.sum === 42 && parsed?.size === wasm.length, String(result));
+        const entries = (await auditEntries(ctx)).filter((entry) => !priorAuditIds.has(entry.id));
+        rec.check('the copy crossed its exact authority operation', entries.some((entry) =>
+          entry.type === 'authority_effect' && entry.details?.operation === 'turn.app.copy-pod-files'),
+        JSON.stringify(entries.map((entry) => entry.details?.operation ?? entry.type)));
+
+        // The reverse copy stages the App's file in the Pod. A local App
+        // makes no claim about who wrote it and leaves the Pod unmarked.
+        podAppCopy.phase = 'back';
+        const backSent = await rpc(ctx.page, { type: 'agent/send', text: 'Copy the adder back into the Pod.' });
+        rec.check('the App to Pod request is accepted', backSent?.ok === true, JSON.stringify(backSent));
+        const backPrompt = await waitFor(() => evalIn(ctx.page, `(() => {
+          const summary = document.querySelector('.confirm-modal .confirm-summary')?.textContent ?? '';
+          return summary.includes('from-app/add.wasm') ? summary : null;
+        })()`), { budgetMs: 30_000, pollMs: 80 });
+        rec.check('the App to Pod confirmation names the Pod and the exact hash, with no authorship claim', !!backPrompt
+          && backPrompt.includes('into Pod "Copy builder"')
+          && backPrompt.includes(`add.wasm to from-app/add.wasm: ${wasm.length} B, SHA-256 ${sha256.slice(0, 12)}`)
+          && !backPrompt.includes('You made') && !backPrompt.includes('someone else'), String(backPrompt));
+        const backApproved = await evalIn(ctx.page, `(() => {
+          const button = [...document.querySelectorAll('.confirm-modal button')]
+            .find((candidate) => candidate.textContent.trim() === 'Allow once');
+          button?.click();
+          return !!button;
+        })()`);
+        rec.check('the user approves the App to Pod copy', backApproved === true);
+        const backSettled = await waitFor(async () => podAppCopy.backResult && !(await probe(ctx)).busy,
+          { budgetMs: 30_000, pollMs: 100 });
+        rec.check('the App to Pod copy returns the hash and no mark', !!backSettled
+          && podAppCopy.backResult.includes(sha256) && !podAppCopy.backResult.includes('someone else published'),
+        podAppCopy.backResult.slice(0, 800));
+        const podBytes = await podCall({ type: 'pod/read-bytes', path: 'from-app/add.wasm' });
+        rec.check('the Pod file has the exact App bytes', podBytes?.ok === true
+          && podBytes.base64 === POD_APP_COPY_WASM_B64, JSON.stringify(podBytes));
+
+        // The Pod tab renders the outside-files notice the host sends after a
+        // copy from another person's App, and its button clears the mark.
+        const podTarget = await waitFor(async () => (await fetch(`http://127.0.0.1:${ctx.port}/json/list`)
+          .then((reply) => reply.json())).find((target) => target.type === 'page'
+            && target.url.endsWith(`#${podAppCopy.podId}`)) ?? null, { budgetMs: 10_000, pollMs: 100 });
+        if (!podTarget) throw new Error('The Pod tab is not attachable');
+        podPage = await attach(podTarget.webSocketDebuggerUrl);
+        await podPage.send('Runtime.enable');
+        await podPage.send('Page.enable');
+        await podPage.send('Page.bringToFront');
+        await podPage.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 620, deviceScaleFactor: 1, mobile: false });
+        rec.check('the copy from a local App left the Pod notice hidden', await evalIn(podPage,
+          `document.getElementById('pod-outside-files').hidden === true`) === true);
+        const marked = await podCall({ type: 'pod/outside-files', mark: {
+          publisher: 'did:key:z6MkExamplePublisher', appId: podAppCopy.appId, appName: 'Copy adder', markedAt: 1,
+        } });
+        const notice = await waitFor(() => evalIn(podPage, `(() => {
+          const node = document.getElementById('pod-outside-files');
+          return node && !node.hidden ? {
+            text: node.querySelector('p').textContent,
+            detail: document.getElementById('pod-outside-files-detail').textContent,
+            detailsOpen: node.querySelector('details').open,
+          } : null;
+        })()`), { budgetMs: 5_000, pollMs: 50 });
+        rec.check('the Pod tab shows a plain notice with the publisher behind Technical details', marked?.ok === true
+          && notice?.text === 'Web access is off in this Pod. It has files from an App made by someone else.'
+          && notice.detailsOpen === false && notice.detail.includes('did:key:z6MkExamplePublisher'),
+        JSON.stringify(notice));
+        await rec.shotPage('pod-outside-files', podPage);
+        await evalIn(podPage, `document.getElementById('pod-outside-files-clear').click()`);
+        const cleared = await waitFor(() => evalIn(podPage, `document.getElementById('pod-outside-files').hidden
+          && document.getElementById('terminal-output').textContent.includes('Web access and Git remotes are back on in this Pod.')`),
+        { budgetMs: 5_000, pollMs: 50 });
+        rec.check('the notice button clears the mark through the Pod tab route', !!cleared);
+      } finally {
+        await podPage?.close();
+        await rpc(ctx.page, { type: 'agent/stop' }).catch(() => {});
+        const ids = [podAppCopy.podId, podAppCopy.appId].filter(Boolean);
+        if (ids.length) await evalIn(ctx.page, `(async () => {
+          const ids = ${JSON.stringify(ids)};
+          const tabs = await chrome.tabs.query({});
+          await chrome.tabs.remove(tabs.filter((tab) => ids.some((id) => tab.url?.includes('#' + id))).map((tab) => tab.id));
+        })()`, true).catch(() => {});
+      }
+    },
+  },
+
   // --- functional: an offscreen actor BUILDS an app (create + delegate) ------
   // Heap-split phase 4, the create-then-delegate chain. An actor is asked to build
   // an app. App-mutating tools (app_write_file) are actor-only, so the correct pattern
@@ -13311,7 +13711,7 @@ Promise.resolve().then(async () => {
       if (body.includes('<actor_agent>') && body.includes('kind: ephemeral')) {
         actorAppState.childCalls += 1;
         if (actorAppState.childCalls === 1) return { sse: sseToolCall('sandbox_create', { kind: 'app', name: 'Lava', files: { 'index.html': '<!-- placeholder -->' } }) };
-        if (!actorAppState.appId) { const m = body.match(/app-[a-z0-9]+-[a-z0-9]+/); if (m) actorAppState.appId = m[0]; }
+        actorAppState.appId ||= toolResultsIn(body).at(-1)?.match(/app-[a-z0-9-]+/)?.[0];
         if (actorAppState.childCalls === 2) return { sse: sseToolCall('message_actor', { to: actorAppState.appId || 'app-unknown', message: 'write the real lava lamp code into index.html' }) };
         return { sse: sseText('CHILD-BUILT-APP') };
       }
@@ -13472,7 +13872,7 @@ Promise.resolve().then(async () => {
             && editorState.labels?.some((label) => label === 'model.custom, binary asset, read-only'),
           JSON.stringify(editorState));
         rec.check('selecting a binary file explains the safe replacement paths',
-          editorState?.notice?.includes('Ask Peerd to replace it') && editorState.notice.includes('import'),
+          ['Ask Peerd to replace it', 'import', 'Library', 'More actions', 'Add from a file', 'Import from Git'].every((text) => editorState?.notice?.includes(text)),
           editorState?.notice ?? '');
         const replacementNoticeFocus = await evalIn(appPage, `(() => {
           const rows = [...document.querySelectorAll('.pe-node.is-readonly')];

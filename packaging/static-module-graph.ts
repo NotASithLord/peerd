@@ -38,8 +38,8 @@ export const staticImportSpecifiers = async (
 ): Promise<string[]> => {
   // why: the privileged security-release validator supplies Bun's built-in
   // scanner and must never resolve or execute dependency packages.
-  const { init, parse } = await import('es-module-lexer');
-  await init;
+  const { init, parse } = await import('es-module-lexer/minimal');
+  await init();
   return parse(source, filename)[0]
     .filter((imported) => imported.d === -1 && typeof imported.n === 'string')
     .map((imported) => imported.n as string);
@@ -49,8 +49,8 @@ export const moduleImportSpecifiers = async (
   source: string,
   filename = '<module>',
 ): Promise<Array<Readonly<{ kind: 'static' | 'dynamic'; specifier: string }>>> => {
-  const { init, parse } = await import('es-module-lexer');
-  await init;
+  const { init, parse } = await import('es-module-lexer/minimal');
+  await init();
   return parse(source, filename)[0]
     .filter((imported) => typeof imported.n === 'string')
     .map((imported) => Object.freeze({
@@ -63,8 +63,8 @@ export const exportedNames = async (
   source: string,
   filename = '<module>',
 ): Promise<string[]> => {
-  const { init, parse } = await import('es-module-lexer');
-  await init;
+  const { init, parse } = await import('es-module-lexer/minimal');
+  await init();
   return parse(source, filename)[1].map((exported) => exported.n);
 };
 

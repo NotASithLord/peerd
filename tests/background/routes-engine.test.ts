@@ -266,6 +266,70 @@ describe('pod/git: instance-pinned isomorphic-git shell bridge', () => {
   });
 });
 
+describe('Pod outside-files mark', () => {
+  const sender = { tab: { id: 99 } };
+  const mark = { publisher: 'did:key:z6MkPeer', appId: 'app-9', appName: 'Game', markedAt: 1 };
+  type PodRecord = { id: string; name: string; outsideFiles: typeof mark | null };
+  const markedDeps = (over: Record<string, unknown> = {}) => {
+    const records: Record<string, PodRecord> = { 'pod-1': { id: 'pod-1', name: 'Pod', outsideFiles: mark } };
+    const deps = baseDeps({
+      podRegistry: {
+        get: async (id: string) => records[id] ?? null,
+        update: async (id: string, patch: Partial<PodRecord>) => {
+          if (!records[id]) return null;
+          records[id] = { ...records[id], ...patch };
+          return records[id];
+        },
+      },
+      ...over,
+    });
+    return { deps, records };
+  };
+
+  test('a marked Pod refuses its audited web fetch before egress', async () => {
+    let fetched = false;
+    const { deps } = markedDeps({ vmHttpFetch: async () => { fetched = true; return { ok: true }; } });
+    const reply = await makeEngineRoutes(deps)['pod/web-fetch']({
+      podId: 'pod-1', jobId: 'job-1', url: 'https://example.com/x.wasm', method: 'GET',
+    }, sender);
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain('did:key:z6MkPeer');
+    expect(fetched).toBe(false);
+  });
+
+  test('a marked Pod refuses Git remote operations even with a user grant', async () => {
+    let remoteCalls = 0;
+    const { deps } = markedDeps();
+    deps.repositories.getRemote = async () => ({ url: 'https://github.com/a/b.git' });
+    deps.repositories.fetch = async () => { remoteCalls += 1; return { remote: { url: 'x' } }; };
+    deps.repositories.clone = async () => { remoteCalls += 1; return { remote: { url: 'x' } }; };
+    const routes = makeEngineRoutes(deps);
+    for (const argv of [['fetch'], ['clone', 'https://github.com/a/b.git']]) {
+      const reply = await routes['pod/git']({ podId: 'pod-1', argv, remoteGrant: true }, sender);
+      expect(reply.result.exitCode).toBe(126);
+      expect(reply.result.stderr).toContain('Web access and Git remotes are off');
+    }
+    expect(remoteCalls).toBe(0);
+    const local = await routes['pod/git']({ podId: 'pod-1', argv: ['status'] }, sender);
+    expect(local.result.exitCode).toBe(0);
+  });
+
+  test('only the Pod tab can clear the mark, and the meta reports it until then', async () => {
+    const { deps, records } = markedDeps();
+    const routes = makeEngineRoutes(deps);
+    expect((await routes['pod/get-meta']({ podId: 'pod-1' }, sender)).record.outsideFiles).toEqual(mark);
+    expect(await routes['pod/clear-outside-files']({ podId: 'pod-1' }, { tab: { id: 12 } }))
+      .toEqual({ ok: false, error: 'pod-sender-not-instance-pinned' });
+    expect(records['pod-1'].outsideFiles).toEqual(mark);
+    expect(await routes['pod/clear-outside-files']({ podId: 'pod-1' }, sender)).toEqual({ ok: true });
+    expect(records['pod-1'].outsideFiles).toBeNull();
+    const reply = await routes['pod/web-fetch']({
+      podId: 'pod-1', jobId: 'job-2', url: 'https://example.com/', method: 'GET',
+    }, sender);
+    expect(reply.ok).toBe(true);
+  });
+});
+
 describe('App repository quiescence', () => {
   for (const [routeName, message, repositoryMethod] of [
     ['apps/repository/commit', { appId: 'a1', message: 'save' }, 'commitApp'],
@@ -1800,5 +1864,128 @@ describe('app data for the Library: last opened, size, legacy starter records', 
     expect(await task).toEqual({ ok: true });
     expect(deleted).toEqual(['shared-in-flight']);
     expect(records.has('shared-in-flight')).toBe(false);
+  });
+});
+
+describe('apps/import-files', () => {
+  const UPLOAD = '0f1e2d3c-4b5a-4968-8776-655443322110';
+  const WASM = Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff]);
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const manifest = encode(`${JSON.stringify({
+    schema: 1, kind: 'app', entry: 'drturtle.html',
+    agent: { kind: 'bound-app', profile: 'developer', surface: 'code' }, capabilities: [],
+    runtime: { schema: 1, target: 'browser-app', requires: ['wasm-core'] },
+  }, null, 2)}\n`);
+  // One in-memory OPFS shared by the staging folder and the new App's folder.
+  const memoryOpfs = () => {
+    const roots = new Map<string, Map<string, Uint8Array>>();
+    const helpers = (root: string[]) => {
+      const key = root.join('/');
+      const files = () => roots.get(key) ?? roots.set(key, new Map()).get(key)!;
+      return {
+        list: async () => [...(roots.get(key) ?? new Map()).entries()]
+          .map(([path, bytes]) => ({ path: `/${path}`, size: bytes.byteLength })),
+        readBytes: async (path: string) => {
+          const bytes = roots.get(key)?.get(path);
+          if (!bytes) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+          return bytes;
+        },
+        write: async (path: string, content: string | Uint8Array) => {
+          if (root[0] === 'peerd-apps') expect(roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
+          files().set(path, typeof content === 'string' ? encode(content) : new Uint8Array(content));
+        },
+        nuke: async () => { roots.delete(key); },
+      };
+    };
+    return { roots, helpers };
+  };
+  const setup = async (staged: Record<string, Uint8Array>, over: any = {}) => {
+    const { createAppClient } = await import('../../extension/background/app-client.js');
+    const opfs = memoryOpfs();
+    for (const [path, bytes] of Object.entries(staged)) {
+      await opfs.helpers(['peerd-app-uploads', UPLOAD]).write(path, bytes);
+    }
+    const created: any[] = [];
+    const appClient = createAppClient({
+      registry: {
+        get: async (id: string) => created.find(record => record.id === id),
+        create: async (record: any) => { created.push(record); return record; },
+        delete: async () => true,
+      } as any,
+      tracker: {} as any,
+      repositories: { coordinate: async (_ref: unknown, run: () => Promise<unknown>) => run() } as any,
+      opfsForApp: (appId: string) => opfs.helpers(['peerd-apps', appId]) as any,
+    });
+    const audits: any[] = [];
+    const r = makeEngineRoutes(baseDeps({
+      appClient,
+      opfsHelpers: opfs.helpers,
+      APP_UPLOAD_OPFS_ROOT: 'peerd-app-uploads',
+      APP_FILE_UPLOAD_ENABLED: true,
+      auditLog: { append: async (event: any) => { audits.push(event); } },
+      ...over,
+    }));
+    return { r, opfs, created, audits };
+  };
+  const game = { 'drturtle.html': encode('<title>Dr Turtle</title>'), 'drturtle.wasm': WASM, 'peerd.json': manifest };
+
+  test('adopts the staged files with exact bytes as an imported App and removes the staging folder', async () => {
+    const { r, opfs, created, audits } = await setup(game);
+    const reply = await r['apps/import-files']({ uploadId: UPLOAD, name: 'Dr Turtle' });
+    const id = created[0]?.id;
+    expect(reply).toEqual({ ok: true, kind: 'app', id, name: 'Dr Turtle' });
+    expect(created[0]).toMatchObject({
+      name: 'Dr Turtle', source: 'imported', entryFile: 'drturtle.html',
+      fileKinds: { 'drturtle.html': 'text', 'drturtle.wasm': 'binary', 'peerd.json': 'text' },
+    });
+    const stored = opfs.roots.get(`peerd-apps/${id}`)!;
+    expect([...stored.get('drturtle.wasm')!]).toEqual([...WASM]);
+    expect(stored.get('peerd.json')).toEqual(manifest);
+    expect(opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
+    expect(audits).toEqual([{ type: 'artifact_imported', details: { kind: 'app', id, name: 'Dr Turtle' } }]);
+  });
+
+  test('a build without file upload refuses before reading the staging folder', async () => {
+    let reads = 0;
+    const { r } = await setup(game, {
+      APP_FILE_UPLOAD_ENABLED: false,
+      opfsHelpers: () => ({ list: async () => { reads += 1; return []; } }),
+    });
+    expect(await r['apps/import-files']({ uploadId: UPLOAD, name: 'x' }))
+      .toEqual({ ok: false, error: 'app-file-upload-unavailable' });
+    expect(reads).toBe(0);
+  });
+
+  test('a locked vault, a bad upload id and a missing name refuse, and a valid id never leaves its staging folder', async () => {
+    const locked = await setup(game, { vault: { isLocked: () => true } });
+    expect(await locked.r['apps/import-files']({ uploadId: UPLOAD, name: 'x' }))
+      .toEqual({ ok: false, error: 'vault-locked' });
+    expect(locked.created).toEqual([]);
+    expect(locked.opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
+    const { r, opfs, created } = await setup(game);
+    for (const uploadId of ['../peerd-apps', '', 42, `${UPLOAD}/x`]) {
+      expect(await r['apps/import-files']({ uploadId, name: 'x' }))
+        .toEqual({ ok: false, error: 'uploadId-required' });
+    }
+    expect(opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(true);
+    expect(await r['apps/import-files']({ uploadId: UPLOAD, name: ' ' }))
+      .toEqual({ ok: false, error: 'name-required' });
+    expect(created).toEqual([]);
+    expect(opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
+  });
+
+  test('the App client caps still apply, and a refusal still removes the staging folder', async () => {
+    const many = Object.fromEntries(Array.from({ length: 256 }, (_, index) => [`f${index}.txt`, encode('x')]));
+    const { r, opfs, created } = await setup({ ...game, ...many });
+    const reply = await r['apps/import-files']({ uploadId: UPLOAD, name: 'Too many' });
+    expect(reply).toEqual({ ok: false, error: 'App has too many files: 259 > 256' });
+    expect(created).toEqual([]);
+    expect(opfs.roots.has(`peerd-app-uploads/${UPLOAD}`)).toBe(false);
+  });
+
+  test('an empty or missing staging folder is a known refusal', async () => {
+    const { r } = await setup({});
+    expect(await r['apps/import-files']({ uploadId: UPLOAD, name: 'x' }))
+      .toEqual({ ok: false, error: 'upload-not-found' });
   });
 });

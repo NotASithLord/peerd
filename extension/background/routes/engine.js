@@ -44,7 +44,7 @@ export const makeEngineRoutes = (deps) => {
     vault, auditLog, pushState, browser, vmHttpFetch,
     appRegistry, vmRegistry, jsRegistry, podRegistry, podTabTracker, appClient, appTabTracker,
     appQuiescence,
-    opfsHelpers, NOTEBOOK_OPFS_ROOT, IMAGE_PIN_STORAGE_KEY,
+    opfsHelpers, NOTEBOOK_OPFS_ROOT, APP_UPLOAD_OPFS_ROOT, APP_FILE_UPLOAD_ENABLED, IMAGE_PIN_STORAGE_KEY,
     artifactEngine,
     ArtifactTooLargeError, EnvelopeFormatError, EnvelopeIntegrityError,
     settingsStore, DWEB_ENABLED, applyWebExtract, withDwebPublication, withAppLifecycle,
@@ -232,6 +232,12 @@ export const makeEngineRoutes = (deps) => {
       ? 'pod-sender-not-instance-pinned'
       : null;
   };
+  // why: a Pod holding files from an App another person published must not
+  // reach the web or a Git remote until the user says so in the Pod tab.
+  /** @param {{outsideFiles?:{publisher?:unknown}|null}|null} record */
+  const outsideFilesRefusal = (record) => record?.outsideFiles
+    ? `This Pod has files from an App made by someone else (${String(record.outsideFiles.publisher ?? 'unknown')}). Web access and Git remotes are off until the user allows them again in the Pod tab.`
+    : null;
   /** @param {unknown} value */
   const canonicalUrl = (value) => {
     try { return new URL(String(value)).href; }
@@ -251,6 +257,10 @@ export const makeEngineRoutes = (deps) => {
     return repositories.coordinate(ref, async () => {
     const [command = '', ...args] = argv.map(String);
     const remoteOp = podGitRemoteOperation(argv);
+    const outsideFiles = remoteOp ? outsideFilesRefusal(await podRegistry.get(podId)) : null;
+    if (outsideFiles) {
+      return { ok: true, result: { stdout: '', stderr: `git ${command}: ${outsideFiles}\n`, exitCode: 126 } };
+    }
     /** @type {string|undefined} */ let expectedRemote;
     if (remoteOp && remoteGrant !== true) {
       let target = null;
@@ -415,6 +425,8 @@ export const makeEngineRoutes = (deps) => {
       const senderError = await podSenderError(podId, sender);
       if (senderError) return { ok: false, error: senderError };
       if (typeof url !== 'string' || !url) return { ok: false, error: 'url-required' };
+      const outsideFiles = outsideFilesRefusal(await podRegistry.get(podId));
+      if (outsideFiles) return { ok: false, error: outsideFiles };
       const abortable = registerPodController(podId, jobId);
       try {
         await awaitWithinSignal(awaitDenylistPolicy, abortable?.controller.signal ?? null);
@@ -445,8 +457,20 @@ export const makeEngineRoutes = (deps) => {
       const record = await podRegistry.get(podId);
       return {
         ok: true,
-        record: { id: record.id, name: record.name, persistent: record.persistent !== false },
+        record: {
+          id: record.id, name: record.name, persistent: record.persistent !== false,
+          outsideFiles: record.outsideFiles ?? null,
+        },
       };
+    },
+    // why only the Pod's own tab: its button is a user gesture. Pod jobs run in
+    // sealed Workers with no extension messaging, so they cannot send this.
+    'pod/clear-outside-files': async ({ podId }, sender) => {
+      const senderError = await podSenderError(podId, sender);
+      if (senderError) return { ok: false, error: senderError };
+      if (!await podRegistry.update(podId, { outsideFiles: null })) return { ok: false, error: 'pod-not-found' };
+      auditLog.append({ type: 'pod_outside_files_cleared', details: { podId } }).catch(() => {});
+      return { ok: true };
     },
     // why: The worker stays authoritative for OPFS write posture.
     'lifecycle/assert-opfs-writable': async (_msg, sender = undefined) => {
@@ -961,5 +985,38 @@ export const makeEngineRoutes = (deps) => {
     'import/inspect': async ({ envelope }) => inspectEnvelope(envelope),
 
     'import/apply': async ({ envelope }) => applyEnvelope(envelope),
+
+    // why staged in OPFS: Home writes the prepared files to a private folder
+    // and sends only its id, because one message cannot carry a game near the
+    // App cap. The App client applies every App path, size and manifest rule.
+    'apps/import-files': async ({ uploadId, name } = {}) => {
+      if (!APP_FILE_UPLOAD_ENABLED) return { ok: false, error: 'app-file-upload-unavailable' };
+      if (typeof uploadId !== 'string' || !/^[0-9a-f-]{36}$/.test(uploadId)) {
+        return { ok: false, error: 'uploadId-required' };
+      }
+      const staged = opfsHelpers([APP_UPLOAD_OPFS_ROOT, uploadId]);
+      const files = /** @type {Record<string, Uint8Array>} */ (Object.create(null));
+      try {
+        if (vault.isLocked()) return { ok: false, error: 'vault-locked' };
+        if (typeof name !== 'string' || !name.trim()) return { ok: false, error: 'name-required' };
+        for (const { path } of await staged.list()) {
+          const relative = path.replace(/^\/+/, '');
+          files[relative] = await staged.readBytes(relative);
+        }
+      } finally {
+        await staged.nuke().catch(() => {});
+      }
+      if (!Object.keys(files).length) return { ok: false, error: 'upload-not-found' };
+      let record;
+      try {
+        record = await appClient.create({ name, files, source: 'imported' });
+      } catch (e) {
+        if (/** @type {{outcomeKnown?:boolean}} */ (e)?.outcomeKnown === false) throw e;
+        return { ok: false, error: /** @type {{ message?: string }} */ (e)?.message ?? String(e) };
+      }
+      auditLog.append({ type: 'artifact_imported', details: { kind: 'app', id: record.id, name: record.name } }).catch(() => {});
+      pushState();
+      return { ok: true, kind: 'app', id: record.id, name: record.name };
+    },
   };
 };

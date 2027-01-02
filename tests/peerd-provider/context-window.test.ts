@@ -22,7 +22,7 @@ describe('resolveContextWindow', () => {
     for (const id of ['gpt-4o', 'gpt-4o-mini']) expect(contextWindowFor(id)).toBe(128_000);
     expect(contextWindowFor('o4-mini')).toBe(200_000);
     for (const id of ['gpt-4.1', 'gpt-4.1-mini']) expect(contextWindowFor(id)).toBe(1_047_576);
-    for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-5.1']) expect(contextWindowFor(id)).toBe(272_000);
+    for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-5.1', 'gpt-5.4-mini']) expect(contextWindowFor(id)).toBe(272_000);
     expect(contextWindowFor('gpt-5.1-mini')).toBe(null);
   });
 

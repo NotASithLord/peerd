@@ -34,8 +34,9 @@
 import m from '/vendor/mithril/mithril.js';
 import {
   MicButton, activeTrigger, classifyAttachment, ATTACHMENT_CAPS, MAX_ATTACHMENTS_PER_MESSAGE,
-  DOC_MEDIA_TYPES, IMAGE_MEDIA_TYPES, formatBytes,
+  DOC_MEDIA_TYPES, IMAGE_MEDIA_TYPES, formatBytes, isGameBuildFile,
 } from '/peerd-runtime/ui.js';
+import { APP_FILE_UPLOAD_ENABLED } from '/shared/channel-config.js';
 import { CommandPalette, visibleCandidates, PALETTE_OPTION_ID } from './command-palette.js';
 import { CostChip } from './cost-meter.js';
 import { settleUiEffect } from '/shared/ui-effects.js';
@@ -198,9 +199,7 @@ const ensureItems = async (ui, send, trigger) => {
   m.redraw();
 };
 
-// Per-chat composer drafts: a half-typed message is saved keyed by sessionId and
-// restored when you come back to that chat (the InputBar is keyed by sessionId in
-// ChatView, so a switch remounts it and re-reads the right draft). Cleared on send.
+// why: save each edit. A hidden composer can close after another window saves a newer draft.
 /** @param {string|null|undefined} sid */
 const draftKey = (sid) => `peerd.draft.${sid || 'new'}`;
 /** @param {string|null|undefined} sid */
@@ -430,18 +429,12 @@ export const InputBar = {
   },
 
   /** @param {InputBarVnode} vnode */
-  onremove(vnode) {
-    if (vnode.state._wasUnlocked) saveDraft(vnode.state._sid, vnode.state.value);
-  },
-
-  /** @param {InputBarVnode} vnode */
   view: ({ attrs: { state, send, voiceManager, goalArmed, onGoalSent, onSubmit, onLockedSubmit, adoptDraft = null, setupPromptShown = false }, state: ui }) => {
     const streaming = !!state.streaming;
     const vaultLocked = Boolean(state?.vault && (!state.vault.initialized || state.vault.locked === true));
     const unlockedKnown = !vaultLocked && state?.hydrated !== false;
     const sid = unlockedKnown ? state.session?.sessionId : null;
     if (ui._wasUnlocked && !unlockedKnown) {
-      saveDraft(ui._sid, ui.value);
       ui._wasUnlocked = false;
       ui._sid = null;
       ui.value = '';
@@ -484,7 +477,6 @@ export const InputBar = {
       closePalette(ui);
     } else if (unlockedKnown && sid !== ui._sid) {
       const freshChatPending = ui._sid == null ? ui.unconfirmedSend : null;
-      saveDraft(ui._sid, ui.value);
       ui.value = loadDraft(sid);
       ui.transcriptBaseline = '';
       ui.attachments = [];
@@ -586,7 +578,7 @@ export const InputBar = {
       const text = draft.text;
       if (!text || ui.busy || ui.unconfirmedSend) return;
       if (!canSubmit) {
-        if (setupPromptShown && unavailableCopy) {
+        if (setupPromptShown && unavailableCopy && composer.reason !== 'controller-not-ready') {
           ui.sendError = unavailableCopy;
           // EmptyState already shows the single Open settings setup route.
           ui.sendErrorAction = null;
@@ -674,8 +666,10 @@ export const InputBar = {
             ui.stagedLockedDraft = text;
             ui.showingStagedLockedDraft = true;
             saveStagedLockedDraft(text);
-          } else if (ui._sid === sid) ui.value = text;
-          else saveDraft(sid, text);
+          } else {
+            if (ui._sid === sid) ui.value = text;
+            saveDraft(sid, text);
+          }
           ui.sendError = 'Peerd could not confirm whether the goal started. Check this chat before sending it again; your goal remains in the composer.';
           ui.sendErrorAction = null;
           ui.setupSendError = false;
@@ -773,6 +767,8 @@ export const InputBar = {
           }
         }
       } catch {
+        saveDraft(sid, text);
+        saveUnconfirmed(sid, pending);
         if (ui._sid === sid) {
           ui.value = text;
           if (attachments) ui.attachments = attachments;
@@ -780,10 +776,6 @@ export const InputBar = {
           ui.sendErrorAction = null;
           ui.setupSendError = false;
           ui.unconfirmedSend = pending;
-          saveUnconfirmed(sid, ui.unconfirmedSend);
-        } else {
-          saveDraft(sid, text);
-          saveUnconfirmed(sid, pending);
         }
       } finally {
         ui.busy = false;
@@ -860,6 +852,10 @@ export const InputBar = {
           break;
         }
         const kind = classifyAttachment({ name: f.name, mediaType: f.type, size: f.size });
+        if (kind === 'unsupported' && APP_FILE_UPLOAD_ENABLED && isGameBuildFile(f.name)) {
+          ui.attachError = `"${f.name}": chat cannot open .zip or .wasm files. To add a game, open Library > More actions > Add a game.`;
+          continue;
+        }
         if (kind === 'unsupported') {
           ui.attachError = `"${f.name}": unsupported type — images (PNG/JPEG/GIF/WebP), PDF, `
             + 'Word/Excel/PowerPoint/OpenDocument, RTF, EPUB, or text files.';
@@ -940,6 +936,7 @@ export const InputBar = {
       const v = ui.value;
       const next = v.slice(0, from) + candidate.insert + v.slice(to);
       ui.value = next;
+      saveDraft(sid, next);
       ui.transcriptBaseline = next;
       const caret = from + candidate.insert.length;
       closePalette(ui);
@@ -1010,7 +1007,10 @@ export const InputBar = {
     const onTranscript = ({ text, committed }) => {
       const sep = ui.transcriptBaseline && !/\s$/.test(ui.transcriptBaseline) ? ' ' : '';
       ui.value = ui.transcriptBaseline + sep + text;
-      if (committed) ui.transcriptBaseline = ui.value;
+      if (committed) {
+        ui.transcriptBaseline = ui.value;
+        if (ui._wasUnlocked && ui._sid === sid) saveDraft(sid, ui.value);
+      }
       m.redraw();
     };
 

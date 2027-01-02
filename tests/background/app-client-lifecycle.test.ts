@@ -213,19 +213,22 @@ describe('App OPFS lifecycle posture', () => {
       id: 'app-1', name: 'Old', tags: [], entryFile: 'index.html',
       fileKinds: { 'index.html': 'text' }, dweb: { hash: 'old' },
     };
-    let registryWrites = 0;
+    let failRestore = false;
     const client = createAppClient({
       registry: {
         get: async () => oldRecord,
         update: async (_id: string, patch: any) => {
-          registryWrites += 1;
-          events.push(registryWrites === 1 ? 'metadata:new' : 'metadata:rollback');
+          events.push(Object.hasOwn(patch, 'dwebExact') ? 'metadata:rollback' : 'metadata:new');
           return { ...oldRecord, ...patch };
         },
       } as any,
       tracker: { reloadTab: async () => true } as any,
       repositories: testRepositories({
-        rollbackWorkingTree: async () => { events.push('files:rollback'); return { oid: 'a'.repeat(40) }; },
+        rollbackWorkingTree: async () => {
+          events.push('files:rollback');
+          if (failRestore) throw new Error('restore failed');
+          return { oid: 'a'.repeat(40) };
+        },
         replaceWorkingTree: async () => {
           events.push('files:new');
           return { oid: 'a'.repeat(40), created: true };
@@ -237,17 +240,21 @@ describe('App OPFS lifecycle posture', () => {
       }) as any,
       onManifestMutation: async () => { events.push('manifest'); },
     });
-    await expect(client.replaceVersionedFilesUnlocked({
+    const update = () => client.replaceVersionedFilesUnlocked({
       appId: 'app-1', files: { 'index.html': 'new' }, entryFile: 'index.html',
       metadataForOid: () => ({
         dweb: { uri: 'dweb://app-1', publisher: 'did:key:test', hash: 'new' },
       }),
       afterCommit: async () => { events.push('after-commit'); throw new Error('commit refused'); },
-    })).rejects.toThrow('commit refused');
+    });
+    await expect(update()).rejects.toThrow('commit refused');
     expect(events).toEqual([
       'files:new', 'metadata:new', 'manifest', 'after-commit',
       'files:rollback', 'metadata:rollback',
     ]);
+    failRestore = true;
+    await expect(update()).rejects.toMatchObject({ filesRestored: false, outcomeKnown: false, retryable: false });
+    expect(events.slice(-2)).toEqual(['files:rollback', 'metadata:rollback']);
   });
 
   test('failed version replacement resets its prior HEAD so a retry starts clean', async () => {
@@ -326,15 +333,14 @@ describe('App OPFS lifecycle posture', () => {
 
 describe('App executable identity mutations', () => {
   const fixture = (trackerOverrides: Record<string, any> = {}) => {
-    const events: string[] = [];
-    let record: any = { id: 'app-1', entryFile: 'index.html', fileKinds: {
-      'index.html': 'text', 'data/state.json': 'text',
-    } };
+    const events: (string | undefined)[] = [];
+    let record: any = { id: 'app-1', entryFile: 'index.html', fileKinds: { 'index.html': 'text', 'data/state.json': 'text' } };
     const files = new Map<string, Uint8Array>([
       ['index.html', new TextEncoder().encode('old')],
       ['data/state.json', new TextEncoder().encode('{"local":true}')],
     ]);
     const client = createAppClient({
+      onManifestMutation: (id, writer) => { events.push(id, writer); },
       registry: { get: async () => record, update: async (_id: string, patch: any) => {
         record = { ...record, ...patch }; return record;
       } } as any,
@@ -425,21 +431,23 @@ describe('App executable identity mutations', () => {
 
   test.each(['write', 'compare-and-write'] as const)(
     '%s retains a committed byte receipt if the subsequent reload fails', async (method) => {
-      const { client, files } = fixture({ reloadTab: async () => { throw new Error('tab closed'); } });
-      const result = method === 'write'
-        ? await client.writeFile({ appId: 'app-1', path: 'index.html', content: 'written' })
-        : await client.compareAndWriteFile({ appId: 'app-1', path: 'index.html', content: 'written',
-          expectedExists: true, expectedContent: 'old' });
+      const { client, files, events } = fixture({ reloadTab: async () => { throw new Error('tab closed'); } });
+      const file = { appId: 'app-1', path: '/index.html', content: 'written' };
+      const result = method === 'write' ? await client.writeFile(file)
+        : await client.compareAndWriteFile({ ...file, expectedExists: true, expectedContent: 'old' });
       expect(result).toEqual(method === 'write'
         ? { bytesWritten: 7, kind: 'text' } : { ok: true, value: { bytesWritten: 7, kind: 'text' } });
       expect(new TextDecoder().decode(files.get('index.html'))).toBe('written');
+      expect(events).toEqual(['rotate', 'repository']);
+      expect(await client.readFile(file)).toBe('written');
+      await expect(client.readFile({ ...file, path: '//index.html' })).rejects.toThrow('app file path');
     },
   );
 
-  test('executable writes rotate before acquiring the repository lane', async () => {
+  test('manifest writes rotate before the repository lock and identify the writer', async () => {
     const { client, events } = fixture();
-    await client.writeFile({ appId: 'app-1', path: 'index.html', content: 'new', reload: false });
-    expect(events).toEqual(['rotate', 'repository']);
+    await client.writeFile({ appId: 'app-1', path: '/peerd.json', content: '{}', sessionId: 'actor-1', reload: false });
+    expect(events).toEqual(['rotate', 'repository', 'app-1', 'actor-1']);
   });
 
   test('only exact valid runtime JSON may retain consent, never executable bytes', async () => {
@@ -470,6 +478,7 @@ describe('App executable identity mutations', () => {
       afterCommit: async () => { committed = true; },
     });
     expect(committed).toBe(true);
+    expect(JSON.parse(new TextDecoder().decode(files.get('peerd.json'))).entry).toBe('index.html');
     expect(new TextDecoder().decode(files.get('index.html'))).toBe('release');
     expect(new TextDecoder().decode(files.get('data/state.json'))).toBe('{"local":true}');
   });
