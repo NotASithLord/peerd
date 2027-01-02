@@ -180,6 +180,7 @@ let lastRestoredTarget = null;
  */
 const focusLibraryAction = (appId, action) => {
   const token = ++libraryRestoreToken;
+  m.redraw();
   requestAnimationFrame(() => {
     if (token !== libraryRestoreToken) return;   // a newer restore superseded this one
     const active = document.activeElement;
@@ -718,7 +719,6 @@ export const LibrarySection = {
       ui.armedRestore = null;
       ui.repositoryDiffKey = null;
       ui.repositoryFocusId = null;
-      m.redraw();
       focusLibraryAction(app.id, 'more');
       return;
     }
